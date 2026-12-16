@@ -285,7 +285,7 @@ class Reader:
         if also is not None:
             from source_windows import combine
 
-            result = combine(self, file, line, context, also, row["lines"])
+            result = combine(self, file, line, context, also, row["lines"], row["lang"])
             _check(_path_stat(p, self.root), row, before)
             return result
         low, high = max(1, line - context), min(row["lines"], line + context)
@@ -355,7 +355,7 @@ class Reader:
             if previous == (left, right):
                 break
         clipped = sum(rows[n][2] for n in range(left, right + 1))
-        return dict(
+        result = dict(
             file=file,
             text="\n".join(rows[n][0] for n in range(left, right + 1)),
             start_line=left,
@@ -363,6 +363,12 @@ class Reader:
             clipped_lines=clipped,
             truncated=bool(clipped or left > low or right < high or line > high),
         )
+
+        if row["lang"] == "sv":
+            from source_windows import add_width_hint
+
+            add_width_hint(result, rows, range(left, right + 1))
+        return result
 
     def _check_module(self, m, notes, definition_paths):
         defs = self.facts("f.kind IN ('module','interface','program') AND f.name=?", [m], 2)
@@ -516,6 +522,7 @@ class Reader:
 
         result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
         if result["freshness"]["status"] == "stale":
+            result.pop("width_hint", None)
             result["next"] = (
                 "Source metadata changed. Rebuild or refresh the index before relying on this answer."
             )

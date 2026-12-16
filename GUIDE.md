@@ -1,4 +1,4 @@
-# RTL Lens 0.9.0 使用指南
+# RTL Lens 0.10.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -73,6 +73,41 @@ claude
 5. `coverage.driver_rows_sampled` 统计各次索引采样取到的赋值记录。`driver_scopes_sliced` 是两端抽样仍可能遗漏中间赋值的作用域次数，补查后仍保守计数。`scopes_from_names` 表示从索引信号名称发现的候选作用域数，`unit_previews` 统计轻量预览。这些字段按执行过的路径返回。
 
 当声明较多时，查询先用少量精确名和前缀查找补充模块候选，再从已有的名称索引双向取有限窗口。它可跳过大量连续编号的名字，不对所有表达式做全文扫描。字母范围内部、编号密集区和同一名称下的大量写入仍可能被跳过。`units` 可以对读到的模块开头应用相同的局部排序，但大部分内部赋值需要 `full`。先用 `focus_candidates` 选择文件，在托管模式中调用 `index_focus`，等待完成后再用原现象复查。
+
+## 从首个异常收敛到一个可验证的解释
+
+可以直接把下面这段请求发给 Claude。请用实际观测替换示例中的数字。
+
+> 总写入字节数正确，非对齐传输中从偏移 19 开始有三个字节变零。先用 rtl-lens 查可能的更新点。用首个错误位置检验最可信的解释，指出什么观测能推翻它。若证据不足，请给出已确认的最早分歧点和还需观察的信号。
+
+### 先切片再右移
+
+例如，拼接后缓冲有 12 个有效字节，本拍取走 9 个，下一拍应保留 3 个。假设字节从低位开始排列，看到以下代码时，检查右移前的切片。
+
+```systemverilog
+logic [111:0] reservoir;
+wire [111:0] remaining = reservoir[71:0] >> (consumed * 8);
+```
+
+`snippet` 可能返回 `width_hint`，其中 `line` 指向切片，`slice_bits=72`、`slice_bytes=9`，`shift_bits_per_unit=8`。在这个例子中，右移前只留下低 9 字节，后面的 3 个有效字节已经丢失。把目标寄存器加宽也无法恢复它们。若实际有效数据从未超过 9 字节，或高位保存在另一条通路上，单看这行无法判错。
+
+这个检查只用已返回的完整 HDL 行，优先识别简单直接赋值。切片和移位也可以隔一条中间连线。此时 `line` 指向切片，`via` 是中间线，`shift_line` 指向右移，`target` 是最终输出。中间线须有简单的 `wire` 初始化或 `assign` 赋值，后续 `assign` 对它右移。两条语句须在连续可见的同一区域，遇到可见多次写入、寄存器传递、控制流或缺行时放弃这类关联。不会为了补全声明在大文件中另行搜索。位宽可为未求值的符号范围，字节缩放只反映移位量的写法。`declarations` 和 `related` 列出可见的声明和邻近表达式。跨模块重名、窗口外的注释、宏、参数和实际运行分支仍需核对。多窗口合计至多提示一处，间隔与截断行不能拼成连续语句。可用 `also` 补看声明、拼接和计数更新的位置。
+
+### 何时给出判断
+
+`serve` 与 `register_claude.py` 都接受 `--debug-budget N`，范围 0 到 10000。默认 20，设为 0 关闭。一次有正常结果的 `debug_start` 会从零开始计数，之后每次成功返回正常查询结果计一次。无效参数、索引状态、后台任务状态都不计。达到 40%、70%、90% 时，若结果还有空间，会附加 `debug_checkpoint`。默认对应第 8、14、18 次。小预算可能合并提示，以最靠后的阶段为准。
+
+- 先用最早出现差异的位置检验一个候选，再找能区分另一种解释的观测。
+- 给出带文件行号的暂定结论，进一步查询应能改变这个结论。
+- 给出首选、验证方法和不确定之处。此后继续查询仍然可用。
+
+计数只属于当前 stdio 连接，不保存源码或问题文本。连接内的多个任务会共享计数。再次 `debug_start` 会重新计数，索引更新操作、过期证据或重新初始化会清除进度。30 分钟后自然失效。它不读取模型额度、剩余时间或 token，也不限制查询。单次 `lens.py query` 没有跨请求进度。
+
+### 修正参数后再查
+
+`search_file` 的 `file` 须为完整的索引相对路径。搜索目录时省略 `file`，改用 `contains="rtl/"`。这是路径任意位置的子串匹配，可能包含其他同名目录。单文件与目录过滤不能同时生效。`search_file` 的 `context` 最大为 6，单点 `snippet` 最大为 512，附加 `also` 时最大为 24。
+
+部分 MCP 错误在 `content[0].text` 保留可读说明，并在 `content[1].text` 提供一段 JSON。确认范围符合原意后，可以把其中的 `retry` 交给 `tools/call`。例如单文件摘录传了额外行号却用了 `context=30`，建议将其改为 24。服务端不会自动执行重试，其他错误也可能没有建议。
 
 ## 用几个检查点验证假设
 
@@ -338,4 +373,4 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready 
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.9.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.10.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

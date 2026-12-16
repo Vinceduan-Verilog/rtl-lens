@@ -11,13 +11,17 @@ When managed tools are available, inspect `index_status`. Refresh a missing or s
 
 ## Unknown signal or failing test
 
-Pass the observed facts to `debug_start(symptom=...)`. Put inferred design vocabulary in `terms`. Look for a `test_task` that matches the transaction and check whether it actually ran. Verify its `checker_lines` with `snippet(file=..., line=..., also=[...], context=5)`. Use `search_file(text=[...], context=2)` for several alternatives. Use `contains` for a directory and `file` for one exact path. Follow both cursors on long searches.
+Pass the observed facts to `debug_start(symptom=...)`. Put inferred design vocabulary in `terms`. Look for a `test_task` that matches the transaction and check whether it actually ran. Verify its `checker_lines` with `snippet(file=..., line=..., also=[...], context=5)`. Use `search_file(text=[...], context=2)` for several alternatives. Keep `context` at most 6 for `search_file` and 24 for multi-line anchors. Inspect an error's suggested retry before applying it. Use `contains` for a directory and `file` for one exact path. Follow both cursors on long searches.
 
 Use `signals[].reason` to check whether the operation fits the symptom. For example, a counter can reset, reload or advance. Compare `line` with `other_write_lines` in the same file using `snippet(also=[...])`. For `other_binding_lines` verify direction with `signal`. A shared name alone does not establish a connection. These are samples. If `coverage.driver_scopes_sliced` is nonzero, narrow by module or file and retry with an exact spelling in `terms`. For a `units` preview, request `full` before relying on internal connectivity.
 
 For a known byte range, pass `address` as a decimal or 0x string, optionally with `length_bytes` and `beat_bytes`. A range ending exactly at a 4 KiB boundary uses the previous page through its last byte. Verify actual burst lengths, byte enables and accepted beats separately.
 
 For a timing-dependent fault, compare the last known-good event with the first discrepancy. Record their clock, acceptance condition, sampled ID and payload, value written, and source line. Mark unknowns explicitly. A queued value, a held offer, a completed handshake and a future selection can differ. Check `rhs_update` sites for the selected data and the condition. Test a competing explanation, such as a sampling error, against the same event. Once the evidence explains the first mismatch, stop expanding unrelated cones.
+
+If `snippet` returns `width_hint`, verify the full declaration and first affected lane. For a buffer holding more than one beat, compare valid bytes before combining, bytes accepted, bytes consumed and bytes retained. Check whether the input was sliced before a shift and whether any discarded bit was live. Check any intermediate `via` net between `line` and `shift_line`. Full-beat output slicing can be intentional. Confirm the first mismatch numerically before attributing later errors to the same cause.
+
+At a `debug_checkpoint`, give the strongest supported cause with the trigger, source and a prediction that would falsify it. If the link is still missing, state the uncertainty and seek only evidence that changes this conclusion. These are advisory counts for the current server connection. Follow the user's budget when specified.
 
 ## Architecture and connectivity
 

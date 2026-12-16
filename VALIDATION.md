@@ -1,6 +1,35 @@
-# RTL Lens 0.9.0 测试与复现
+# RTL Lens 0.10.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.10.0 检索与位宽提示
+
+2026-12-16 在 Windows x86-64、Python 3.12.10、SQLite 3.49.1 运行 `python -I -B selftest.py --all`，301 项中 297 项通过，4 项 Linux 专项跳过。[Ubuntu CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) 另跑完整自检、Linux 专项和托管索引测试。新测试覆盖单行与多处摘录、长行截断、同名声明隔离、计数器与数据线索区分、参数重试以及诊断进度重置。
+
+### 八个新问题
+
+[dev/payloads.py](dev/payloads.py) 自行生成打印、声呐、条码和气象采集四个 SystemVerilog 模块。先冻结中英文题面、目标行、正反例和计分程序。随后对两版启动独立 stdio 服务，建立 full 索引。每题只交给 `debug_start` 现象描述，主行须同时匹配目标文件、模块、信号及指定行号。以下是首次和最终复测均得到的命中题数。检索排名没有用到模型作答或仿真结论。
+
+| 八题中的命中数 | 0.9.0 前 1 / 3 / 8 | 0.10.0 前 1 / 3 / 8 |
+|---|---:|---:|
+| 模块 | 7 / 7 / 8 | 7 / 7 / 8 |
+| 信号 | 3 / 4 / 5 | 4 / 5 / 7 |
+| 主行 | 2 / 3 / 3 | 3 / 4 / 5 |
+
+新增主行命中来自 A 和 C，分别排在第 4 和第 1。D 的目标信号仍未进入前八。F 和 G 找到了对应信号，首答未指向待核对的分支。
+
+**另测已知行号的摘录。** 给 `snippet` 指定目标行和 `context=5`，四个正例检查类型、切片位置、来源和目标名，四个负例检查是否误报。旧版没有位宽提示。新版第一轮严格命中 3/4，负例误报 0/4。随后补充了经一条中间线转接的情况，因此这一部分属于开发回归。复测四个正例都有提示，严格判据仍为 3/4，负例误报仍为 0/4。C 的冻结判据期待 `target=low_octet`，工具将这个中间名记在 `via`，最终输出记为 `target=symbol_data`。原判据未改动。摘录成绩依赖已知行号，不能与从现象检索的成绩相加。
+
+```bash
+OLD=/path/to/rtl-lens-0.9.0
+python3 -I -B dev/payloads.py --freeze
+python3 -I -B dev/payloads.py --lens "$OLD"
+python3 -I -B dev/payloads.py --lens .
+```
+
+脚本按 LF 计算 SHA-256，值为 `877c5af8c1a39cc985e135dc9506de0eea5a71a3d8b8bb43c732e890145274a7`。只向 `--lens` 传入可信目录。JSON 包含原始题面、测试目标、候选行、提示和对照。
+
+**既有回归。** 复用了下节的 `branches.py`、`transfer.py`、`holdout.py`、`retrieval.py`，两版共 42 道既有问题的返回排名逐题一致。前八主行或指定目标的命中分别为 3/12、14/14、8/8、8/8。另用下方固定 PicoRV32 源文件复核两个宏配置和三项追线。
 
 ## 0.9.0 检索评测
 

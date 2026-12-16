@@ -8,6 +8,13 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.10.0
+
+- `debug_start` ranks sampled packing operations, address steps and conditional mask clears against symptoms such as zeroed bytes, block misalignment and stalled queues.
+- `snippet.width_hint` identifies a part-select before a right shift. Check the declared range, shift count and valid bytes before drawing a conclusion. Only complete lines already returned in the excerpt are analyzed.
+- After `debug_start`, stdio can send advisory `debug_checkpoint` reminders to test the leading cause against the first discrepancy. Use `serve --debug-budget 0` to disable them. Common argument errors can include a proposed retry for the client to review.
+- Existing schema 7 databases from 0.7.0 through 0.9.0 remain usable. Restart the server with the updated code. See the [guide](GUIDE.md) and [validation notes](VALIDATION.md).
+
 ## Version 0.9.0
 
 - `debug_start` compares a symptom with sampled assignments and guards. It looks for counter updates, load and reset branches, masks, fragment assembly, state selection and explicit channel numbers. Inspect the reason against the source.

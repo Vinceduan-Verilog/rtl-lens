@@ -55,6 +55,12 @@ def _run():
                 p.add_argument("--verify", action="store_true")
             else:
                 p.add_argument(
+                    "--debug-budget",
+                    type=int,
+                    default=20,
+                    help="Advisory query count after debug_start. Set 0 to disable checkpoints",
+                )
+                p.add_argument(
                     "--auto-refresh",
                     action="store_true",
                     help="Check for changes on queries and refresh automatically (needs --root)",
@@ -102,6 +108,8 @@ def _run():
     args = cli.parse_args()
     if args.action == "doctor":
         return cli_views.doctor(args)
+    if args.action == "serve" and not 0 <= args.debug_budget <= 10000:
+        cli.error("--debug-budget must be between 0 and 10000")
     if args.action == "serve" and args.auto_refresh and not args.root:
         cli.error("--auto-refresh requires --root")
 

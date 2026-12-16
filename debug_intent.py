@@ -20,6 +20,13 @@ _RESULT = "result res wb rd out dout mux sel select"
 _BUFFER = "buffer buf latch latched hold held saved stage skid spill cache"
 _FETCH = "fetch prefetch prefetched ifetch compressed instr insn"
 _DATA = {"data", "payload", "din", "dout", "rdata", "wdata", "word", "packet", "flit"}
+_REST = "tail carry remaining remain left residue leftover spill unused residual"
+_RESIDUAL = frozenset(_REST.split())
+_PACK = "data payload shift shifted merge joined align lane pack carry tail residual"
+_STRIDE = {"stride", "pitch", "step"}
+_LOCATION = {"base", "addr", "address", "src", "dst", "source", "dest", "cursor", "ptr"}
+_DEPENDENCY = {"dependency", "dependencies", "deps", "older", "predecessor", "pending", "blocked"}
+_ISSUE = {"dispatch", "issue", "pop", "dequeue", "retire", "grant", "complete", "release"}
 _STATE = "state fsm phase ns cs"
 _POINTER = "ptr pointer head tail index idx"
 _ROTATE = "rr arb grant next rotate round robin arbiter winner gnt"
@@ -61,6 +68,18 @@ _FIELD = re.compile("[a-z]+[0-9]*|[0-9]+")
 _STEP = re.compile(r"(?:^|[?(]|(?<!:):)\s*([A-Za-z_][\w$]*)\s*([+-])(?![:>=])")
 _SUFFIX = re.compile(r"^(?:next_|nxt_)|_(?:q|d|n|r|reg|next|nxt)$")
 _SLICE = re.compile(r"\[[^\[\]?]{1,48}:")
+# Match a simple shifted operand, never a part-select in the shift amount.
+_SHIFTED_PART = re.compile(
+    r"(?:^|[?:(,|&{])\s*(\()?\s*[a-zA-Z_][\w$]*\s*"
+    r"\[[^\[\]?]{1,64}(?<!:):(?!:)[^\[\]?]{1,64}\]\s*(?(1)\)\s*)(>>|<<)"
+)
+_MASK_CLEAR = re.compile(r"(?:^|[?:(|])\s*([a-zA-Z_][\w$]*)\s*(?:\[[^\[\]]{1,48}\]\s*)?&\s*~")
+_OBSERVED_ZERO = re.compile(
+    r"(?:实际|读到|读回|变成|变为|全为|都是|补成|得到|出现|"
+    r"(?:字节|数据)(?:局部|部分|全)?为|"
+    r"\b(?:actual(?: value)?|got|reads?(?: as)?|observed|returned|received|becomes?|turns? into)\b)"
+    r"[\s:=：为是值到]*(?:0x0+|0+|零|zeros?)(?![a-z0-9_']|\s*(?:bytes?\b|个?字节))"
+)
 _ONE = re.compile(r"(?:\d*'s?[bodh]|')?0*1", re.IGNORECASE)
 _ZERO = re.compile(r"(?:\d*'s?[bodh]|')?0+", re.IGNORECASE)
 _EDGE = re.compile(r"\b(?:pos|neg)edge\b")
@@ -194,10 +213,58 @@ def parse(symptom):
         and has(r"取指|压缩|缓存|缓冲|fetch|compress|buffer|fragment")
     )
     residual = has(
-        r"剩余字节|余下字节|未用完|unused (?:part|portion|bytes?)|leftover|remaining bytes?"
+        r"剩余(?:数据|字节)|余下(?:数据|字节)|未用完|unused (?:part|portion|bytes?)|"
+        r"leftover|(?:remaining|residual) (?:data|bytes?)"
     )
+    # A plain address, an expected zero or a successful completion alone
+    # does not identify a data alignment problem.
+    # "No missing bytes" and "read 0 bytes" describe quantities, not a zeroed lane.
+    loss_text = re.sub(
+        r"\b(?:no|without) (?:missing|lost|dropped|zeroed) bytes?\b|"
+        r"\b(?:no )?bytes? (?:are |were )?not (?:lost|missing|dropped|zeroed)\b|"
+        r"(?:没有|未|并未)(?:丢失|丢了|丢掉)(?:字节|数据)",
+        "",
+        text,
+    )
+    missing = re.search(
+        r"丢失?了?(?:部分|[一二两三四五六七八九十几多\d]{1,8}个?)?(?:字节|数据)|"
+        r"(?:字节|数据).{0,6}(?:丢失|缺失|变零|丢了)|"
+        r"\b(?:missing|lost|dropped|zeroed) bytes?\b|"
+        r"\bbytes? (?:(?:is|are) )?(?:lost|missing|dropped|zeroed|zeros?)\b",
+        loss_text,
+    )
+    payload = has(r"字节|数据|载荷|\b(?:bytes?|data|payload|lanes?)\b")
+    unaligned = has(r"非对齐|未对齐|不对齐|unaligned|misalign")
+    packing = (
+        missing
+        or (payload and _OBSERVED_ZERO.search(text))
+        or (unaligned and (payload or has(r"搬运|写入|读出|拷贝|\b(?:copy|transfer|write|read)\b")))
+    )
+    if (
+        residual
+        and not missing
+        and has(
+            r"计数|递减|倒数|减一|水位|\b(?:counters?|counts?|countdown|decrement\w*|occupancy)\b"
+        )
+    ):
+        # An explicit count update is stronger evidence than the word "remaining".
+        residual = False
+        if not has(r"错位|数据错误|变零|补零|corrupt|mismatch|zeroed"):
+            packing = False
+    if packing or residual or (fragment and has(r"移位|切片|shift|slice")):
+        roles["packing"] = _PACK
     if residual:
-        roles["residual"] = "remaining remain left residue leftover carry spill unused"
+        roles["residual"] = _REST
+    if (
+        not packing
+        and has(r"转置|步长|跨页|跨行|transpose|stride|pitch|page boundary")
+        and has(r"错位|偏移|错误|不符|期望|地址推进|mismatch|wrong|offset|expected|address update")
+    ):
+        roles["address"] = "addr stride base pitch src dst address cursor row column"
+    if has(r"提交|入队|派发|队列|enqueue|submit|submission|dispatch|\bqueue[ds]?\b") and has(
+        r"超时|卡死|卡住|不再|停滞|前驱|依赖|timeout|timed out|stuck|stall|deadlock|dependenc"
+    ):
+        roles["dependency"] = "queue pending dispatch issue release older blocked deps predecessor"
     if (
         fragment
         or residual
@@ -314,7 +381,67 @@ class Intent:
 
         if self.data:
             self._datapath(module, name, dst, expr, guard, event, offer)
+        if "packing" in roles and '"' not in expr:
+            self._packing(dst, expr, offer)
+        if "address" in roles and "+" in expr and '"' not in expr:
+            operands = _fields(" ".join(identifiers(expr)))
+            step = _STEP.search(expr)
+            if (dst | operands) & _LOCATION and step and step[2] == "+":
+                stride = bool(operands & _STRIDE)
+                # Carrying a different cursor over a row or block boundary
+                # deserves a closer look than simple counter feedback.
+                boundary = bool(_gates(guard) & _DONE)
+                changed = _SUFFIX.sub("", step[1]) != _SUFFIX.sub("", name)
+                offer(
+                    24 + 32 * stride + 14 * boundary + 12 * changed + 8 * bool(event),
+                    "address plus stride candidate" if stride else "address step candidate",
+                )
+        if (
+            "dependency" in roles
+            and guard
+            and "~" in expr
+            and '"' not in expr
+            and name in _MASK_CLEAR.findall(expr)
+        ):
+            gate = _gates(guard)
+            dependency = bool(dst & _DEPENDENCY)
+            if dependency or gate & _ISSUE:
+                offer(
+                    42 + 22 * dependency + 18 * bool(gate & _ISSUE) + 8 * bool(event),
+                    "guarded mask clear on same name",
+                )
         return best
+
+    @staticmethod
+    def _packing(dst, expr, offer):
+        """Prefer explicit operations on data over unrelated shifts and counters."""
+        if not any(op in expr for op in (">>", "<<", "{", "-")):
+            return
+        sources = identifiers(expr)
+        if not sources:
+            return
+        src = _fields(" ".join(sources))
+        payload = bool((dst | src) & _DATA)
+        residual = bool(dst & _RESIDUAL)
+        shift = ">>" in expr or "<<" in expr
+        if shift:
+            part = _SHIFTED_PART.search(expr)
+            # A nested shift may scale the count, e.g. data >> (n[3:0] << 3).
+            # Only attribute a part-select to the first shifted operand.
+            if part and ">>" not in expr[: part.start()] and "<<" not in expr[: part.start()]:
+                direction = "right" if part[2] == ">>" else "left"
+                offer(
+                    64 + 14 * payload + 12 * residual,
+                    f"part-select before {direction} shift, check source width",
+                )
+            if _BIT_OR.search(expr) and len(sources) >= 2:
+                offer(54 + 16 * payload, "shift and bitwise OR")
+            elif payload or residual:
+                offer(32 + 16 * payload + 14 * residual, "data shift candidate")
+        elif "{" in expr and _joined(expr):
+            offer(42 + 20 * payload + 12 * residual, "fragment concatenation")
+        elif residual and any(op == "-" for _, op in _STEP.findall(expr)):
+            offer(24 + 24 * bool(dst & {"bytes", "byte", "count", "cnt"}), "residual subtraction")
 
     def _progress(self, name, dst, expr, guard, offer):
         """Separate initialization, counting and arbitration updates."""

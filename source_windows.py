@@ -69,7 +69,20 @@ def _select(rows, anchors, context, budget):
     return selected
 
 
-def combine(reader, file, line, context, also, total):
+def add_width_hint(result, rows, visible):
+    """Only analyze complete SV lines included in the returned text."""
+    # Remove the rendered line number without re-parsing embedded newlines.
+    source = {n: rows[n][0].partition("  ")[2] for n in visible if not rows[n][2]}
+    if not any(">>" in text for text in source.values()):
+        return
+    from width_hints import analyze
+
+    hint = analyze(source)
+    if hint:
+        result["width_hint"] = hint
+
+
+def combine(reader, file, line, context, also, total, lang):
     if (
         type(also) is not list
         or not 1 <= len(also) <= 5
@@ -92,7 +105,7 @@ def combine(reader, file, line, context, also, total):
         parts.extend(selected[n][0] for n in range(low, high + 1))
     clipped = sum(row[2] for row in selected.values())
     omitted = len(rows) - len(selected)
-    return dict(
+    result = dict(
         file=file,
         text="\n".join(parts),
         anchors=anchors,
@@ -103,3 +116,6 @@ def combine(reader, file, line, context, also, total):
         omitted_lines=omitted,
         truncated=bool(missing or clipped or omitted),
     )
+    if lang == "sv":
+        add_width_hint(result, selected, sorted(selected))
+    return result

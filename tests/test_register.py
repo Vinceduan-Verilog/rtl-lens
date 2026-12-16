@@ -63,6 +63,18 @@ class RegisterTests(unittest.TestCase):
         self.run_cli.assert_not_called()
         self.which.assert_not_called()
 
+    def test_debug_budget(self):
+        for value in ("0", "10", "10000"):
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                register.main(self.cmd + ["--dry-run", "--debug-budget", value])
+            args = shlex.split(stream.getvalue().splitlines()[-1])
+            self.assertEqual(args[-2:], ["--debug-budget", value])
+        for value in ("-1", "10001"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                register.main(self.cmd + ["--debug-budget", value])
+        self.run_cli.assert_not_called()
+
     def test_explicit_registration_mock_only(self):
         name = "block_2"
         value = "block; echo unsafe"

@@ -1,6 +1,7 @@
 """Small opt-in MCP prompts and read-only resource views."""
 
 import re
+import time
 from urllib.parse import unquote
 
 WORKFLOWS = {
@@ -13,7 +14,9 @@ WORKFLOWS = {
         "sampled ID and payload, stored value and source. Mark unknowns. Compare design and monitor explanations. "
         "Check other_write_lines or other_binding_lines with snippet.also. Compare reset, reload and normal updates. "
         "Use rhs_update to check who assigned a selected value. Query only missing facts. Stop when an expression and "
-        "its guards explain the observed difference. Do not generalize to subsequent or final transfers without evidence.",
+        "its guards explain the observed difference. For width_hint, verify the declared width and retained bits "
+        "against the first bad lane. At a debug_checkpoint, state the best supported cause or missing observation "
+        "before opening another path. Do not generalize to subsequent or final transfers without evidence.",
     ),
     "connectivity": (
         "Trace a signal across instances",
@@ -77,3 +80,66 @@ def resource_args(uri):
         if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_$]{0,511}", name):
             return {"module": name}
     raise KeyError("Unknown resource")
+
+
+class Diagnosis:
+    """Advisory milestones for one stdio connection. Never store query or project data."""
+
+    def __init__(self, budget):
+        self.budget = budget
+        self.reset()
+
+    def reset(self):
+        self.until = 0.0
+        self.reads = 0
+        self.stage = 0
+
+    def observe(self, name, out):
+        if not self.budget:
+            return None
+        if (
+            name.startswith("index_")
+            and name != "index_status"
+            or out.get("freshness", {}).get("status") == "stale"
+        ):
+            self.reset()
+            return None
+        # Skip job status, empty-index notices and other non-query responses.
+        if name == "index_status" or "caution" not in out:
+            return None
+        now = time.monotonic()
+        if name == "debug_start":
+            self.reset()
+            self.until = now + 1800
+            return None
+        if now >= self.until:
+            return None
+
+        self.reads += 1
+        fraction = self.reads * 10
+        if fraction >= self.budget * 9:
+            stage = 3
+            prompt = (
+                "Report the best supported explanation now, with file, line and a test that could "
+                "disprove it. If unresolved, state what observation is missing. Avoid guessing."
+            )
+        elif fraction >= self.budget * 7:
+            stage = 2
+            prompt = (
+                "Give a provisional diagnosis with the trigger, source and predicted first error. "
+                "Only pursue a missing fact that could change it. Mark uncertainty."
+            )
+        elif fraction >= self.budget * 4:
+            stage = 1
+            prompt = (
+                "Check one leading expression against the first mismatch. Identify the earliest "
+                "wrong value and one observation distinguishing it from the next alternative."
+            )
+        else:
+            return None
+        if stage <= self.stage:
+            return None
+        self.stage = stage
+        if stage == 3:
+            self.until = 0.0
+        return {"reads_after_start": self.reads, "advisory_budget": self.budget, "check": prompt}

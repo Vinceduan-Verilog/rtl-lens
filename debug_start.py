@@ -644,7 +644,7 @@ def investigate(
         result["component_hints"] = log["components"][:3]
     if signals or sites:
         result["next"] = (
-            "Verify the reproducing check and the strongest lead with snippet. Compare the sampled input, guard and stored value at the first mismatch. Investigate only missing links. Stop at a supported explanation and give a distinguishing runtime check."
+            "Verify the reproducer and strongest lead with snippet. At the first mismatch compare input, guard and stored value. Test the leading expression against the observed offset, value or cycle before expanding the search. State missing evidence if inconclusive."
         )
     else:
         result["next"] = (

@@ -13,6 +13,18 @@ WIDTH = 180
 ITEM_BYTES = 9000
 
 
+class IndexedDirectory(ValueError):
+    """The index confirms a path prefix, but no exact file by this name."""
+
+    def __init__(self, prefix):
+        super().__init__(
+            "Path is not in the source index. For a directory omit file and use contains "
+            "to filter indexed HDL paths. Include the trailing slash. This matches anywhere "
+            "in the path. Check project_files for exact paths."
+        )
+        self.prefix = prefix
+
+
 def _check(st, row, original=None):
     if (
         not stat.S_ISREG(st.st_mode)
@@ -243,12 +255,27 @@ def _single(reader, file, text, line, whole_word, limit, budget, context):
         or Path(file).anchor
         or PureWindowsPath(file).anchor
         or ".." in Path(file).parts
+        or ".." in PureWindowsPath(file).parts
     ):
         raise ValueError("Expected a relative path from the source index")
     row = reader.db.execute("SELECT id,size,mtime,lines FROM src WHERE path=?", (file,)).fetchone()
     if not row:
+        # Confirm a directory with one index seek. Never probe the filesystem
+        # or switch to a multi-file search on behalf of the caller.
+        prefix = file.rstrip("/") + "/"
+        first = reader.db.execute(
+            "SELECT path,lang FROM src WHERE path>=? ORDER BY path LIMIT 1", (prefix,)
+        ).fetchone()
+        if first and first[0].startswith(prefix):
+            if first[1] == "sv":
+                raise IndexedDirectory(prefix)
+            raise ValueError(
+                "Path is not in the source index. Choose an exact file with project_files. "
+                "Directory searches with contains only scan HDL files."
+            )
         raise ValueError(
-            "Path is not in the source index. For a directory omit file and use contains to filter indexed HDL paths."
+            "Path is not in the source index. For a directory omit file and use contains "
+            "to filter indexed HDL paths. For a file copy its exact relative path from project_files."
         )
     path = reader.root / file
     before = _path_stat(path, reader.root)

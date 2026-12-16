@@ -27,7 +27,7 @@ _REPEAT = (
     ("--structure",),
     ("--detail",),
 )
-_NUMERIC = ("--checkpoint", "--max-mib", "--focus-mib")
+_NUMERIC = ("--checkpoint", "--max-mib", "--focus-mib", "--debug-budget")
 
 
 def _argument(value):
@@ -87,7 +87,9 @@ def _build(args):
     for option in _NUMERIC:
         value = getattr(args, option[2:].replace("-", "_"))
         if value is not None:
-            minimum = 0 if option == "--checkpoint" else 1
+            minimum = 0 if option in ("--checkpoint", "--debug-budget") else 1
+            if option == "--debug-budget" and value > 10000:
+                raise ValueError("--debug-budget must be between 0 and 10000")
             if value < minimum:
                 raise ValueError("{} must be at least {}".format(option, minimum))
             command.extend([option, str(value)])
