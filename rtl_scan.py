@@ -208,6 +208,13 @@ class _Scan:
                 return
             i += 1
 
+    def actual(self, start, stop):
+        """Keep a ternary operator distinct from a '?' digit in a based number."""
+        if start + 1 == stop:
+            return self.t[start]
+        tokens = self.t[start:stop]
+        return (" " if "?" in tokens else "").join(tokens)
+
     def instance(self, a, b, path):
         t = self.t
         if a + 2 >= b or not _ID(t[a]) or t[a] in _NOT_INSTANCE:
@@ -237,9 +244,9 @@ class _Scan:
                     port = actual = "*"
                 elif l + 1 < r and t[l] == ".":
                     port = t[l + 1]
-                    actual = port if l + 2 == r else "".join(t[l + 3 : r - 1])
+                    actual = port if l + 2 == r else self.actual(l + 3, r - 1)
                 else:
-                    port, actual = "#" + str(n), "".join(t[l:r])
+                    port, actual = "#" + str(n), self.actual(l, r)
                 yield "bind", self.scope, name, port, actual, l, max(l, r - 1)
             i = stop + 2
 

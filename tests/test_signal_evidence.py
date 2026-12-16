@@ -164,6 +164,19 @@ endmodule""")
         self.assertFalse(has_xz_literal("1'b0 ? x : z"))
         self.assertTrue(has_xz_literal("""{"'0", 'Z}"""))
 
+    def test_both_ternary_arms_survive_a_based_condition(self):
+        r = self.build("""module leaf(input d); endmodule
+module host(input b0, d0, data, q);
+    leaf u1 (.d(1'b0 ? b0 : d0));
+    leaf u2 (.d('d0 ? data : q));
+    leaf u3 (.d(4'b10?1));
+endmodule""")
+        for signal, instance in (("b0", "u1"), ("d0", "u1"), ("data", "u2"), ("q", "u2")):
+            refs = r.signal("host", signal, readers=True, depth=1)["steps"]
+            self.assertEqual([s["name"] for s in refs], [instance])
+            self.assertFalse(has_xz_literal(refs[0]["detail"]))
+        self.assertTrue(has_xz_literal(r.find(kind="bind", name="u3")["items"][0]["detail"]))
+
     def test_rendered_expression_names(self):
         text = r"""{1.0e-6, 1ns, 0.5us, 2E+4, e, ns, x, z, bx, hFF, bus$0,
                   logic'(d), word_t'(q), 4'(n), pkg::CONST, line[i].ready, \foo.x }"""
