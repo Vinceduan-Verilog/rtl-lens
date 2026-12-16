@@ -8,6 +8,16 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 不知道信号名，怎么查 bug？
+
+在 Claude Code 里描述现象，或粘贴首条报错及前后几行。可以直接这么问。
+
+> 压测时，下游反压几拍再释放，接收端偶尔少一个数据。请用 rtl-lens 找到最早可能出错的位置。比较 RTL 覆盖数据和 monitor 漏采两种解释，列出代码证据和能区分它们的最少波形。
+
+Claude 可以先调用 `debug_start`，唯一必填项是 `symptom`。工具查找候选端口、寄存器、赋值条件、带标签的断言和 UVM 报告点，Claude 再根据证据缩小范围、追踪驱动并提出验证办法。只有一段报错时，`UVM_FATAL [CFG]` 也能用来定位[示例中的检查点](example/tb/stream_pkg.sv#L17-L18)。
+
+[查看完整排查示例](DEBUGGING.md) · [了解搜索预算与遗漏风险](GUIDE.md)
+
 ## 从一条反压信号开始
 
 > 为什么 `stream_top.in_ready` 会受到 `out_ready` 影响？沿两个实例追踪，给出每一步的源码位置。
@@ -46,7 +56,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v03.db" \
+  --db "$HOME/.cache/rtl-lens/example-v04.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -63,7 +73,7 @@ claude
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v03.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v04.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -79,7 +89,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 | monitor 连到了哪里？谁设置了配置项？ | `full` | `uvm`，可查 `connect`、`config_set`、`config_get`、`create` 等 |
 | 哪个脚本可能生成了这份 RTL？ | 模块定义与脚本索引 | `origin`、`scripts`，关联文件清单和 Ruby / Perl 读写线索 |
 
-托管模式提供 **14 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
+托管模式提供 **15 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
 一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时约 72 ms。顶层从 `map` 升到 `full` 用时约 46 s，整库约 561 MiB。测试环境为 Windows x86-64 和 Python 3.12，详细负载、内存与复测命令见[测试报告](VALIDATION.md)。
 

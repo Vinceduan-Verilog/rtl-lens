@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Debug without knowing a signal name
+
+> Under backpressure the receiver occasionally misses one beat. Use rtl-lens to compare data overwrite in the RTL with a missed sample in the monitor. Cite the relevant guards and propose a minimal waveform check.
+
+Claude can start with `debug_start` and just a `symptom`. The tool returns candidate ports, assignments, named assertions and UVM report sites. Claude can supply design vocabulary in `terms`, inspect snippets, request detail for selected files, and follow the evidence with `signal`. A short pasted log such as `UVM_FATAL [CFG]` also works. The tool uses bounded sampling. Its ranking is a starting point for investigation, and runtime causality still requires evidence.
+
 ## Follow a signal through two instances
 
 > How does `out_ready` affect `stream_top.in_ready`? Trace both stages and cite the port bindings.
@@ -46,7 +52,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v03.db" \
+  --db "$HOME/.cache/rtl-lens/example-v04.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -63,7 +69,7 @@ Run the helper from your design root. Replace these paths and omit any options y
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v03.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v04.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -79,7 +85,7 @@ Filelist entries are relative to the project root by default. Pass `--paths list
 | Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
 | Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
 
-Managed mode exposes **14 tools**. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+Managed mode exposes **15 tools**. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
 
 - **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.
@@ -89,7 +95,7 @@ A synthetic top with 3.5 million lines and one million explicit instances took a
 
 ## Read-only mode
 
-For a fixed snapshot, build a separate database and expose just eight query tools. The manual `index` command defaults to full detail. Select `--mode units` explicitly on large designs.
+For a fixed snapshot, build a separate database and expose nine query tools. The manual `index` command defaults to full detail. Select `--mode units` explicitly on large designs.
 
 ```bash
 cd "$TOOL/example"

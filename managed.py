@@ -227,6 +227,12 @@ class Project:
 
     def _suggest(self,r,name,args,out):
         # Return machine-usable follow-ups even when a partial trace has zero steps.
+        if name=="debug_start":
+            for item in out["focus_candidates"]:
+                item["within_cap"]=item["bytes"]<=self.args.focus_mib*MIB
+            if out["focus_candidates"]:
+                out["index_hint"]="For relevant leads only: index_focus(file,tier) if within_cap, wait for ready, then retry. Otherwise search_file."
+            return
         if name not in ("signal","hierarchy"):
             return
         need="full" if name=="signal" else "map"
@@ -257,7 +263,7 @@ class Project:
 
     def _stale_evidence(self,r,out):
         paths={}
-        for key in ("items","steps","edges","definitions","focus_candidates","script_sites"):
+        for key in ("items","steps","edges","definitions","focus_candidates","script_sites","signals","evidence"):
             for row in out.get(key,()):
                 if "file" in row:
                     paths[row["file"]]=True

@@ -143,7 +143,8 @@ class TestUVMScan(unittest.TestCase):
         self.assertIn(("config_get", "env", "key", '""'), rows)
         self.assertIn(("config_set", 3, 5), self.sites)
         self.assertIn(("config_get", 6, 7), self.sites)
-        self.assertEqual([r[0] for r in rows], ["class", "method", "config_set", "config_get"])
+        self.assertEqual([r[0] for r in rows], ["class", "method", "config_set", "config_get","report"])
+        self.assertIn(("report","env","CFG","`uvm_error"),rows)
 
     def test_named_overrides(self):
         got = self.scan('''class smoke extends uvm_test;

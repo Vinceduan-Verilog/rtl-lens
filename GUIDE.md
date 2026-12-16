@@ -1,12 +1,12 @@
-# RTL Lens 0.3.1 使用指南
+# RTL Lens 0.4.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
-在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 14 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 15 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 ## Linux 快速开始
 
-需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。首次接入 0.3 托管模式请勿复用旧库或手动建的库。
+需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。首次接入 0.4 托管模式请勿复用旧库或手动建的库。
 
 ### 1. 自检
 
@@ -24,7 +24,7 @@ python3 -I -B "$TOOL/selftest.py"
 
 ```bash
 cd /path/to/soc
-DB="/local_scratch/$USER/rtl-lens/soc-v03.db"
+DB="/local_scratch/$USER/rtl-lens/soc-v04.db"
 python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
   -f sim/soc.f --source uvm --scripts generators
 claude mcp get rtl-lens
@@ -44,6 +44,15 @@ claude
 > 从 my_test 进入 UVM，查 factory 创建、config_db、monitor 到 scoreboard 的连接。再从一个自动生成的模块反查 filelist、Ruby 写入点和 Perl 读取点。把静态候选和本次仿真才能确认的事实分开。
 
 把上述模块和信号名换成实际名称。也可在随包的 `example` 目录使用 `-f design.f --scripts scripts` 注册临时样例，询问 `stream_top.in_ready`、`stream_env` 和 `byte_stage`。
+
+## 从故障现象进入源码
+
+[排查示例与判据](DEBUGGING.md)中给出了从“反压后少一拍”到检查使能条件的过程。使用新版时可以保留旧库读取已有信息。0.3 的未变文件不会自动补录新版 `report` 和 `assertion` 事实。建议用新数据库做首建，手动建库也可以加 `--rebuild` 重建。替换程序后重新连接服务。若换了安装目录或库路径，请更新本项目的注册配置。
+
+- `debug_start` 只要求 `symptom`，可用中英文，最多 4096 字符。可以粘贴 UVM_ERROR、UVM_FATAL 或断言日志片段。日志里出现的路径只用于在索引里匹配同名文件。遇到重名请核对实际构建目录。用户不必先给出准确的信号名。
+- Claude 可以自行从协议、报错或代码中提取项目用语，传入 `terms`，如 `"grant token fifo"`。也可以用 `module` 指定模块名，或用 `file` 指定已索引 HDL 的准确相对路径，`limit` 取 1 到 12，默认 8。工具本身只读源码和索引。返回的 `signals` 是带理由的候选，`evidence` 给出验证环境或报错位置，`checks` 是待验证的排查建议。
+- 为避免每次都全库扫描，默认考察最多 4096 个声明，补充精确名称查找，再选最多 24 个模块或接口。`units` 的预览只分析每个声明开头最多 8 KiB、1400 个词法单元。读取源码的总预算约 4 MiB，含从稀疏偏移定位所需的数据。`map` 和 `full` 只读取有限的索引样本。大量同名实例、文件中部的信号或非典型命名可能漏掉。查看 `coverage`，按文件和实际词汇缩小范围后重试。
+- 先复核 `snippet`，根据 `focus_candidates` 给相关文件补齐 `full`，再执行 `signal` 或 `uvm`。只读模式不会提供建库工具。返回空列表仅表示本次采样没有找到线索。需要更多证据时，优先提供首次失败时刻、期望与实际结果、最小复现条件或一小段日志。
 
 ## 大文件如何控制开销
 
@@ -70,7 +79,7 @@ claude
 
 ## 可选的手动建库和只读模式
 
-已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 8 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
+已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 9 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
 
 ### 手动验证样例
 
@@ -90,7 +99,7 @@ python3 -B -m unittest discover -s tests
 "$PY" -B "$TOOL" query --db "$DEMO" origin '{"module":"byte_stage"}'
 ```
 
-预期 89 个测试通过。测试故意构造了删除文件、文件超限、越界路径和 shell 表达式，相关 warning 是预期行为。样例应有 5 个源文件。检查下面三项。
+预期 113 个测试通过。测试故意构造了删除文件、文件超限、越界路径和 shell 表达式，相关 warning 是预期行为。样例应有 5 个源文件。检查下面三项。
 
 - 上游查询从顶层经 `u_first` 追到 `mid_ready`，再经过 `u_second` 到 `out_ready`。两个实例共用一个模块定义。
 - `stream_env` 中的 `mon.ap` 指向 `sb.observed`。可按 `name="channel_id"` 同时找设置和读取的位置。
@@ -110,7 +119,7 @@ Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。uni
 
 ```bash
 ROOT=/absolute/path/to/repo
-DB="/local_scratch/$USER/rtl-lens/chip-manual-v03.db"
+DB="/local_scratch/$USER/rtl-lens/chip-manual-v04.db"
 mkdir -p "$(dirname "$DB")"
 "$PY" -B "$(dirname "$TOOL")/inventory.py" --root "$ROOT" --disk "$(dirname "$DB")" --top 10
 cd "$ROOT"
@@ -166,17 +175,18 @@ claude mcp get rtl-lens-ro
 
 > 从指定模块调用 origin。检查清单、Ruby 生成器、Perl 读取点和模板。继续查脚本定义与依赖。遇到字符串插值先核对构建日志，不要运行脚本，也不要直接改生成文件。
 
-## 8 个通用查询工具
+## 9 个通用查询工具
 
 命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
+| debug_start | `{"symptom":"下游反压后卡死"}` | 从症状、日志、断言定位候选信号和相关验证代码，选填 terms、module、file、limit |
 | overview | `{}` | 按语言统计文件、行数，列出问题样例 |
 | find | `{"kind":"instance","scope":"stream_top"}` | 按精确名称、名称前缀、作用域或文件定位。还可用 module、port、bind、generate、guard、define、include 等 |
 | hierarchy | `{"module":"byte_stage","parents":true,"grouped":true}` | 查父级例化。省略 parents 从上往下。grouped 按类型汇总，source_sites 表示 generate 展开前的源码出现次数 |
 | signal | `{"module":"byte_stage","signal":"in_valid","readers":true}` | 查读者。省略 readers 追上游。用本地信号基名，depth 默认 3，最多 10 |
-| uvm | `{"name":"channel_id"}` | 查 UVM 候选。kind 支持 class、method、create、connect、config_get、config_set、override、start、send、receive、run_test 等 |
+| uvm | `{"name":"channel_id"}` | 查 UVM 候选。kind 支持 report、assertion、class、method、create、connect、config_get、config_set、override、start、send、receive、run_test 等 |
 | scripts | `{"kind":"script_file","contains":".sv"}` | 查文件读写、模板、脚本依赖 script_dep、跨脚本调用线索 script_call 和定义 script_def |
 | origin | `{"module":"byte_stage"}` | 从定义文件回查文件清单和同名文件脚本操作 |
 | snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":3}` | 读取已收录相对路径的源码。单行截取前 400 字符 |

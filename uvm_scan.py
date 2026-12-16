@@ -9,14 +9,16 @@ _OVERRIDES = {"set_" + typ + "_override" + suffix
               for typ in ("type", "inst") for suffix in ("", "_by_type", "_by_name")}
 _SEND = {"write", "put", "try_put", "item_done", "put_response"}
 _RECV = {"get_next_item", "try_next_item", "get_response", "get", "peek", "try_get", "try_peek"}
-_CALL = _OVERRIDES | _SEND | _RECV | {
+_REPORTS = {prefix + severity + suffix for severity in ("warning", "error", "fatal")
+            for prefix, suffix in (("`uvm_", ""), ("`uvm_", "_context"), ("uvm_report_", ""))}
+_CALL = _OVERRIDES | _SEND | _RECV | _REPORTS | {
     "start", "start_item", "finish_item", "connect", "create", "run_test", "set",
     "`uvm_do", "`uvm_do_on", "`uvm_do_with", "`uvm_do_on_with",
     "`uvm_do_pri", "`uvm_do_on_pri", "`uvm_do_pri_with", "`uvm_do_on_pri_with",
     "`uvm_declare_p_sequencer", "`uvm_analysis_imp_decl",
 }
 _HINTS = {"class", "run_test", "uvm_config_db", "type_id", "`uvm_analysis_imp_decl",
-          "`uvm_declare_p_sequencer", "uvm_factory"} | _OVERRIDES
+          "`uvm_declare_p_sequencer", "uvm_factory", "assert"} | _OVERRIDES | _REPORTS
 _METHODS = {"task", "function"}
 _NAMED = re.compile(r"^\.(\w+)\((.*)\)$", re.S)
 
@@ -137,7 +139,11 @@ def _call(t, i, end, pairs, scope, method):
     args = _args(t, i+2, end, pairs)
     first = args[0] if args else ""
     argstr = ",".join(args)[:1024]
-    if static and s in ("set", "get") and len(args) >= 4:
+    if s in _REPORTS and first:
+        raw_id = _formals(args, ("id",)).get("id", first)
+        if raw_id.startswith('"') and raw_id.endswith('"'):
+            yield ("report", scope, _literal(raw_id), s, argstr[:240], i, end)
+    elif static and s in ("set", "get") and len(args) >= 4:
         if not re.match(r"^(?:\w+::)*uvm_config_db(?:#\(|$)", owner):
             return
         names = ("cntxt", "inst_name", "field_name", "value")
@@ -247,9 +253,16 @@ def extract(tokens):
                 external, method = owner, t[k]
         elif s in ("endtask", "endfunction"):
             external = method = ""
+        elif s=="assert" and i>=2 and t[i-1]==":" and _WORD.match(t[i-2]):
+            opening=i+1+int(nxt=="property")
+            if opening in pairs and t[opening]=="(":
+                end=pairs[opening]
+                scope=external or (classes[-1] if classes else module or package)
+                yield ("assertion",scope,t[i-2],"property" if nxt=="property" else "immediate",
+                       _text(t,opening+1,end)[:240],i-2,end)
         elif s in _CALL and nxt == "(" and i+1 in pairs and i != declaration:
             scope = external or (classes[-1] if classes else module or package)
-            if scope or s in ("run_test", "get", "set", "`uvm_analysis_imp_decl"):
+            if scope or s in _REPORTS or s in ("run_test", "get", "set", "`uvm_analysis_imp_decl"):
                 yield from _call(t, i, pairs[i+1], pairs, scope, method)
         elif classes and not method and s.startswith("uvm_") and nxt == "#":
             if i+2 in pairs and t[i+2] == "(":

@@ -7,7 +7,7 @@ from pathlib import Path
 from catalog import contained, SCHEMA
 
 UVM = ("class","method","field","create","connect","config_get","config_set","start",
-       "start_item","finish_item","run_test","override","send","receive")
+       "start_item","finish_item","run_test","override","send","receive","report","assertion")
 SCRIPTS = ("script_def","script_dep","script_file","script_call")
 DEFS = ("module","program","interface","package","class","define","method","script_def")
 COLUMNS = "f.kind,f.scope,f.name,f.target,f.detail,s.path AS file,s.tier,f.first AS line,f.last AS end,f.controls"
@@ -297,7 +297,10 @@ class Reader:
 
     def query(self,tool,kwargs):
         self.check_ready()
-        if tool=="search_file":
+        if tool=="debug_start":
+            from debug_start import investigate
+            result=investigate(self,**kwargs)
+        elif tool=="search_file":
             from source_search import search
             result=search(self,**kwargs)
         elif tool in ("uvm","scripts"):

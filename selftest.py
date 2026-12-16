@@ -29,9 +29,14 @@ def main():
         try:
             init=c.initialize()
             print("MCP",init,flush=True)
-            if init["tools"]!=14 or c.call("index_status")["state"]!="empty":
+            if init["tools"]!=15 or c.call("index_status")["state"]!="empty":
                 raise RuntimeError("Unexpected tools or initial state")
             c.build("index_refresh",60)
+            diag=c.call("debug_start",symptom="Downstream backpressure stalls the pipeline")
+            if not any("ready" in item["signal"] for item in diag["signals"]):
+                raise RuntimeError("Missing handshake entry point")
+            if not any(item["line"]==18 for item in c.call("debug_start",symptom="UVM_FATAL [CFG]")["evidence"]):
+                raise RuntimeError("Missing UVM report location")
             if sum(row["files"] for row in c.call("overview")["sources"])!=5:
                 raise RuntimeError("Incomplete example index")
             for module in ("stream_top","byte_stage"):
