@@ -248,6 +248,41 @@ class Jobs(unittest.TestCase):
         self.refresh()
         self.assertFalse(invoke(self.p, "find", {"name": "z"})["items"])
 
+    def test_automatic_poll_is_opt_in_paged_and_rate_limited(self):
+        for i in range(258):
+            (self.root / ("d%d.v" % i)).write_text("module d%d; endmodule\n" % i)
+        p = self.project(auto_refresh=True, checkpoint=0)
+        self.assertEqual(invoke(p, "overview", {})["state"], "empty")
+        self.refresh(p)
+        with p.reader() as reader:
+            path = reader.db.execute("SELECT path FROM src LIMIT 1 OFFSET 257").fetchone()[0]
+        (self.root / path).write_text("module changed_by_user; endmodule\n")
+        first = invoke(p, "overview", {})
+        self.assertEqual(first["freshness"]["status"], "partial")
+        self.assertEqual(p.poll_offset, 256)
+        p.poll_after = float("inf")
+        self.assertNotIn("trigger", invoke(p, "overview", {}))
+        self.assertEqual(p.poll_offset, 256)
+        p.poll_after = 0
+        result = invoke(p, "overview", {})
+        self.assertEqual(result["trigger"], "auto_refresh")
+        self.assertEqual(result["freshness"]["examples"], [path])
+        self.assertEqual(self.finish(p)["last_job_here"]["indexed"], 1)
+        self.assertTrue(invoke(p, "find", {"name": "changed_by_user"})["items"])
+        self.assertEqual(p.poll_offset, 0)
+
+    def test_automatic_refresh_follows_a_known_filelist(self):
+        manifest = self.root / "design.f"
+        manifest.write_text("a.v\n")
+        p = self.project(auto_refresh=True, filelist=["design.f"])
+        self.refresh(p)
+        manifest.write_text("a.v\nb.v\n")
+        self.assertEqual(invoke(p, "overview", {})["trigger"], "auto_refresh")
+        self.finish(p)
+        self.assertTrue(invoke(p, "find", {"name": "b"})["items"])
+        tool = next(t for t in handle({"method": "tools/list"}, p)["tools"] if t["name"] == "find")
+        self.assertFalse(tool["annotations"]["readOnlyHint"])
+
     def test_no_foreign_database_edits(self):
         c = sqlite3.connect(str(self.db))
         with c:

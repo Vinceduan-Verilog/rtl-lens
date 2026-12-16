@@ -162,6 +162,24 @@ class _Scan:
             if name is not None and direction:
                 yield "port", self.scope, self.t[name], direction, "", name, name
 
+    def parameters(self, a, b):
+        """Names and unevaluated defaults, including comma-separated declarations."""
+        kind = "parameter"
+        for left, right in self.pieces(a, b):
+            name = eq = None
+            for i in self.top(left, right):
+                token = self.t[i]
+                if token == "=":
+                    eq = i
+                    break
+                if token in ("parameter", "localparam"):
+                    kind = token
+                elif _ID(token):
+                    name = i
+            if name is not None:
+                value = self.expr(eq + 1, right) if eq is not None else ""
+                yield kind, self.scope, self.t[name], "", value, name, right - 1
+
     def bind_path(self, i, end):
         """Consume a hierarchical bind target, including constant selects."""
         t = self.t
@@ -273,6 +291,9 @@ class _Scan:
 
     def simple(self, a, b, proc, guards, path):
         t = self.t
+        if not proc and t[a] in ("parameter", "localparam"):
+            yield from self.parameters(a, b)
+            return
         if not proc and t[a] == "bind":
             yield from self.bind_directive(a, min(b + 1, len(t)), self.scope)
             return
@@ -335,6 +356,8 @@ class _Scan:
             elif w == "(" and a + 1 < b and t[a + 1] == "*" and a in self.pair:
                 a = self.pair[a] + 1
             elif w in _PROC:
+                if not self.structure and w.startswith("always"):
+                    yield "always_block", self.scope, w, "", "", a, a
                 proc = w
                 a += 1
             elif w.startswith("`") and a + 1 in self.pair and t[a + 1] == "(":
@@ -459,8 +482,11 @@ class _Scan:
             while i < end and t[i] == "import":
                 i = next((j + 1 for j in range(i, end) if t[j] == ";"), end)
             for j in self.top(i, end):
-                if t[j] == "(" and j in self.pair and t[j - 1] != "#":
-                    yield from self.ports(j + 1, self.pair[j])
+                if t[j] == "(" and j in self.pair:
+                    if t[j - 1] == "#":
+                        yield from self.parameters(j + 1, self.pair[j])
+                    else:
+                        yield from self.ports(j + 1, self.pair[j])
                 if t[j] == ";":
                     i = j + 1
                     break

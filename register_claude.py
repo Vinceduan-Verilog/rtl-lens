@@ -82,6 +82,8 @@ def _build(args):
         command.extend(["--paths", args.paths])
     if args.no_uvm_auto:
         command.append("--no-uvm-auto")
+    if args.auto_refresh:
+        command.append("--auto-refresh")
     for option in _NUMERIC:
         value = getattr(args, option[2:].replace("-", "_"))
         if value is not None:
@@ -111,6 +113,11 @@ def main(argv=None):
         group.add_argument(*options, type=_argument, action="append", default=[], help="Repeatable")
     group.add_argument("--paths", choices=("root", "list"))
     group.add_argument("--no-uvm-auto", action="store_true", help="Disable automatic UVM discovery")
+    group.add_argument(
+        "--auto-refresh",
+        action="store_true",
+        help="Check for changes on queries and refresh the local index automatically",
+    )
     for option in _NUMERIC:
         group.add_argument(option, type=int)
     args = parser.parse_args(argv)

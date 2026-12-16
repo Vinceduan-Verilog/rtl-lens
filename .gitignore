@@ -6,6 +6,9 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+build/
+dist/
+*.egg-info/
 
 # Local client settings and credentials
 .env

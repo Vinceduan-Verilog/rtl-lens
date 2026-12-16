@@ -8,11 +8,16 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
-## 从旧版升级到 0.6.0
+## 0.7.0 新增
 
-**请用新的 `--db` 路径建库。** 旧索引可能把 `1'b0` 记成名为 `b0` 的信号，也可能误记 `virtual interface`。新版使用索引格式 7，拒绝复用这些记录。原库可以保留供旧版回退。按[升级步骤](GUIDE.md#linux-快速开始)更新项目配置，重连后让 Claude 执行 `index_refresh`。
+- 在命令行用 `doctor` 检查环境，生成 Claude Code、Codex、Cursor 或 Gemini CLI 的 stdio 配置。用 `query` 在不启动模型的情况下查看同一份结果。
+- `overview` 显示覆盖范围与无法解析的实例。也可以按模块看端口、参数、例化和时钟事件，按文件看大纲，按顶层导出 Markdown 树。
+- `signal` 标出缺失定义、方向不明、直接常量等状态。可判断实例路径时给出相对波形路径候选。查询会报告实际核对过的文件范围，托管模式可选 `--auto-refresh`。
+- `find` 支持 `axi*port`，`search_file` 可合并查找最多 8 个字面量。指定 UVM test 可以查组件树与 factory 候选。标准 MCP 接入增加结构化输出、资源和三个按需调试工作流，托管工具仍为 15 个。
 
-查断言时可以直接问“哪些检查器通过 `bind` 绑定到这个模块？还有哪些没写标签的 `assert property`？” 用 `uvm(kind="bind_directive")` 查绑定位置，用 `uvm(kind="assertion")` 查断言。有同名信号和常量时，`signal` 会排除数字里的字母。拼错模块名时，`notes` 会提示缺少定义。
+[命令示例与可信度说明](GUIDE.md#查库与结果解读) · [可选调试 Skill](skills/rtl-lens/SKILL.md) · [公开 RTL 交叉核对](VALIDATION.md#公开-rtl-回归)
+
+**从 0.6.0 升级**可以继续读取格式 7 的库。运行一次完整范围的 `index_refresh` 补全覆盖统计。复用的旧文件缺少参数和过程记录，卡片会显示 `null`。需要这些统计时，用新路径按所需档位建库，或在手动模式下加 `--rebuild`。**从 0.5.1 或更早版本升级**需用新的 `--db` 路径，旧格式可能含有常量误连或虚接口假定义。
 
 ## 不知道信号名，怎么查 bug？
 
@@ -52,6 +57,7 @@ mid_ready = !u_second.full_q || out_ready
 ```bash
 git clone https://github.com/Vinceduan-Verilog/rtl-lens.git
 cd rtl-lens
+python3 -I -B lens.py doctor --client claude --root "$PWD/example" --db "$HOME/rtl-lens-demo.db"
 python3 -I -B selftest.py
 ```
 
@@ -70,7 +76,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v06.db" \
+  --db "$HOME/.cache/rtl-lens/example-v07.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -87,7 +93,7 @@ claude
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v06.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v07.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -105,7 +111,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 
 托管模式提供 **15 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
-0.6.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时约 75 ms。顶层从 `map` 升到 `full` 用时 48.28 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
+0.7.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时74.55 ms。顶层从 `map` 升到 `full` 用时 52.64 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 
 ## 使用边界
 

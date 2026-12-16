@@ -50,6 +50,8 @@ CREATE INDEX IF NOT EXISTS ix_site ON wiring(site);
 CREATE INDEX IF NOT EXISTS ix_formal ON fact(owner,target) WHERE kind='bind';
 CREATE INDEX IF NOT EXISTS ix_headers ON fact(fid,name) WHERE kind='include';
 CREATE INDEX IF NOT EXISTS ix_file ON fact(fid);
+CREATE INDEX IF NOT EXISTS ix_outline ON fact(fid,first)
+    WHERE kind IN ('module','interface','program','package','class','method','script_def','define');
 CREATE INDEX IF NOT EXISTS ix_name ON fact(name,kind);
 CREATE INDEX IF NOT EXISTS ix_scope ON fact(scope,kind,name);
 CREATE INDEX IF NOT EXISTS ix_inst ON fact(target) WHERE kind='instance';
@@ -311,6 +313,19 @@ def _filelist_entries(raw, warn):
         warn(pending[0], "missing argument for " + pending[1])
 
 
+def _record_extension(counts, path):
+    # Includes can have arbitrary suffixes. Bound both extension length and
+    # cardinality on mixed trees, without retaining unselected paths.
+    ext = path.suffix.lower()
+    if not ext:
+        ext = "(none)"
+    elif len(ext) > 20 or not ext[1:].isascii() or not ext[1:].isalnum():
+        ext = "(other)"
+    if len(counts) >= 24 and ext not in counts:
+        ext = "(other)"
+    counts[ext] += 1
+
+
 class Sources:
     def __init__(self, db, root, args, progress=None):
         self.db, self.root, self.args = db, root, args
@@ -318,6 +333,9 @@ class Sources:
         self.paths, self.inc, self.lists, self.defs = {}, [], set(), set()
         self.queue = collections.deque()
         self.issues = 0
+        self.ignored_extensions = collections.Counter()
+        self.indexed_extensions = collections.Counter()
+        self.skipped_extensions = collections.Counter()
 
     def warn(self, path, why):
         self.issues += 1
@@ -364,6 +382,8 @@ class Sources:
                 lang = lang_of(x)
                 if lang and (not only_scripts or lang != "sv"):
                     self.add(x, lang)
+                elif not lang:
+                    _record_extension(self.ignored_extensions, x)
 
     def record(self, child, parent, ln):
         rel = contained(child, self.root)
@@ -476,6 +496,20 @@ def _prepare_index(db, root, profile, focus):
         )
     if focus and meta.get("state") != "ready":
         raise ValueError("Run index_refresh before selecting files.")
+    # Schema 7 readers can continue to use existing databases. Only mark
+    # sources actually parsed with support for parameter and process facts.
+    db.execute("CREATE TABLE IF NOT EXISTS card_sources(fid INTEGER PRIMARY KEY)")
+    # Older schema 7 writers also delete and reinsert sources, reusing rowids.
+    # Invalidate optional data even when such a writer performs the refresh.
+    db.execute(
+        "CREATE TRIGGER IF NOT EXISTS card_drop AFTER DELETE ON src "
+        "BEGIN DELETE FROM card_sources WHERE fid=OLD.id; END"
+    )
+    db.execute(
+        "CREATE TRIGGER IF NOT EXISTS summary_reset BEFORE INSERT ON meta "
+        "WHEN NEW.k IN ('built_utc','focused_utc') BEGIN "
+        "DELETE FROM meta WHERE k='unresolved_instances' OR (k='coverage' AND NEW.k='built_utc'); END"
+    )
     identity = [("root", str(root)), ("schema", SCHEMA)]
     if profile:
         identity.append(("profile", profile))
@@ -590,11 +624,59 @@ def _store_file(src, rel, stat, tier, old):
         (rel, lang, stat.st_mtime_ns, stat.st_size, tier),
     ).lastrowid
     nlines, digest = _extract_file(src, fid, path, stat.st_size, lang, tier)
+    if lang == "sv" and tier != "units":
+        db.execute("INSERT INTO card_sources VALUES(?)", (fid,))
     check = path.stat()
     if (check.st_mtime_ns, check.st_size) != (stat.st_mtime_ns, stat.st_size):
         raise ValueError("Source changed while indexing: " + rel)
     db.execute("UPDATE src SET lines=?,digest=? WHERE id=?", (nlines, digest, fid))
     return fid, False
+
+
+def _coverage(src):
+    return {
+        "status": "recorded",
+        "selected_files": len(src.paths),
+        "skipped_files": sum(src.skipped_extensions.values()),
+        "indexed_extensions": src.indexed_extensions,
+        "skipped_extensions": src.skipped_extensions,
+        "ignored_extensions": src.ignored_extensions,
+        "scope": "Selected files only. Ignored extensions count unsupported directory entries seen during scans, including overlapping roots.",
+    }
+
+
+def _unresolved_instances(db):
+    # repeat_sites groups all textual instances by parent and child per batch.
+    # Check each type once, avoiding a second walk of the raw connection facts.
+    sql = """
+        SELECT r.child, sum(r.sites), min(r.exemplar)
+        FROM repeat_sites r GROUP BY r.child
+        HAVING NOT EXISTS (
+            SELECT 1 FROM fact f WHERE f.name=r.child
+            AND f.kind IN ('module','interface','program')
+        )
+    """
+    count = types = 0
+    examples = []
+    for target, sites, exemplar in db.execute(sql):
+        count += sites
+        types += 1
+        if types <= 4:
+            scope, name, path, line = db.execute(
+                "SELECT f.scope,f.name,s.path,f.first FROM fact f "
+                "JOIN src s ON s.id=f.fid WHERE f.id=?",
+                (exemplar,),
+            ).fetchone()
+            sample = dict(target=target, sites=sites, scope=scope, name=name, file=path, line=line)
+            if len(json.dumps(examples + [sample]).encode("utf-8")) <= 3000:
+                examples.append(sample)
+    return {
+        "status": "counted",
+        "count": count,
+        "types": types,
+        "examples": examples,
+        "basis": "Indexed source sites (map/full) lacking a module, interface or program definition. Includes inactive branches and external types.",
+    }
 
 
 class _IndexWork:
@@ -681,9 +763,11 @@ class _IndexWork:
                 raise
             db.execute("ROLLBACK TO file_work")
             db.execute("RELEASE file_work")
+            _record_extension(src.skipped_extensions, Path(rel))
             src.warn(rel, exc)
             return False
 
+        _record_extension(src.indexed_extensions, Path(rel))
         if reused:
             self.kept += 1
         else:
@@ -740,8 +824,13 @@ class _IndexWork:
                     ("lists", str(len(src.lists))),
                     ("defines_seen", ",".join(sorted(src.defs))[:500]),
                     ("conditional_mode", "source only; all branches retained"),
+                    ("coverage", json.dumps(_coverage(src))),
                 ],
             )
+        db.execute(
+            "INSERT OR REPLACE INTO meta VALUES('unresolved_instances',?)",
+            (json.dumps(_unresolved_instances(db)),),
+        )
         if src.progress:
             src.progress(indexed=self.done, reused=self.kept, issues=src.issues, stage="committing")
 

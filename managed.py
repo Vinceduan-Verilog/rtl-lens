@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import catalog
+from freshness import changed, page
 from navigate import Reader
 from writer_lock import WriterLock, Busy
 
@@ -36,17 +37,6 @@ def memory():
         }
     except (OSError, ValueError, IndexError):
         return {}
-
-
-def changed(root, row):
-    p = root / row["path"]
-    try:
-        if p.resolve(strict=True) != p:
-            return True
-        st = p.stat()
-        return (st.st_mtime_ns, st.st_size) != (row["mtime"], row["size"])
-    except (OSError, RuntimeError):
-        return True
 
 
 class Project:
@@ -87,6 +77,9 @@ class Project:
         self.job = {}
         self.started = 0
         self.failed_at = None
+        self.auto_refresh = getattr(args, "auto_refresh", False)
+        self.poll_offset = 0
+        self.poll_after = 0.0
 
     def _version(self):
         try:
@@ -201,6 +194,8 @@ class Project:
                     "accepted": False,
                     "reason": "Already at requested detail or higher",
                 }
+            if not focus:
+                self.poll_offset = 0
             self.stop.clear()
             self.job = {
                 "action": "focus" if focus else "refresh",
@@ -244,22 +239,21 @@ class Project:
 
     def _freshness(self, offset):
         with self.reader() as r:
-            chunk = list(
-                r.db.execute(
-                    "SELECT path,mtime,size FROM manifests UNION ALL "
-                    "SELECT path,mtime,size FROM src LIMIT 257 OFFSET ?",
-                    (offset,),
-                )
-            )
-            stale = [row["path"] for row in chunk[:256] if changed(self.root, row)]
-            return {
-                "checked": min(256, len(chunk)),
-                "offset": offset,
-                "next_offset": offset + 256 if len(chunk) > 256 else None,
-                "changed_count": len(stale),
-                "examples": [s[:250] for s in stale[:8]],
-                "scope": "This page only. Checks sizes and mtimes of known files and filelists. Refresh to discover additions.",
-            }
+            return page(r, offset)
+
+    def _auto(self, status):
+        # A query can trigger one bounded poll. No background filesystem watcher.
+        if not self.auto_refresh or status["state"] != "ready":
+            return None
+        now = time.monotonic()
+        if now < self.poll_after:
+            return None
+        self.poll_after = now + 1
+        check = self._freshness(self.poll_offset)
+        self.poll_offset = check["next_offset"] or 0
+        if check["changed_count"]:
+            return dict(self.launch(), trigger="auto_refresh", freshness=check)
+        return None
 
     def status(self, wait_seconds=0, check=False, offset=0):
         if wait_seconds and self.active():
@@ -307,6 +301,7 @@ class Project:
             pass
         info.update(memory())
         info.update(
+            auto_refresh=self.auto_refresh,
             focus_cap_mib=self.args.focus_mib,
             checkpoint=self.args.checkpoint,
             automatic_uvm=not self.args.no_uvm_auto,
@@ -373,32 +368,6 @@ class Project:
                 "Unknown parents may be missing. Only mapped files supply instances, only full files supply bindings."
             )
 
-    def _stale_evidence(self, r, out):
-        paths = {}
-        for key in (
-            "items",
-            "steps",
-            "edges",
-            "definitions",
-            "focus_candidates",
-            "script_sites",
-            "signals",
-            "evidence",
-        ):
-            for row in out.get(key, ()):
-                if "file" in row:
-                    paths[row["file"]] = True
-        stale = []
-        for path in list(paths)[:8]:
-            row = r.db.execute("SELECT path,size,mtime FROM src WHERE path=?", (path,)).fetchone()
-            if row is None or changed(self.root, row):
-                stale.append(path)
-        if stale:
-            out["stale_files"] = stale
-            out["next"] = (
-                "Source metadata changed. Do not rely on this answer. Run index_refresh and retry."
-            )
-
     def call(self, name, args, query):
         if name == "index_status":
             return self.status(**args)
@@ -414,11 +383,16 @@ class Project:
         status = self.status()
         if status.get("database_state", status["state"]) != "ready":
             return status
+        automatic = self._auto(status)
+        if automatic:
+            return automatic
         with self.reader() as r:
             out = query(r, name, args)
             self._suggest(r, name, args, out)
-            if name not in ("search_file", "snippet"):
-                self._stale_evidence(r, out)
+            if out.get("freshness", {}).get("status") == "stale":
+                out["next"] = (
+                    "Source metadata changed. Do not rely on this answer. Run index_refresh and retry."
+                )
             if status["state"] != "ready":
                 out["last_job_warning"] = status["state"]
             return out

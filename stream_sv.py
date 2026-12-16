@@ -15,6 +15,8 @@ HARD = 524288
 UNITS = ("module", "interface", "package", "program")
 CLOSE = {"end" + k: k for k in UNITS}
 KEEP = {
+    "parameter",
+    "localparam",
     "module",
     "interface",
     "program",
@@ -219,6 +221,7 @@ class Sections:
         self.t, self.l = [], []
         self.unit, self.name, self.first = "", "", 0
         self.header = True
+        self.header_item = 0
         self.skip = False
         self.stack = []
         self.open_at = []
@@ -307,6 +310,7 @@ class Sections:
                 self.unit = ""
             if self.unit and not self.name and w not in (self.unit, "automatic", "static"):
                 self.name = w
+                self.header_item = len(self.t) + 1
             if self.unit and w == "end" + self.unit:
                 if not self.skip:
                     yield from self.drain(True)
@@ -344,7 +348,16 @@ class Sections:
                             self.chars = 0
                             self.complete = 0
                         elif self.header and self.unit and w == ";":
-                            yield from self.drain()
+                            # Only consecutive imports directly after the unit name
+                            # may end before the parameter or port list. Their tokens
+                            # can span blocks, so retain the start of the current item.
+                            if (
+                                self.header_item < len(self.t)
+                                and self.t[self.header_item] == "import"
+                            ):
+                                self.header_item = len(self.t)
+                            else:
+                                yield from self.drain()
                         elif len(self.t) >= WINDOW or self.chars > 2**20:
                             self.cut = True
                         else:

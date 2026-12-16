@@ -58,12 +58,17 @@ def _excerpt(data, hit, end, needle, text, line):
 
 def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
     budget = BUDGET if budget is None else budget
-    needle = text.encode("utf-8")
-    # Only the fixed boundary checks are regex syntax. The key is always literal.
-    word = (
-        re.compile(rb"(?<![A-Za-z0-9_$])" + re.escape(needle) + rb"(?![A-Za-z0-9_$])")
+    terms = text if isinstance(text, list) else [text]
+    literals = {term.encode("utf-8"): term for term in terms}
+    # Use bytes.find on blocks without a hit. Regex boundary checks across
+    # every byte are expensive when searching for a rare instance by name.
+    words = (
+        {
+            t: re.compile(rb"(?<![A-Za-z0-9_$])" + re.escape(t) + rb"(?![A-Za-z0-9_$])")
+            for t in literals
+        }
         if whole_word
-        else None
+        else {}
     )
     items = []
     used = 0
@@ -98,19 +103,31 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
             end = data.find(b"\n", cursor)
             cursor = end + 1 if end >= 0 else len(data)
             number += 1
+        # Keep each alternative's next hit until its line is consumed.
+        hits = dict.fromkeys(literals, -1)
         while cursor < len(data):
-            hit = data.find(needle, cursor)
-            if hit >= 0 and word is not None:
-                match = word.search(data, hit)
-                hit = match.start() if match else -1
-            if hit < 0:
+            for t, hit in hits.items():
+                if hit < cursor:
+                    hit = data.find(t, cursor)
+                    if hit >= 0 and whole_word:
+                        match = words[t].search(data, hit)
+                        hit = match.start() if match else -1
+                    hits[t] = hit if hit >= 0 else len(data)
+            needle = min(hits, key=hits.get)
+            hit = hits[needle]
+            if hit == len(data):
                 number += data.count(b"\n", cursor) + int(not data.endswith(b"\n"))
                 break
             number += data.count(b"\n", cursor, hit)
             end = data.find(b"\n", hit)
             if end < 0:
                 end = len(data)
-            item = {"line": number, "text": _excerpt(data, hit, end, needle, text, number)}
+            item = {
+                "line": number,
+                "text": _excerpt(data, hit, end, needle, literals[needle], number),
+            }
+            if isinstance(text, list):
+                item["matched"] = literals[needle]
             used += len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 1
             if items and used > ITEM_BYTES:
                 return page("limit", number)
@@ -127,8 +144,12 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
 
 def search(reader, file=None, text="", line=1, whole_word=False, limit=12, contains="", offset=0):
     """One excerpt per line. Project cursors count filtered files and source lines."""
-    if not isinstance(text, str) or not 1 <= len(text) <= 512 or any(c in text for c in "\r\n\0"):
-        raise ValueError("Expected a nonempty single-line literal of up to 512 characters")
+    terms = text if isinstance(text, list) else [text]
+    if not 1 <= len(terms) <= 8 or any(
+        not isinstance(t, str) or not 1 <= len(t) <= 512 or any(c in t for c in "\r\n\0")
+        for t in terms
+    ):
+        raise ValueError("Expected 1..8 nonempty single-line literals of up to 512 characters")
     if (
         type(line) is not int
         or line < 1
@@ -156,7 +177,9 @@ def _single(reader, file, text, line, whole_word, limit, budget):
         raise ValueError("Expected a relative path from the source index")
     row = reader.db.execute("SELECT id,size,mtime,lines FROM src WHERE path=?", (file,)).fetchone()
     if not row:
-        raise ValueError("Path is not in the source index")
+        raise ValueError(
+            "Path is not in the source index. For a directory omit file and use contains to filter indexed HDL paths."
+        )
     path = reader.root / file
     before = _path_stat(path, reader.root)
     _check(before, row)

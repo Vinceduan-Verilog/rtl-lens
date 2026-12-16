@@ -1,4 +1,4 @@
-# RTL Lens 0.6.0 使用指南
+# RTL Lens 0.7.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -6,9 +6,11 @@
 
 ## Linux 快速开始
 
+从 0.6.0 迁移时，格式 7 的库仍可查询。完整刷新一次可记录覆盖范围和未解析实例。已复用的旧文件缺少新增参数和过程事实，模块卡片会明确标注。需要全部新事实时换路径按所需档位建库，手动模式也可使用 `--rebuild`。
+
 需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。
 
-**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v06`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
+**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 起使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v07`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
 
 ### 1. 自检
 
@@ -26,7 +28,7 @@ python3 -I -B "$TOOL/selftest.py" --all
 
 ```bash
 cd /path/to/soc
-DB="/local_scratch/$USER/rtl-lens/soc-v06.db"
+DB="/local_scratch/$USER/rtl-lens/soc-v07.db"
 python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
   -f sim/soc.f --source uvm --scripts generators
 claude mcp get rtl-lens
@@ -132,7 +134,7 @@ Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。uni
 
 ```bash
 ROOT=/absolute/path/to/repo
-DB="/local_scratch/$USER/rtl-lens/chip-manual-v06.db"
+DB="/local_scratch/$USER/rtl-lens/chip-manual-v07.db"
 mkdir -p "$(dirname "$DB")"
 "$PY" -B "$(dirname "$TOOL")/inventory.py" --root "$ROOT" --disk "$(dirname "$DB")" --top 10
 cd "$ROOT"
@@ -202,7 +204,7 @@ claude mcp get rtl-lens-ro
 |---|---|---|
 | debug_start | `{"symptom":"下游反压后卡死"}` | 从症状、日志、断言定位候选信号和相关验证代码，选填 terms、module、file、limit |
 | overview | `{}` | 按语言统计文件、行数，列出问题样例 |
-| find | `{"kind":"instance","scope":"stream_top"}` | 按精确名称、名称前缀、作用域或文件定位。还可用 module、port、bind、generate、guard、define、include 等 |
+| find | `{"kind":"instance","scope":"stream_top"}` | 按精确名称、名称星号通配、作用域或文件定位。还可用 module、port、bind、generate、guard、define、include 等 |
 | hierarchy | `{"module":"byte_stage","parents":true,"grouped":true}` | 查父级例化。省略 parents 从上往下。grouped 按类型汇总，source_sites 表示 generate 展开前的源码出现次数 |
 | signal | `{"module":"byte_stage","signal":"in_valid","readers":true}` | 查读者。省略 readers 追上游。用本地信号基名，depth 默认 3，最多 10 |
 | uvm | `{"name":"channel_id"}` | 查 UVM 候选。kind 支持 report、assertion、class、method、create、connect、config_get、config_set、override、start、send、receive、run_test 等 |
@@ -210,7 +212,7 @@ claude mcp get rtl-lens-ro
 | origin | `{"module":"byte_stage"}` | 从定义文件回查文件清单和同名文件脚本操作 |
 | snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":60}` | `context` 取 0 到 512，默认 3。按 UTF-8 JSON 预算围绕目标行收缩，每行最多 400 字符。查看 `start_line`、`end_line`、`truncated` 和 `clipped_lines` 判断实际范围 |
 
-find、uvm、scripts 支持精确 `name`、尾部星号前缀、精确 `scope`、`kind`、路径子串 `file`、大小写敏感的字面子串 `contains` 和 `limit/offset`。优先用名字或范围，避免全库模糊匹配。单次结果约限 14.5 KB，分页优先看 next_offset。由 Claude 负责综合分析。这些工具只返回静态证据。
+find、uvm、scripts 支持精确 `name`、任意位置的星号通配（问号与方括号保留字面含义）、精确 `scope`、`kind`、路径子串 `file`、大小写敏感的字面子串 `contains` 和 `limit/offset`。优先用名字或范围，避免全库模糊匹配。单次结果约限 14.5 KB，分页优先看 next_offset。由 Claude 负责综合分析。这些工具只返回静态证据。
 
 ### 查绑定和断言
 
@@ -229,3 +231,57 @@ find、uvm、scripts 支持精确 `name`、尾部星号前缀、精确 `scope`�
 Ruby / Perl 脚本只做静态扫描。跨行语句上限为 24 行或 16,384 字符，超过 65,536 字符的单行只提取文件名线索。动态拼接、变量传播、元编程以及模板执行的结果需要再查构建日志。
 
 详见 [测试与对照说明](VALIDATION.md)。
+
+## 查库与结果解读
+
+### 环境、客户端和命令行
+
+在仓库根目录试用下列命令。仅 `index` 创建示例索引，`doctor` 不创建文件或注册服务。它检查 Python、SQLite、目录权限提示和平台锁接口是否可用。共享盘上的锁和真实写权限需要在目标环境验证。`--root` 会生成可建库的托管启动配置。省略它时输出预建库的只读服务配置。
+
+```bash
+DB="$HOME/rtl-lens-example-v07.db"
+python3 -I -B lens.py doctor --db "$DB" --client all
+python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
+python3 -I -B lens.py query --db "$DB" overview --json
+python3 -I -B lens.py query --db "$DB" overview module=byte_stage
+python3 -I -B lens.py query --db "$DB" overview file=rtl/stream_top.sv
+python3 -I -B lens.py query --db "$DB" overview top=stream_top depth=3 format=markdown > tree.md
+python3 -I -B lens.py query --db "$DB" find kind=port 'name=*ready*'
+python3 -I -B lens.py query --db "$DB" search_file '{"text":["mid_ready","out_ready"],"contains":"rtl/"}'
+python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready depth=7 --json
+```
+
+`--client` 支持 [claude](https://code.claude.com/docs/en/mcp)、[codex](https://developers.openai.com/codex/mcp/)、[cursor](https://cursor.com/docs/context/mcp)、[gemini](https://geminicli.com/docs/tools/mcp-server/) 和 `all`。输出使用当前解释器和脚本的绝对路径。配置只包含库路径及可选的根目录。使用清单、脚本目录或升档规则时，在客户端的 `args` 里追加与注册相同的参数，再核对 `index_status.selection`。需要 Claude Code 一键注册时继续用 `register_claude.py`。
+
+`query` 不启动模型，支持 9 个只读服务工具及 `project_files`、`search_file`。参数可用单个 JSON 对象，也可用多个 `key=value`。布尔值写 `true`、`false`，普通字符串按字面保留。`--json` 输出单行 JSON，默认格式化。导出 Markdown 树时去掉 `--json`，重定向前请确认目标文件可覆盖。过期时保留 JSON 告警。
+
+### 先看覆盖范围
+
+| 入口 | 如何判断结果 |
+|---|---|
+| `overview()` | `coverage` 区分 HDL、已进入层次和已进入连线分析的文件，包含已选、跳过和遍历中遇到的未支持扩展名。目录重叠可能重复计数，未知后缀聚合上限 25 组。`unresolved_instances` 按 `map/full` 文本例化统计没有 module、interface、program 定义的类型、位置数和样例。外部 IP 和未生效分支也可能入选。 |
+| `overview(module="...")` | 只有唯一定义时才聚合。`counts` 中参数包含 parameter 和 localparam。最多展示 6 个未求值表达式预览，用 `find(kind="parameter",scope="...")` 等查询其余内容。`always_blocks` 为 full 级的过程语句数，`initial` 不计。`null` 表示当前档位或旧库缺少记录。 |
+| `domains` 与 `interfaces` | 模块卡片分别按名称取前 256 个驱动、端口，展示最多 6 个边沿事件表达式或方向相反的 valid/ready 对。复位和时钟角色、跨域正确性、完整总线协议均未验证。 |
+| `overview(file="...")` | 精确相对路径，按源行分页列定义。类、方法、脚本的范围可能只含声明头。 |
+| `overview(top="...")` | Markdown 按类型汇总文本层次。默认 2 层、20 条边，最多 10 层、40 条边。遇到缺失、歧义、复用、浅档位或长度限制时标注。 |
+| `signal` | `status` 可取 `missing_module`、`ambiguous_module`、`needs_full`、`unknown_direction`、`constant`、`port_only`、`no_drivers`、`no_readers` 或 `ok`。状态描述查询起点，缺少结果不代表电路中没有连接。`basis` 包含定义唯一性和跨端口方向依据。`constant` 只认单一直接字面量，不做常量传播。 |
+| `wave_path` | 在 `wave_root` 类型对应的实例下面拼接候选相对路径。给出的路径指向赋值左值或子模块正式端口。遇到已识别的歧义、数组或 generate 时可能省略。先用实际波形层次核对。 |
+| `uvm(test="my_test",view="topology")` | 从唯一的测试类沿继承链查到 uvm_test，最多 8 层。沿字面实例名、父对象为 this 的明确 create 站点展开，保留其他未知候选。 |
+| `uvm(test="my_test",view="effective_type")` | 只考虑指定测试和基类的 override 记录，最多返回 16 处覆盖依据。结果含请求类型与候选，不能决定阶段顺序、条件是否成立或实例路径优先级。两种 test 视图都只能再传 `limit`。 |
+
+### 新鲜度和自动刷新
+
+查询结果的 `freshness` 用 `status`、`checked`、`scope` 表示本次核对。`verified` 仅表示范围内已核对的大小、修改时间匹配。`partial` 表示仍有未核对项，`unchecked` 表示没有核对，`stale` 表示已有过期依据。普通查询核对最多 8 份引用文件，含信号方向所依赖的定义。概览按已知路径抽查前 8 项。搜索核对本页实际读取的文件。若需要核对整个已知集合，在托管模式下按 `index_status(check=true)` 的 `freshness.next_offset` 翻页。
+
+`serve --root ... --auto-refresh` 或 `register_claude.py --auto-refresh` 可选开启。默认关闭。收到数据查询时，服务最多每秒轮询 256 个已知文件或清单，按页轮转。发现变化时复用写锁启动增量刷新并返回任务状态，等就绪后重试。空库需先执行 `index_refresh`。空闲时无后台轮询。开启后查询可能更新本地缓存，工具元数据会反映这一点。只读服务不接受此选项。新路径仍需主动刷新才能发现。若同大小且保留时间戳，使用 `index_refresh(verify=true)` 重新计算哈希。
+
+### MCP 客户端工作流
+
+- [MCP 2025-06-18 及以后](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)的成功工具调用同时返回 `content[0].text` 与等价的 `structuredContent`。单份紧凑结果最多 14,500 字节，整个 JSON-RPC 帧包含两份表示和转义开销。客户端只需取其一。较早协议保留文本返回。
+- [提示词](https://modelcontextprotocol.io/specification/2025-06-18/server/prompts)按需获取。`diagnose` 接收 `symptom`，`connectivity` 接收 `module_and_signal`，`uvm_connections` 接收 `test_or_report`。不支持 prompts 的客户端可以使用随包的 [SKILL.md](skills/rtl-lens/SKILL.md)。
+- [资源](https://modelcontextprotocol.io/specification/2025-06-18/server/resources)提供 `rtl-lens://overview` 和 `rtl-lens://module/{name}`。模块名为普通标识符，遵循同一项目、读取预算、档位和任务状态限制。
+- `search_file` 的 `text` 可为一个字面量或 1 到 8 个字面量的数组，每个最长 512 字符。每行只返回最靠左的一个命中，同位置按输入顺序取首个，数组查询以 `matched` 标出。`file` 只接受已索引的确切文件，目录用 `contains`。
+
+### 可选安装包
+
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.7.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

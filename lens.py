@@ -1,17 +1,22 @@
-"""Offline RTL navigation for Claude Code MCP and shell clients."""
+"""Offline RTL navigation for MCP and shell clients."""
 
 import argparse
 import sys
 from pathlib import Path
 
-if sys.flags.isolated:
+if sys.flags.isolated or __package__ == "rtl_lens":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-import catalog
+import cli_views
 
 
-def main():
+def _run():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
+    doctor = sub.add_parser("doctor", help="Inspect the environment and print stdio settings")
+    doctor.add_argument("--db", default="rtl-lens.db", help="Index path (default: rtl-lens.db)")
+    doctor.add_argument("--root", help="Include this project root for a managed server")
+    doctor.add_argument("--client", choices=["all", *cli_views.CLIENTS], default="all")
+    doctor.add_argument("--json", action="store_true", help="Print a single JSON report")
     for action in ("index", "query", "serve"):
         p = sub.add_parser(action)
         p.add_argument("--db", required=True)
@@ -50,6 +55,11 @@ def main():
                 p.add_argument("--verify", action="store_true")
             else:
                 p.add_argument(
+                    "--auto-refresh",
+                    action="store_true",
+                    help="Check for changes on queries and refresh automatically (needs --root)",
+                )
+                p.add_argument(
                     "--focus-mib",
                     type=int,
                     default=256,
@@ -86,22 +96,44 @@ def main():
                 help="Optional single-file cap. By default HDL is streamed, scripts capped at 12 MiB",
             )
         if action == "query":
-            p.add_argument("tool")
-            p.add_argument("arguments", nargs="?", default="{}", help="JSON object")
+            p.add_argument("tool", help="Read-only query name, e.g. overview or signal")
+            p.add_argument("arguments", nargs="*", help="key=value pairs or one JSON object")
+            p.add_argument("--json", action="store_true", help="Print compact JSON on one line")
     args = cli.parse_args()
-    if args.action == "index":
-        from writer_lock import WriterLock
+    if args.action == "doctor":
+        return cli_views.doctor(args)
+    if args.action == "serve" and args.auto_refresh and not args.root:
+        cli.error("--auto-refresh requires --root")
 
-        with WriterLock(args.db):
-            catalog.index(args)
-    else:
-        import protocol
+    # Keep doctor usable on Python installations missing the SQLite extension.
+    try:
+        import sqlite3
+    except ImportError:
+        cli.error("This Python installation lacks the sqlite3 module")
 
-        protocol.start(args)
+    try:
+        if args.action == "index":
+            import catalog
+            from writer_lock import WriterLock
+
+            with WriterLock(args.db):
+                catalog.index(args)
+        elif args.action == "query":
+            cli_views.query(args)
+        else:
+            import protocol
+
+            protocol.start(args)
+    except sqlite3.Error as err:
+        sys.exit("RTL Lens: " + str(err))
+
+
+def main():
+    try:
+        return _run()
+    except (ValueError, OSError, KeyError) as err:
+        sys.exit("RTL Lens: " + str(err))
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, OSError, KeyError, catalog.sqlite3.Error) as err:
-        sys.exit("RTL Lens: " + str(err))
+    sys.exit(main())

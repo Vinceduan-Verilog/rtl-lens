@@ -99,6 +99,7 @@ class RegisterTests(unittest.TestCase):
             "--focus-mib",
             "128",
             "--no-uvm-auto",
+            "--auto-refresh",
         ]
         self.assertEqual(register.main(self.cmd + ["--name", name] + options), 0)
         self.run_cli.assert_called_once()
@@ -138,6 +139,7 @@ class RegisterTests(unittest.TestCase):
                 "--paths",
                 "list",
                 "--no-uvm-auto",
+                "--auto-refresh",
                 "--checkpoint",
                 "0",
                 "--max-mib",

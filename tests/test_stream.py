@@ -38,11 +38,80 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(self.warn, [])
         self.assertEqual(collections.Counter(expected), collections.Counter(actual))
 
+    def test_parameter_groups_and_process_replay(self):
+        src = (
+            "module top #(parameter int W = 8, D = f(1,2), parameter type T = logic [W-1:0]) (); \n"
+            "localparam logic [1:0] V=2'b01, Z=2'b00;\nalways_comb begin\n"
+            + "q = a;\n" * 120
+            + "end\nalways_ff @(posedge clk) y <= x;\nendmodule\n"
+        )
+        self.same(src)
+        for tier in ["map", "full"]:
+            facts = self.parse(src, tier)
+            self.assertEqual(
+                [r[2] for r in facts if r[0] in ("parameter", "localparam")],
+                ["W", "D", "T", "V", "Z"],
+            )
+            procs = [r[2] for r in facts if r[0] == "always_block"]
+            self.assertEqual(procs, ["always_comb", "always_ff"] if tier == "full" else [])
+
     def test_comment_across_chunks_and_crlf(self):
         s = "module top(input a,output q);\r\n/*" + "中文 module fake; endmodule\r\n" * 30
         s += "*/ assign q=a;\r\nendmodule\r\nmodule next_top;\r\nendmodule"
         self.same(s)
         self.assertEqual([x[2] for x in self.parse(s, "units")], ["top", "next_top"])
+
+    def test_header_imports_across_blocks(self):
+        src = (
+            "module automatic m\nimport p::*, q::word;\n"
+            "import\n/*" + "comment\n" * 25 + "*/ other_pkg::flag\n;\n"
+            "#(parameter int W=8) (input word x, output logic q);\n"
+            "import body::*;\nlocalparam int L=W;\nalways_comb q=x;\nendmodule\n"
+            "module bare import p::*; ;\nleaf u();\nendmodule\n"
+            "module next_top;\nimport p::*;\nassign b=a;\nendmodule\n"
+        )
+        self.same(src)
+        for mode in ("map", "full"):
+            facts = self.parse(src, mode)
+            self.assertEqual([r[2] for r in facts if r[0] == "port"], ["x", "q"])
+            self.assertEqual([r[2] for r in facts if r[0] == "parameter"], ["W"])
+            self.assertEqual([r[2] for r in facts if r[0] == "localparam"], ["L"])
+            self.assertEqual([r[2] for r in facts if r[0] == "instance"], ["u"])
+        self.assertEqual([r[2] for r in facts if r[0] == "driver"], ["q", "b"])
+
+    def test_header_import_across_file_size_threshold(self):
+        src = (
+            "module top import pkg::*; #(parameter int WIDTH=8)(input x,output logic q); "
+            "always_comb q=x; endmodule\n"
+        )
+        db = self.root / "cards.db"
+        for suffix in ("", "//padding\n" * 110000):
+            self.path.write_bytes((src + suffix).encode("utf8"))
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(Path(catalog.__file__).with_name("lens.py")),
+                    "index",
+                    "--root",
+                    str(self.root),
+                    "--db",
+                    str(db),
+                    "--mode",
+                    "full",
+                ]
+            )
+            reader = Reader(db)
+            try:
+                self.assertEqual(reader.overview()["issues"], 0)
+                card = reader.query("overview", {"module": "top"})
+                self.assertEqual(card["counts"]["ports"], 2)
+                self.assertEqual(card["counts"]["parameters"], 1)
+                self.assertEqual(card["counts"]["always_blocks"], 1)
+                self.assertEqual(card["parameters"][0]["name"], "WIDTH")
+            finally:
+                reader.db.close()
 
     def test_many_always(self):
         self.same(

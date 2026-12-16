@@ -1,3 +1,27 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rtl-lens"
+version = "0.7.0"
+description = "Offline RTL and UVM navigation via stdio MCP and SQLite"
+readme = "README.en.md"
+requires-python = ">=3.8"
+license = {file = "LICENSE"}
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Vinceduan-Verilog/rtl-lens"
+
+[project.scripts]
+rtl-lens = "rtl_lens.lens:main"
+
+[tool.setuptools]
+packages = ["rtl_lens"]
+package-dir = {rtl_lens = "."}
+include-package-data = false
+
 [tool.ruff]
 target-version = "py38"
 line-length = 100

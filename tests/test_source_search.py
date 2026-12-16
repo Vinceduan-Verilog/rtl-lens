@@ -44,6 +44,23 @@ class SourceSearch(unittest.TestCase):
     def query(self, text, **kwargs):
         return self.reader.query("search_file", dict(file="huge.v", text=text, **kwargs))
 
+    def test_alternatives_are_literal_and_keep_line_cursor(self):
+        self.index("foox [x] foo\r\nbar芯片 foo\r\nfinal(foo)".encode())
+        with patch.object(ss, "BLOCK", 5):
+            opts = dict(whole_word=True, limit=1)
+            terms = ["foo", "[x]", "bar芯片"]
+            items = []
+            while True:
+                page = self.query(terms, **opts)
+                items.extend((i["line"], i["matched"]) for i in page["items"])
+                if not page["next_line"]:
+                    break
+                opts["line"] = page["next_line"]
+        self.assertEqual(items, [(1, "[x]"), (2, "bar芯片"), (3, "foo")])
+        for bad in [[], ["x"] * 9, [""], ["foo\n"], [False], ["x" * 513]]:
+            with self.assertRaises(ValueError):
+                self.query(bad)
+
     def test_literal_boundaries_and_crlf(self):
         self.index(
             b"\xef\xbb\xbfgo go\r\n_xgo go$ 3go go_ go2\r\nGO\r\ngo[3].q += (.*)\r\nbus.go;go"
