@@ -7,6 +7,10 @@ import re
 import debug_log
 import debug_clues
 import debug_literals
+import debug_intent
+import debug_scopes
+from debug_words import Keywords
+from debug_lookup import facts
 import debug_rtl
 import lex_sv
 import rtl_scan
@@ -69,7 +73,6 @@ STOP = set(
     "simulation test issue bug please debug source log observed expected actual missing".split()
 )
 IDENT = re.compile(r"[a-zA-Z_][a-zA-Z0-9_$]{0,95}")
-SPECIAL = "f.kind NOT IN ('bind','driver','guard','port')"
 DECLARATIONS = 4096
 WINDOW = 8192
 MAX_PREVIEWS = 24
@@ -97,12 +100,12 @@ def unique(values, n):
     return list(dict.fromkeys(values))[:n]
 
 
-def vocabulary(symptom, terms, log):
+def vocabulary(symptom, terms, log, aliases=()):
     cleaned = PRODUCT.sub(r"\1 *", debug_clues.focus(symptom))
     categories = [
         key for key, (pattern, _, _) in RULES.items() if re.search(pattern, cleaned, re.I)
     ]
-    explicit = unique([w.lower() for w in IDENT.findall(terms) if len(w) > 1], 16)
+    explicit = unique([w.lower() for w in lex_sv.identifiers(terms) if IDENT.fullmatch(w)], 16)
     tokens = IDENT.findall(symptom)
     mentioned = [v.lower() for v in tokens if len(v) > 2 and v.lower() not in STOP]
     if re.search("axi", symptom, re.I):
@@ -122,54 +125,16 @@ def vocabulary(symptom, terms, log):
     ]
     topics = debug_clues.topics(symptom)
     hints = unique(
-        explicit + topics + debug_clues.qualifiers(symptom, topics) + concepts + mentioned, 32
+        explicit
+        + list(aliases[:12])
+        + topics
+        + debug_clues.qualifiers(symptom, topics)
+        + concepts
+        + mentioned,
+        32,
     )
     words = unique(hints + [w for cat in categories for w in RULES[cat][1].split()], 64)
-    return categories or ["unknown"], hints, words
-
-
-def match(value, words):
-    parts = re.sub(r"([a-z])([A-Z])", r"\1_\2", value).lower()
-    fields = set(re.split(r"[^a-z0-9]+", parts))
-    fields.update(
-        field.rstrip("0123456789") for field in tuple(fields) if field and field[-1].isdigit()
-    )
-    return next(
-        (
-            w
-            for w in words
-            if w in fields
-            or w == parts
-            or ("_" in w and w in parts)
-            or (len(w) >= 3 and any(field.endswith(w) for field in fields))
-        ),
-        None,
-    )
-
-
-def facts(reader, kinds, count, names=(), file=""):
-    # Avoid walking instance or binding rows, even in a million-instance top.
-    index = "ix_name" if names else "ix_special"
-    where = ["f.kind IN (" + ",".join("?" * len(kinds)) + ")"]
-    params = list(kinds)
-    if names:
-        where.append("f.name IN (" + ",".join("?" * len(names)) + ")")
-        params.extend(names)
-    else:
-        where.append(SPECIAL)
-    if file:
-        where.append("f.fid=(SELECT id FROM src WHERE path=?)")
-        params.append(file)
-    sql = (
-        "SELECT f.kind,f.name,f.scope,f.target,substr(f.detail,1,200) AS detail,"
-        "f.first AS line,f.last AS end,s.path AS file,s.tier,s.size,s.id,s.mtime,s.lines "
-        "FROM fact AS f INDEXED BY "
-        + index
-        + " CROSS JOIN src s ON s.id=f.fid WHERE "
-        + " AND ".join(where)
-        + " LIMIT ?"
-    )
-    return [dict(row) for row in reader.db.execute(sql, (*params, count))]
+    return categories or ["unknown"], Keywords(hints), Keywords(words)
 
 
 def module_window(reader, row, budget):
@@ -216,7 +181,7 @@ def module_window(reader, row, budget):
 
 def preview(row, text, words, labels, sites):
     """Get real candidate names from a units-only file, without promoting it."""
-    if not text or not words:
+    if not text or not words.terms:
         return []
     tokens, lines = lex_sv.tokenize(text)
     tokens, lines = tokens[:1400], lines[:1400]
@@ -246,37 +211,26 @@ def preview(row, text, words, labels, sites):
                     )
                 )
                 break
+    # Match the indexed representation and keep guards with their assignments.
+    # Nothing read here is written back to the user's index.
     for kind, scope, name, target, detail, i, _ in rtl_scan.extract(tokens, lines):
-        if scope != row["name"] or kind not in ("port", "driver", "bind"):
+        if scope != row["name"]:
             continue
-        expr = name
-        if kind == "bind":
-            if not IDENT.fullmatch(detail):
-                continue
-            expr = detail
-        hit = match(expr, words) or (match(target, words) if kind == "bind" else None)
-        if not hit or not IDENT.fullmatch(expr):
-            continue
-        detail = (
-            target + " " + name
-            if kind == "port"
-            else (
-                name + "." + target + "(" + expr + ")" if kind == "bind" else name + " <- " + detail
+        if kind == "guard" and leads and leads[-1]["kind"] == "driver":
+            leads[-1]["controls"].append((target, detail))
+        if kind in ("port", "driver", "bind"):
+            leads.append(
+                dict(
+                    id=len(leads),
+                    path=row["file"],
+                    first=row["line"] + lines[i] - 1,
+                    name=name,
+                    target=target,
+                    kind=kind,
+                    detail=detail[:500],
+                    controls=[],
+                )
             )
-        )
-        leads.append(
-            dict(
-                file=row["file"],
-                line=row["line"] + lines[i] - 1,
-                module=scope,
-                signal=expr,
-                kind=kind,
-                reason="Sampled " + kind + " matches " + hit,
-                detail=detail[:160],
-            )
-        )
-        if len(leads) >= 40:
-            break
     return leads
 
 
@@ -376,7 +330,7 @@ def verification(reader, categories, hints, sites, file, module):
     for r in pool:
         if module and r["scope"] != module:
             continue
-        score = 3 if match(r["scope"] + " " + r["name"] + " " + r["target"], hints) else 0
+        score = 3 if hints.first(r["scope"] + " " + r["name"] + " " + r["target"]) else 0
         if r["kind"] == "connect" and (score or sites or file or module or "config" in categories):
             score += 2
         if r["kind"] == "connect" and "uvm_connection" in categories:
@@ -406,12 +360,23 @@ def verification(reader, categories, hints, sites, file, module):
     return out[:4]
 
 
-def _select_units(reader, module, file, labels, hints, words, sites, coverage):
+def _select_units(reader, module, file, labels, hints, words, sites, coverage, pins, aliases):
     exact = [module] if module else labels
     kinds = ("module", "interface")
     pinned = facts(reader, kinds, 32, exact, file) if exact else []
     rows = [] if module else facts(reader, kinds, DECLARATIONS + 1, file=file)
     coverage["declaration_cap_hit"] = len(rows) > DECLARATIONS
+    probes = {}
+    if len(rows) > MAX_PREVIEWS and (pins or aliases):
+        probes = debug_scopes.probe(reader.db, pins, aliases, file)
+        if probes and coverage["declaration_cap_hit"]:
+            # Confirm both the declaring file and type before admitting a late
+            # match. A duplicate name in a different file receives no bonus.
+            for fid, scope in sorted(probes, key=probes.get, reverse=True)[:12]:
+                for hit in facts(reader, kinds, 8, [scope]):
+                    if hit["id"] == fid:
+                        pinned.append(hit)
+        coverage["scopes_from_names"] = len(probes)
     seen = set()
     ranked = []
     site_paths = {s["file"] for s in sites}
@@ -423,30 +388,35 @@ def _select_units(reader, module, file, labels, hints, words, sites, coverage):
         unit = r["name"]
         name = unit + " " + r["file"]
         score = (60 if unit in exact else 0) + (35 if r["file"] in site_paths else 0)
-        score += 18 if match(name, hints) else 0
+        score += probes.get((r["id"], unit), 0)
+        score += 18 if hints.first(name) else 0
         # Shared project prefixes alone should not outweigh specific block names.
         fields = set(re.split("[^a-z0-9]+", unit.lower()))
-        score += min(3, len(fields.intersection(hints))) * 9
-        score += 8 if match(name, words) else 0
+        score += min(3, len(fields.intersection(hints.terms))) * 9
+        score += 8 if words.first(name) else 0
         score += 5 if re.search(r"(?:^|_)top(?:_|$)", unit, re.I) else 0
         ranked.append((score, r))
     coverage["declarations_considered"] = len(ranked)
     ranked.sort(key=lambda pair: -pair[0])
+    if len(ranked) <= MAX_PREVIEWS:
+        return ranked
     selected = []
     families = Counter()
+    deferred = []
     # Take different families before examining many replicated definitions.
     for score, r in ranked:
         family = re.sub(r"\d+", "#", r["name"])
         if families[family] >= 2 and not module and score < 35:
+            deferred.append((score, r))
             continue
         families[family] += 1
         selected.append((score, r))
         if len(selected) >= MAX_PREVIEWS:
             break
-    return selected
+    return selected + deferred[: MAX_PREVIEWS - len(selected)]
 
 
-def _diverse_signals(leads, limit):
+def _diverse_signals(leads, limit, pins):
     leads.sort(key=lambda pair: -pair[0])
     signals = []
     used = set()
@@ -456,12 +426,12 @@ def _diverse_signals(leads, limit):
     for _, item in leads:
         k = item["file"], item["module"], item["signal"]
         family = k[:2] + (re.sub(r"\d+", "#", k[2]),)
-        if k in used or counts[family] >= 2:
+        if k in used or (counts[family] >= 2 and k[2] not in pins):
             continue
         used.add(k)
         counts[family] += 1
         per_scope[k[:2]] += 1
-        if per_scope[k[:2]] > 3:
+        if per_scope[k[:2]] > 3 and k[2] not in pins:
             deferred.append(item)
         else:
             signals.append(item)
@@ -505,16 +475,19 @@ def _checks(categories, log, sites, symptom):
 
 
 def _lead_score(item, tier, score, hints, words, categories, scoped):
-    hit = match(item["signal"], words)
-    related = hit or match(item["detail"], words) or match(item["reason"], words)
+    hit = words.first(item["signal"])
+    related = hit or words.first(item["detail"]) or words.first(item["reason"])
     if not related and not (scoped or score >= 18 or "X/Z literal" in item["reason"]):
         return None
-    points = score + (20 if hit else 0) + (18 if match(item["signal"], hints) else 0)
-    points += 6 if item["kind"] in ("driver", "bind") else 0
+    points = score + (20 if hit else 0) + (18 if hints.first(item["signal"]) else 0)
+    # A declaration preview can end halfway through a statement. Prefer a
+    # matching interface over a generic partial driver in this tier.
+    if tier != "units" and item["kind"] in ("driver", "bind"):
+        points += 6
     # Surface at least one state update alongside interface matches.
     if item["kind"] == "driver" and "guard" in item["detail"]:
         points += 10
-    if hit and hit in words[: len(hints) + 2]:
+    if hit and hit in words.terms[: len(hints.terms) + 2]:
         points += 5
     if "stall" in categories and hit in ("ready", "rdy", "credit", "stall"):
         points += 5
@@ -545,7 +518,18 @@ def investigate(
     ):
         raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
     log = debug_log.parse(symptom)
-    categories, hints, words = vocabulary(symptom, terms, log)
+    intent = debug_intent.parse(debug_clues.focus(symptom))
+    categories, hints, words = vocabulary(symptom, terms, log, intent.terms)
+    pins = unique([n for n in lex_sv.identifiers(terms) if IDENT.fullmatch(n)], 16)
+    connections = bool(
+        re.search(
+            r"级间|模块间|实例间|串联|级联|(?:实例|模块|流水级).{0,12}(?:连接|互连)|"
+            r"interconnect|cascad|between (?:the )?(?:two )?(?:instances|stages|modules)|"
+            r"(?:instances|stages|modules).{0,80}connect",
+            symptom,
+            re.I,
+        )
+    )
     topics = debug_clues.topics(symptom)
     roles = debug_clues.qualifiers(symptom, topics)
     geometry = None
@@ -563,50 +547,71 @@ def investigate(
     # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
     if not module:
         anchor_text = geometry["address"] + " " + symptom if geometry else symptom
-        sites += debug_literals.anchors(reader, anchor_text, hints, file, coverage, topics)
+        sites += debug_literals.anchors(reader, anchor_text, hints.terms, file, coverage, topics)
     # Names known from the report or the agent deserve exact lookup even if
     # the first declaration page ends before them.
     labels = unique(IDENT.findall(terms) + IDENT.findall(symptom), 48)
-    selected = _select_units(reader, module, file, labels, hints, words, sites, coverage)
+    selected = _select_units(
+        reader, module, file, labels, hints, words, sites, coverage, pins, intent.terms
+    )
     leads = []
     options = {}
     for score, r in selected:
         tier = r["tier"]
+        sampled = None
         if tier == "units":
             left = READ_BUDGET - coverage["bytes_read"]
             if left <= 0:
-                break
+                if r["file"] not in options and (module or file or score >= 18):
+                    options[r["file"]] = dict(file=r["file"], tier="full", bytes=r["size"])
+                continue
             try:
                 text, n = module_window(reader, r, left)
                 coverage["bytes_read"] += n
-                items = preview(r, text, words, labels, sites)
+                sampled = preview(r, text, words, labels, sites)
+                coverage["unit_previews"] = coverage.get("unit_previews", 0) + 1
             except (OSError, ValueError):
                 coverage["skipped"] += 1
                 coverage["needs_refresh"] = True
                 continue
-        else:
-            items = debug_rtl.candidates(
-                reader,
-                r["name"],
-                categories,
-                hints,
-                limit=18 if topics else 12,
-                file=r["file"],
-                topics=topics,
-            )
+        items = debug_rtl.candidates(
+            reader,
+            r["name"],
+            categories,
+            hints.terms,
+            limit=18 if topics or intent.terms else 12,
+            file=r["file"],
+            topics=unique(intent.terms + topics, 36),
+            intent=intent if intent.terms else None,
+            coverage=coverage,
+            pins=pins,
+            connections=connections,
+            preview=sampled,
+        )
         coverage["modules_sampled"] += 1
         relevant = False
         for pos, item in enumerate(items):
-            points = _lead_score(item, tier, score, hints, words, categories, module or file)
+            operation = item.pop("_operation", 0)
+            points = _lead_score(
+                item,
+                tier,
+                score,
+                hints,
+                words,
+                categories,
+                module or file or operation or item["signal"] in pins,
+            )
             if points is None:
                 continue
             relevant = True
-            points += debug_clues.score(item, topics, roles)
+            points += debug_clues.score(item, topics, roles) + operation
+            if item["signal"] in pins:
+                points += 90
             leads.append((points - pos, dict(item, tier=tier)))
         if tier != "full" and (relevant or module or file or score >= 18):
             options[r["file"]] = dict(file=r["file"], tier="full", bytes=r["size"])
-    signals = _diverse_signals(leads, limit)
-    if topics and not log["ids"] and not log["locations"]:
+    signals = _diverse_signals(leads, limit, pins)
+    if (topics or intent.terms) and not log["ids"] and not log["locations"]:
         updates = list(debug_rtl.upstream_updates(reader, signals))
         sites[3:3] = updates
     for site in sites:

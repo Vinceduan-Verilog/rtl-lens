@@ -4,6 +4,8 @@ from collections import Counter, defaultdict
 import json
 import re
 from debug_clues import fields
+from debug_sample import sample as _sample
+from debug_words import Keywords
 from lex_sv import has_xz_literal, identifiers
 
 
@@ -21,53 +23,6 @@ _CLOCK = re.compile(r"(?:(?:i|m|s|bus|core|sys|axi)_?)?[ahp]?(?:clk|clock)(?:_[i
 _ID = re.compile(r"[A-Za-z_][A-Za-z_0-9$]*")
 _ACTUAL = re.compile(r"([A-Za-z_][A-Za-z_0-9$]*)(?:\[[^]]+\])*")
 _SKIP = {"if", "else", "case", "default", "or", "posedge", "negedge", "begin", "end"}
-_SELECT = (
-    "SELECT f.id,f.scope,f.kind,f.name,f.target,f.detail,f.first,f.controls,"
-    "s.path,s.tier FROM fact AS f INDEXED BY {} CROSS JOIN src AS s ON s.id=f.fid "
-)
-
-
-def _sample(db, module, terms, file, topics):
-    """Force bounded index slices. Never apply a rare file filter before LIMIT."""
-    found = {}
-
-    def fetch(index, where, args, count, order):
-        sql = _SELECT.format(index) + "WHERE " + where + " ORDER BY " + order + " LIMIT ?"
-        rows = db.execute(sql, (*args, count)).fetchall()
-        for r in rows:
-            if (
-                r["scope"] == module
-                and r["tier"] in ("map", "full")
-                and (not file or r["path"] == file)
-                and r["kind"] in ("port", "driver", "bind")
-            ):
-                found[r["id"]] = r
-        return len(rows) == count
-
-    # At most 224 edge samples, 208 name-prefix samples and 64 file samples.
-    sliced = False
-    for kind, n in (("port", 32), ("driver", 56), ("bind", 24)):
-        where = "f.scope=? AND f.kind=?"
-        if not fetch("ix_scope", where, (module, kind), n, "f.name ASC"):
-            continue
-        sliced = True
-        fetch("ix_scope", where, (module, kind), n, "f.name DESC")
-        if kind != "bind":
-            for term in terms[:8]:
-                for prefix in dict.fromkeys((term, term.upper())):
-                    fetch(
-                        "ix_scope",
-                        where + " AND f.name>=? AND f.name<?",
-                        (module, kind, prefix, prefix + "\uffff"),
-                        10 if term in topics and kind == "driver" else 3,
-                        "f.name ASC",
-                    )
-    if file and sliced:
-        fid = db.execute("SELECT id FROM src WHERE path=?", (file,)).fetchone()
-        if fid:
-            for order in ("f.id ASC", "f.id DESC"):
-                fetch("ix_file", "f.fid=?", (fid[0],), 32, order)
-    return found.values()
 
 
 def _names(text):
@@ -78,7 +33,21 @@ def _short(text, limit=68):
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
+def candidates(
+    reader,
+    module,
+    categories,
+    terms,
+    limit=8,
+    file="",
+    topics=(),
+    *,
+    intent=None,
+    coverage=None,
+    pins=(),
+    connections=False,
+    preview=None,
+):
     """Return sampled signal clues for a module, grouped by file and signal.
 
     Driver detail uses <- for the direction of the indexed expression. The
@@ -92,39 +61,43 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
             explicit + [w for category in categories for w in _HINTS.get(category, "").split()]
         )
     )
-    rows = _sample(reader.db, module, hints, file, topics)
+    rows = (
+        preview
+        if preview is not None
+        else _sample(reader.db, module, hints, file, topics, coverage, pins=pins)
+    )
+    unique = _unique(reader, module)
+    connections = connections and unique
+    vocabulary = Keywords(hints)
     ports = {(r["path"], r["name"]): r["target"] for r in rows if r["kind"] == "port"}
     links = defaultdict(dict)
     hits = {}
 
     def match(name):
         if name not in hits:
-            words = re.sub(r"([a-z])([A-Z])", r"\1_\2", name).lower().split("_")
-            hits[name] = next(
-                (
-                    w
-                    for w in hints
-                    if w == name.lower()
-                    or w in words
-                    or (len(w) >= 3 and any(part.endswith(w) for part in words))
-                ),
-                "",
-            )
+            hits[name] = vocabulary.first(name, local=True)
         return hits[name]
 
     # Connect local control and data dependencies, scoped to the same source
     # file. A repeated use at one sink should not dominate the ranking.
     drivers = {}
+    writes = defaultdict(set)
+    peers = defaultdict(dict)
     for r in rows:
+        if connections and r["kind"] == "bind" and _ID.fullmatch(r["detail"]):
+            peers[r["path"], r["detail"]].setdefault(r["name"], r["first"])
         if r["kind"] != "driver":
             continue
-        guards = json.loads(r["controls"]) if r["controls"] else []
+        writes[r["path"], r["name"]].add(r["first"])
+        guards = r["controls"] or []
+        if isinstance(guards, str):
+            guards = json.loads(guards)
         test = " && ".join(value for kind, value in guards if kind != "event")
         event = " ".join(value for kind, value in guards if kind == "event")
         rhs, gates = _names(r["detail"]), _names(test)
         drivers[r["id"]] = (test, event, rhs, gates)
         for source in rhs + gates:
-            if source != r["name"]:
+            if unique and source != r["name"]:
                 refs = links[r["path"], source]
                 refs[r["name"]] = source in gates or refs.get(r["name"], False)
 
@@ -133,6 +106,8 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
         path, name, kind = r["path"], r["name"], r["kind"]
         target, expr = r["target"], r["detail"]
         notes = []
+        operation = 0
+        related_lines = []
         if kind == "bind":
             actual = _ACTUAL.fullmatch(expr)
             if not actual:
@@ -141,6 +116,13 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
             detail = "{}.{}({})".format(r["name"], target, expr)
             score = 3 + (10 if match(target) else 0)
             notes.append("instance port " + target)
+            if connections and name == expr and len(peers[path, name]) >= 2:
+                # Two textual bindings are evidence of a shared actual only.
+                # Direction and elaborated connectivity require a separate trace.
+                operation = 52 if match(name) or match(target) else 12
+                score += operation
+                notes.insert(0, "same net at multiple instances")
+                related_lines = sorted(set(peers[path, name].values()) - {r["first"]})[:5]
         elif kind == "port":
             detail = target + " " + name
             score = 1
@@ -166,10 +148,15 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
             if "xprop" in categories and has_xz_literal(expr):
                 score += 28
                 notes.append("X/Z literal")
+            if intent:
+                operation, why = intent.rank(module, name, kind, expr, test, event)
+                if operation:
+                    notes.insert(0, why)
+                    score += operation
         if not _ID.fullmatch(name) or (_CLOCK.fullmatch(name) and name.lower() not in explicit):
             continue
         key = (path, name)
-        direction = ports.get(key, "")
+        direction = ports.get(key, "") if unique or kind == "port" else ""
         if direction:
             notes.append(direction + " port")
             score += 5 if direction in ("output", "inout") else 1
@@ -184,6 +171,13 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
                 score += 9
         if name.lower() in explicit:
             score += 14
+        if preview is not None:
+            notes.insert(0, "declaration preview")
+        if name in pins:
+            notes.insert(0, "explicit name")
+            score += 64
+        if not unique:
+            notes.insert(0, "unresolved or duplicate definition")
         refs = links.get(key)
         if refs:
             sink = max(
@@ -204,6 +198,8 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
                     reason=_short(", ".join(notes) or "local port", 140),
                     detail=_short(detail, 210),
                     kind=kind,
+                    **({"_operation": operation} if operation else {}),
+                    **({"other_binding_lines": related_lines} if related_lines else {}),
                 ),
             )
 
@@ -215,8 +211,30 @@ def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
     ):
         family = re.sub(r"\d+", "#", item["signal"])
         groups[family] += 1
-        (out if groups[family] <= 2 else overflow).append(item)
-    return (out + overflow)[: min(limit, 40)]
+        (out if groups[family] <= 2 or item["signal"] in pins else overflow).append(item)
+    selected = (out + overflow)[: min(limit, 40)]
+    # Alternative writes are deliberately sampled. Do not combine ambiguous
+    # definitions (conditional variants may even share a source path).
+    if unique and any(len(lines) > 1 for lines in writes.values()):
+        for item in selected:
+            if item["kind"] == "driver":
+                lines = sorted(writes[item["file"], item["signal"]] - {item["line"]})
+                if lines:
+                    item["other_write_lines"] = (
+                        lines
+                        if len(lines) <= 5
+                        else lines[:2] + [lines[len(lines) // 2]] + lines[-2:]
+                    )
+    return selected
+
+
+def _unique(reader, module):
+    definitions = reader.db.execute(
+        "SELECT fid FROM fact INDEXED BY ix_name WHERE name=? AND "
+        "kind IN ('module','interface','program') LIMIT 2",
+        (module,),
+    ).fetchall()
+    return len(definitions) == 1
 
 
 def _rhs_roles(expr):

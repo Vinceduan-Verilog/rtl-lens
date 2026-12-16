@@ -11,6 +11,7 @@ WORKFLOWS = {
         "to verify the reproducer. For a known byte range supply address, length_bytes and beat_bytes. "
         "Compare the first incorrect transfer with its nearest known-good event. For each record the acceptance guard, "
         "sampled ID and payload, stored value and source. Mark unknowns. Compare design and monitor explanations. "
+        "Check other_write_lines or other_binding_lines with snippet.also. Compare reset, reload and normal updates. "
         "Use rhs_update to check who assigned a selected value. Query only missing facts. Stop when an expression and "
         "its guards explain the observed difference. Do not generalize to subsequent or final transfers without evidence.",
     ),

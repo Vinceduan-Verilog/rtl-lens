@@ -95,7 +95,8 @@ register(
     "debug_start",
     "Start debugging without a known signal. Supply a symptom (Chinese/English) or short UVM/assertion log. "
     "Keep observations in symptom and inferred terms separate. Optional address (decimal or 0x string), length_bytes and beat_bytes check alignment and 4 KiB boundaries. "
-    "Optional module or exact indexed file narrows the search. Returns source leads, checks and coverage, never a proven cause.",
+    "Optional module or exact indexed file narrows the search. Reuse other_write_lines or other_binding_lines in snippet.also. "
+    "Ranks sampled statements, including counter steps and data selection. Verify guards and runtime behavior.",
     {
         "symptom": {"type": "string", "minLength": 1, "maxLength": 4096},
         "address": {"type": "string", "maxLength": 20},
@@ -238,7 +239,7 @@ register(
     managed=True,
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.8.0"}
+INFO = {"name": "rtl-lens", "version": "0.9.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
