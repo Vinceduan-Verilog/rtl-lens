@@ -1,4 +1,4 @@
-# RTL Lens 0.8.0 使用指南
+# RTL Lens 0.9.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -6,13 +6,13 @@
 
 ## Linux 快速开始
 
-从 0.7.0 升级时保留原数据库，确认客户端指向新代码后重启服务。以下版本化的文件名用于新建示例库，复用时保留旧路径。
+从 0.7.0 或 0.8.0 升级时保留原数据库，确认客户端指向新代码后重启服务。以下版本化的文件名用于新建示例库，复用时保留旧路径。
 
 从 0.6.0 迁移时，格式 7 的库仍可查询。完整刷新一次可记录覆盖范围和未解析实例。已复用的旧文件缺少新增参数和过程事实，模块卡片会明确标注。需要全部新事实时换路径按所需档位建库，手动模式也可使用 `--rebuild`。
 
 需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。
 
-**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 起使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v08`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
+**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 起使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v09`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
 
 ### 1. 自检
 
@@ -30,7 +30,7 @@ python3 -I -B "$TOOL/selftest.py" --all
 
 ```bash
 cd /path/to/soc
-DB="/local_scratch/$USER/rtl-lens/soc-v08.db"
+DB="/local_scratch/$USER/rtl-lens/soc-v09.db"
 python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
   -f sim/soc.f --source uvm --scripts generators
 claude mcp get rtl-lens
@@ -60,6 +60,20 @@ claude
 - 为避免每次都全库扫描，默认考察最多 4096 个声明，补充精确名称查找，再选最多 24 个模块或接口。`units` 的预览只分析每个声明开头最多 8 KiB、1400 个词法单元。读取源码的总预算约 4 MiB，含从稀疏偏移定位所需的数据。`map` 和 `full` 只读取有限的索引样本。大量同名实例、文件中部的信号或非典型命名可能漏掉。查看 `coverage`，按文件和实际词汇缩小范围后重试。
 - 先复核 `snippet`，根据 `focus_candidates` 给相关文件补齐 `full`，再执行 `signal` 或 `uvm`。只读模式不会提供建库工具。返回空列表仅表示本次采样没有找到线索。需要更多证据时，优先提供首次失败时刻、期望与实际结果、最小复现条件或一小段日志。
 
+## 核对大型模块中的写入点
+
+直接描述异常即可。带上实际观察到的操作、通道和条件，避免用推测的信号名替代观察。
+
+> 收到两条新消息时，队列 3 的占用量偶尔不增加。尤其容易在软件清空和新消息同时到达时发生。先找占用量的每种写入条件，解释同拍冲突时哪次更新生效。
+
+1. 调用 `debug_start(symptom=原始现象)`。候选中的 `reason` 解释命中的名字、表达式或控制条件。先辨别目标是装载、递增、递减、清除还是数据选择。编译条件、过程内语句顺序和时钟仍需核对。
+2. 同一信号只推荐一条主行。若还有 `other_write_lines`，把它与主行放在同一次 `snippet` 里。假设返回 `file="rtl/queue.sv"`、`line=122`、`other_write_lines=[113,118]`，就用 `snippet(file="rtl/queue.sv",line=122,also=[113,118],context=4)`。检查每次写入的条件和优先级。该示例的路径与行号仅演示参数。
+3. 查级间连接时，`other_binding_lines` 提示相同实际网络出现在其他实例。核对 `signal` 的实际端口方向。两种行号列表各最多 5 个，遇到不唯一的定义会省略。没有列出其他行也可能是采样不完整。
+4. 找到项目中的准确名称后，可指定 `terms="rxPendingQ"` 和 `module` 或 `file` 缩小范围。`terms` 支持多个用空格分隔的词，前 16 个简单标识符会保留大小写用于精确补查。明确的单个十进制编号如 `lane 3`、`queue 7` 也能帮助区分同类名字。编号匹配只影响排序。不会据此展开数组或 generate。
+5. `coverage.driver_rows_sampled` 统计各次索引采样取到的赋值记录。`driver_scopes_sliced` 是两端抽样仍可能遗漏中间赋值的作用域次数，补查后仍保守计数。`scopes_from_names` 表示从索引信号名称发现的候选作用域数，`unit_previews` 统计轻量预览。这些字段按执行过的路径返回。
+
+当声明较多时，查询先用少量精确名和前缀查找补充模块候选，再从已有的名称索引双向取有限窗口。它可跳过大量连续编号的名字，不对所有表达式做全文扫描。字母范围内部、编号密集区和同一名称下的大量写入仍可能被跳过。`units` 可以对读到的模块开头应用相同的局部排序，但大部分内部赋值需要 `full`。先用 `focus_candidates` 选择文件，在托管模式中调用 `index_focus`，等待完成后再用原现象复查。
+
 ## 用几个检查点验证假设
 
 ### 把现象与采样时刻分开
@@ -76,7 +90,7 @@ claude
 下面的例子使用随包工程和手动 `full` 索引。命令行和 MCP 使用同一组参数。
 
 ```bash
-DB="$HOME/rtl-lens-example-v08.db"
+DB="$HOME/rtl-lens-example-v09.db"
 python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
 python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready to_signal=out_ready depth=8 limit=40 --json
 python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready to_signal=in_ready readers=true depth=8 limit=40 --json
@@ -174,7 +188,7 @@ Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。uni
 
 ```bash
 ROOT=/absolute/path/to/repo
-DB="/local_scratch/$USER/rtl-lens/chip-manual-v08.db"
+DB="/local_scratch/$USER/rtl-lens/chip-manual-v09.db"
 mkdir -p "$(dirname "$DB")"
 "$PY" -B "$(dirname "$TOOL")/inventory.py" --root "$ROOT" --disk "$(dirname "$DB")" --top 10
 cd "$ROOT"
@@ -279,7 +293,7 @@ Ruby / Perl 脚本只做静态扫描。跨行语句上限为 24 行或 16,384 �
 在仓库根目录试用下列命令。仅 `index` 创建示例索引，`doctor` 不创建文件或注册服务。它检查 Python、SQLite、目录权限提示和平台锁接口是否可用。共享盘上的锁和真实写权限需要在目标环境验证。`--root` 会生成可建库的托管启动配置。省略它时输出预建库的只读服务配置。
 
 ```bash
-DB="$HOME/rtl-lens-example-v08.db"
+DB="$HOME/rtl-lens-example-v09.db"
 python3 -I -B lens.py doctor --db "$DB" --client all
 python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
 python3 -I -B lens.py query --db "$DB" overview --json
@@ -324,4 +338,4 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready 
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.8.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.9.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

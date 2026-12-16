@@ -8,7 +8,14 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
-## 0.8.0 新增
+## 0.9.0 新增
+
+- **从现象找到写入语句。** `debug_start` 将中文或英文描述与局部表达式、门控条件一起比较，区分计数器装载与递增、掩码生成、片段拼接、缓存更新和状态选择。可以直接问“通道 5 连续收到两帧，为什么累计值只加了一次？”
+- **核对同一信号的不同分支。** 把候选的 `other_write_lines` 传给 `snippet` 的 `also`，一次检查复位、装载和正常写入。级间连线也会提示同一网络的其他具名绑定行。重名定义不会合并这些行。
+- **大型模块检索。** 从现有 SQLite 索引抽取信号名，补查名字中间的关键词、明确的通道或队列编号及对应写入点。`coverage` 说明采样范围。0.7.0、0.8.0 的数据库可直接使用，更新代码、重启 MCP 即可。
+- 在 12 道新题中，前三项找到目标信号的题数从 0 增到 6，精确到指定写入行的题数从 0 增到 3。仍需复核其他写入条件。详见[独立评测与开发回归](VALIDATION.md#090-检索评测)和[排查步骤](GUIDE.md#核对大型模块中的写入点)。
+
+## 0.8.0 功能回顾
 
 - 只描述现象时，`debug_start` 把候选测试任务、检查行、UVM 连接和 RTL 更新点放在一起。遇到错误地址等延迟上报的值，可沿 `rhs_update` 先核对当初保存了什么。提供起始地址、长度和每拍字节数后，还能核算 4 KiB 边界。
 - 已知两个端点时，`signal` 可以一次查一条跨实例组合路径。对示例工程调用 `signal(module="stream_top", signal="in_ready", to_signal="out_ready", depth=8, limit=40)`，六步经过 `u_first` 和 `u_second`。路径只表示源码上的依赖。
@@ -83,7 +90,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v08.db" \
+  --db "$HOME/.cache/rtl-lens/example-v09.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -100,7 +107,7 @@ claude
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v08.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v09.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -118,7 +125,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 
 托管模式提供 **15 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
-0.8.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 72.38 ms。顶层从 `map` 升到 `full` 用时 53.85 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
+0.9.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 74.02 ms。顶层从 `map` 升到 `full` 用时 54.56 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 
 ## 使用边界
 

@@ -8,19 +8,25 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
-## Version 0.8.0
+## Version 0.9.0
+
+- `debug_start` compares a symptom with sampled assignments and guards. It looks for counter updates, load and reset branches, masks, fragment assembly, state selection and explicit channel numbers. Inspect the reason against the source.
+- Pass `other_write_lines` or `other_binding_lines` to `snippet` as `also` to compare several sites in one file. Check `coverage.driver_scopes_sliced` before ruling out alternatives.
+- Existing 0.7.0 and 0.8.0 indexes work unchanged. Restart the MCP server with the updated code. Managed mode still offers 15 tools.
+- On [12 new questions](VALIDATION.md#090-检索评测), top-three signal hits increased from 0 to 6, with 3 exact statements. The benchmark measures first-response retrieval only.
+
+## Other workflows
 
 - Start with `debug_start` and a symptom. Inspect candidate test tasks, check sites, UVM connections and local updates to values used in an assignment. Supply explicit byte coordinates to check a 4 KiB boundary. No burst acceptance or ordering is inferred.
 - Ask `signal` for a bounded combinational path between two endpoints. The example below crosses both pipeline instances in six steps. Review `stops` and `needs_full` before drawing conclusions.
 - Include nearby lines in `search_file` results and use `snippet` for up to six locations in a file. Overlapping ranges are merged. The [skill](skills/rtl-lens/SKILL.md) walks through handshakes, IDs and update timing.
-- Existing 0.7.0 indexes work unchanged. Restart the MCP server with the updated code. The [retrieval results](VALIDATION.md#症状检索) separate development questions from held-out questions. Exact signal retrieval on the latter stayed flat.
 
 ## Quick start
 
 Run `python3 -I -B lens.py doctor --client codex --root /project --db /local/project.db` to print a stdio configuration. Other client selectors are `claude`, `cursor`, `gemini` and `all`. Check the selection before connecting. Adding `--root` enables managed indexing. The optional `--auto-refresh` flag for managed servers polls a rotating page of known paths at most once per second on data queries. Use a manual refresh to discover new paths.
 
 ```bash
-DB="$HOME/rtl-lens-example-v08.db"
+DB="$HOME/rtl-lens-example-v09.db"
 python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
 python3 -I -B lens.py query --db "$DB" overview module=stream_top --json
 python3 -I -B lens.py query --db "$DB" overview top=stream_top format=markdown > tree.md
@@ -86,7 +92,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v08.db" \
+  --db "$HOME/.cache/rtl-lens/example-v09.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -103,7 +109,7 @@ Run the helper from your design root. Replace these paths and omit any options y
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v08.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v09.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -125,7 +131,7 @@ Managed mode exposes **15 tools**. Start with `index_status`, call `index_refres
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.
 - **Recovery.** Background jobs run inside the MCP process. After a disconnect, run `index_refresh` to reuse committed files. The default checkpoint is 128 processed files or about 256 MiB of newly parsed input, whichever comes first, at a file boundary.
 
-In one 0.8.0 run, a synthetic top with 3.5 million lines and one million explicit instances took 53.85 seconds to promote from `map` to `full` on Windows x86-64 with Python 3.12. The index grew to about 561 MiB. A literal search for the last instance took about 72 ms at `units` detail. Queries on the same managed database return job status while indexing. Actual costs depend on source structure, file system and cache state.
+In one 0.9.0 run, a synthetic top with 3.5 million lines and one million explicit instances took 54.56 seconds to promote from `map` to `full` on Windows x86-64 with Python 3.12. The index grew to about 561 MiB. A literal search for the last instance took about 74 ms at `units` detail. Queries on the same managed database return job status while indexing. Actual costs depend on source structure, file system and cache state.
 
 ## Read-only mode
 
