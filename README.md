@@ -8,6 +8,12 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 从旧版升级到 0.6.0
+
+**请用新的 `--db` 路径建库。** 旧索引可能把 `1'b0` 记成名为 `b0` 的信号，也可能误记 `virtual interface`。新版使用索引格式 7，拒绝复用这些记录。原库可以保留供旧版回退。按[升级步骤](GUIDE.md#linux-快速开始)更新项目配置，重连后让 Claude 执行 `index_refresh`。
+
+查断言时可以直接问“哪些检查器通过 `bind` 绑定到这个模块？还有哪些没写标签的 `assert property`？” 用 `uvm(kind="bind_directive")` 查绑定位置，用 `uvm(kind="assertion")` 查断言。有同名信号和常量时，`signal` 会排除数字里的字母。拼错模块名时，`notes` 会提示缺少定义。
+
 ## 不知道信号名，怎么查 bug？
 
 在 Claude Code 里描述现象，或粘贴首条报错及前后几行。可以直接这么问。
@@ -18,13 +24,13 @@ Claude 可以先调用 `debug_start`，唯一必填项是 `symptom`。工具查�
 
 [查看完整排查示例](DEBUGGING.md) · [了解搜索预算与遗漏风险](GUIDE.md)
 
-### 0.5.0 可以从地址和首错位置入手
+### 从地址和首错位置入手
 
 > 读寄存器 0x23A0 时，预期值和实际值只差一位。请先找地址定义和读回检查，解释差异属于哪个字段，然后查这个字段在哪里更新。区分源码能证明的行为和需要波形确认的时序。
 
 `debug_start` 能把十六进制地址与源码中不同位宽、带前导零或下划线的同值常量关联起来。它还会寻找测试参数中的十进制数。数字相同可能只是巧合，先检查命中的场景。若需要扩大搜索，可让 Claude 用 `search_file` 省略 `file`，在已索引的 HDL 文件间分页查找字面串。`snippet` 允许请求前后各 512 行，按字节预算保留以目标行为中心的连续片段。
 
-升级时可沿用 0.4.0 索引。替换程序并重连 MCP 后，检查服务版本是否为 `0.5.1`。该补丁支持 `find(kind="module", name="*")`，并对较大的 `search_file` 请求自动分页，单页仍最多 40 条。请勿将真实工程、缓存库或会话记录放进公开仓库。
+`find(kind="module", name="*")` 可列出模块。`search_file` 会对较大的请求自动分页，单页最多 40 条。请勿将真实工程、缓存库或会话记录放进公开仓库。
 
 ## 从一条反压信号开始
 
@@ -64,7 +70,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v04.db" \
+  --db "$HOME/.cache/rtl-lens/example-v06.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -81,7 +87,7 @@ claude
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v04.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v06.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -99,7 +105,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 
 托管模式提供 **15 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
-一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时约 72 ms。顶层从 `map` 升到 `full` 用时约 46 s，整库约 561 MiB。测试环境为 Windows x86-64 和 Python 3.12，详细负载、内存与复测命令见[测试报告](VALIDATION.md)。
+0.6.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时约 75 ms。顶层从 `map` 升到 `full` 用时 48.28 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 
 ## 使用边界
 
@@ -115,3 +121,5 @@ python3 -I -B mcp_bench.py --instances 10000 --files 30
 ```
 
 完整回归覆盖分块解析、跨层追踪、UVM、Ruby / Perl、文件变化、取消恢复、并发写入保护和 MCP 连接。
+
+[Linux CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [MIT 许可证](LICENSE)

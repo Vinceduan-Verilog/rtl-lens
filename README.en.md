@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Upgrading to 0.6.0
+
+**Choose a fresh `--db` path.** Schema 7 prevents reuse of older wiring and unit records that can confuse numeric literals with nets or virtual handles with interface declarations. Keep your old database for rollback. Register the new path under a separate name with `--name rtl-lens-v06` if the old service is still installed. Reconnect and run `index_refresh`.
+
+Use `uvm(kind="bind_directive")` at `map` or `full` detail to locate SystemVerilog `bind` statements. Use `uvm(kind="assertion")` at `full` detail to include unnamed `assert property` statements. The results describe source locations. Elaborated instances and active defines still require verification.
+
 ## Debug without knowing a signal name
 
 > Under backpressure the receiver occasionally misses one beat. Use rtl-lens to compare data overwrite in the RTL with a missed sample in the monitor. Cite the relevant guards and propose a minimal waveform check.
@@ -16,11 +22,11 @@ Claude can start with `debug_start` and just a `symptom`. The tool returns candi
 
 ## Search by an observed value
 
-Before tracing a signal, try a register address or a distinctive test parameter. In 0.5.0, `debug_start` looks for numerically equivalent hexadecimal literals in bounded HDL previews. Claude can omit `file` in managed `search_file` to page across indexed HDL sources, or specify an exact path for the original one-file search. Request a larger `snippet` context to inspect a block. A byte budget keeps the result centered around the requested line. Check the active configuration, accepted bytes and page boundaries before trusting any inferred beat sequence. You can reuse a 0.4.0 index.
+Before tracing a signal, try a register address or a distinctive test parameter. `debug_start` looks for numerically equivalent hexadecimal literals in bounded HDL previews. Claude can omit `file` in managed `search_file` to page across indexed HDL sources, or specify an exact path for a one-file search. Request a larger `snippet` context to inspect a block. A byte budget keeps the result centered around the requested line. Check the active configuration, accepted bytes and page boundaries before trusting any inferred beat sequence.
 
 ## Follow a signal through two instances
 
-Version 0.5.1 also accepts `find(kind="module", name="*")` to list modules and serves large `search_file` requests in pages of up to 40 matches.
+Use `find(kind="module", name="*")` to list modules. Large `search_file` requests return up to 40 matches per page.
 
 > How does `out_ready` affect `stream_top.in_ready`? Trace both stages and cite the port bindings.
 
@@ -58,7 +64,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v04.db" \
+  --db "$HOME/.cache/rtl-lens/example-v06.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -75,7 +81,7 @@ Run the helper from your design root. Replace these paths and omit any options y
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v04.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v06.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -97,7 +103,7 @@ Managed mode exposes **15 tools**. Start with `index_status`, call `index_refres
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.
 - **Recovery.** Background jobs run inside the MCP process. After a disconnect, run `index_refresh` to reuse committed files. The default checkpoint is 128 processed files or about 256 MiB of newly parsed input, whichever comes first, at a file boundary.
 
-A synthetic top with 3.5 million lines and one million explicit instances took about 46 seconds to promote from `map` to `full` on Windows x86-64 with Python 3.12. The index grew to about 561 MiB. A literal search for the last instance took about 72 ms at `units` detail. Actual costs depend on source structure, file system and cache state.
+In one 0.6.0 run, a synthetic top with 3.5 million lines and one million explicit instances took 48.28 seconds to promote from `map` to `full` on Windows x86-64 with Python 3.12. The index grew to about 561 MiB. A literal search for the last instance took about 75 ms at `units` detail. Queries on the same managed database return job status while indexing. Actual costs depend on source structure, file system and cache state.
 
 ## Read-only mode
 
@@ -126,3 +132,5 @@ claude mcp add --scope local --transport stdio rtl-lens-ro -- \
 python3 -I -B selftest.py --all
 python3 -I -B mcp_bench.py --instances 10000 --files 30
 ```
+
+[Linux CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [MIT license](LICENSE)

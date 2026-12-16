@@ -1,4 +1,4 @@
-# RTL Lens 0.5.1 使用指南
+# RTL Lens 0.6.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -6,16 +6,18 @@
 
 ## Linux 快速开始
 
-需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。从 0.4.0 的托管服务升级到 0.5.0 可沿用同一工程和配置的托管库。首次使用托管服务时请新建专用库。
+需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。
+
+**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v06`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
 
 ### 1. 自检
 
-在有 `lens.py` 的目录执行。自检用临时数据库，运行随包的虚构设计，通过真实 stdio 检查工具、跨模块信号、UVM 和脚本来源。不会注册服务。看到 `PASS` 即可。加 `--all` 再跑完整回归，部分故意构造的非法输入会打印 warning。
+在有 `lens.py` 的目录执行。自检用临时数据库，运行随包的虚构设计，通过真实 stdio 检查工具、跨模块信号、UVM 和脚本来源。不会注册服务。先看到 `PASS`，再检查完整回归的 `OK` 和退出码 0。部分故意构造的非法输入会打印 warning。省略 `--all` 仅运行快速自检。
 
 ```bash
 umask 077
 TOOL="$PWD"
-python3 -I -B "$TOOL/selftest.py"
+python3 -I -B "$TOOL/selftest.py" --all
 ```
 
 ### 2. 在真实工程根目录注册一次
@@ -24,7 +26,7 @@ python3 -I -B "$TOOL/selftest.py"
 
 ```bash
 cd /path/to/soc
-DB="/local_scratch/$USER/rtl-lens/soc-v04.db"
+DB="/local_scratch/$USER/rtl-lens/soc-v06.db"
 python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
   -f sim/soc.f --source uvm --scripts generators
 claude mcp get rtl-lens
@@ -47,7 +49,7 @@ claude
 
 ## 从故障现象进入源码
 
-[排查示例与判据](DEBUGGING.md)中给出了从“反压后少一拍”到检查使能条件的过程。使用新版时可以保留旧库读取已有信息。0.3 的未变文件不会自动补录新版 `report` 和 `assertion` 事实。建议用新数据库做首建，手动建库也可以加 `--rebuild` 重建。替换程序后重新连接服务。若换了安装目录或库路径，请更新本项目的注册配置。
+[排查示例与判据](DEBUGGING.md)中给出了从“反压后少一拍”到检查使能条件的过程。
 
 - `debug_start` 只要求 `symptom`，可用中英文，最多 4096 字符。可以粘贴 UVM_ERROR、UVM_FATAL 或断言日志片段。日志里出现的路径只用于在索引里匹配同名文件。遇到重名请核对实际构建目录。用户不必先给出准确的信号名。
 - Claude 可以自行从协议、报错或代码中提取项目用语，传入 `terms`，如 `"grant token fifo"`。也可以用 `module` 指定模块名，或用 `file` 指定已索引 HDL 的准确相对路径，`limit` 取 1 到 12，默认 8。工具本身只读源码和索引。返回的 `signals` 是带理由的候选，`evidence` 给出验证环境或报错位置，`checks` 是待验证的排查建议。
@@ -61,7 +63,7 @@ claude
 3. 需要继续查找时，托管服务支持 `search_file({"text":"packet boundary","contains":"tb/"})`。省略 `file` 时可用 `contains` 限制相对路径，每页最多 128 份 HDL 文件、32 MiB。它做区分大小写的字面搜索，不会自动转换数字进制。保持 `text`、`contains` 和 `whole_word` 不变，把 `next_offset` 和 `next_line` 分别作为下一次的 `offset` 和 `line`，直到 `stop=eof`。`skipped` 记录无法读取的文件位置，建议刷新索引后复核。搜索时索引如有变化，应从首页重新开始。
 4. 找到测试激励后，请 Claude 先确认实际选择的运行模式，再比较有效数据、接受条件与更新条件。遇到非对齐或跨页传输，先核对首拍、末拍和分段处的有效字节，对未经观察的拍序标注假设。
 
-0.5.1 中，`find` 的 `name="*"` 等同于省略 `name`，仍会按 `kind`、`scope` 等筛选。`search_file` 接受 1 到 512 的 `limit`，超过 40 时标出 `page_limit=40`，实际单页仍受返回字节数限制。要获取下一页，请看上面的游标规则。
+`find` 的 `name="*"` 等同于省略 `name`，仍会按 `kind`、`scope` 等筛选。`search_file` 接受 1 到 512 的 `limit`，超过 40 时标出 `page_limit=40`，实际单页仍受返回字节数限制。要获取下一页，请看上面的游标规则。
 
 定位到共享状态或控制信号后，用 `signal` 加 `readers=true, depth=1` 检查它的直接使用者。比较相同输入在状态输出、计数和其他独立接口产生的结果，尤其关注事件同时发生时的优先级。先用 `snippet` 的 `context=25` 查一段局部代码，条件或分支不完整时再扩大范围。
 
@@ -77,7 +79,7 @@ claude
 
 ## 托管工具速查
 
-下面这 6 项只在服务启动带 `--root` 时出现。原有 8 项查询也能用。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
+下面这 6 项只在服务启动带 `--root` 时出现。另有 9 项通用查询。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
@@ -130,7 +132,7 @@ Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。uni
 
 ```bash
 ROOT=/absolute/path/to/repo
-DB="/local_scratch/$USER/rtl-lens/chip-manual-v04.db"
+DB="/local_scratch/$USER/rtl-lens/chip-manual-v06.db"
 mkdir -p "$(dirname "$DB")"
 "$PY" -B "$(dirname "$TOOL")/inventory.py" --root "$ROOT" --disk "$(dirname "$DB")" --top 10
 cd "$ROOT"
@@ -157,12 +159,14 @@ inventory 只查文件元数据，默认不读源码、不写文件。--structur
 
 **输入与更新**
 
+- 注册、启动托管服务和建库都会检查显式输入。`-I` 应指向已有目录，`--scripts` 接受目录或单个 Ruby / Perl 脚本。`-f` 与 `--source` 也应存在于根目录内。参数写错会在写库前报错。清单内部无法解析的输入仍会出现在 `overview` 诊断中。
+- 支持行末反斜杠续行，包括嵌套 `-f` 和分行的 `+incdir+` 列表。`-timescale 1ns/1ps`、`-o simv` 和 `-l compile.log` 等已知仿真选项会连同值一起跳过。未知开关仍有提示，缺失的 HDL 文件也会报告。普通无路径、无源码扩展名的未解析单词会被忽略。
 - 默认按 `--root` 解析所有清单里的相对路径。如果基准是各个清单自身目录，加 `--paths list`。两种模式都对 `-f` 和 `-F` 使用同一个基准。混用基准时，优先导出由仿真构建流程解析过的绝对路径清单。原脚本和清单不会修改。
 - 支持普通源码行、嵌套 `-f/-F`、`-v`、`-I`、`+incdir+`、常见环境变量。通过显式路径和发现的 include 补头文件。`-y`、复杂仿真选项和脚本语法不会按仿真器规则执行。检查 overview 的 issues 和建库警告。警告数不能代表整体解析覆盖率。
 - `-D`、`+define+` 仅记录名称。源码扫描保留条件宏各分支，不展开宏、参数、generate 或 interface modport。重复定义、宏拼接、整段加密、被 include 到模块体内的片段都可能漏报或多报。含冲突的配置尽量分库。
 - 只收录根目录内的文件。外部共享 IP 和越界符号链接会跳过，可将根设为允许访问的共同父目录，配合明确的文件清单收窄范围。脚本默认按扩展名识别 .rb/.rake/.erb、.pl/.pm/.t 等，另识别 Rakefile、Gemfile。无扩展名脚本可能漏掉。
 - 没有清单时，可用 `--source rtl --source tb --scripts tools`。没有 `-f` 和 `--source` 会扫描根目录，`--exclude` 可重复指定跳过的目录名。大项目先避免全根扫描。`--scripts` 用于补充脚本。HDL 默认不再设 12 MiB 文件上限，超过 1 MiB 时按块扫描。脚本默认仍限制 12 MiB。手动指定 --max-mib 对全部输入生效。
-- 重新执行**同一条** index 命令，会复用大小和纳秒修改时间相同的文件，删除不再属于当前输入的旧记录。担心时间戳没变时加 `--verify` 对比 SHA-256。修改解析器后用 `--rebuild`。不要多个写进程共用同一库。更新后重连 MCP，确保 overview 的时间和根目录信息刷新。
+- 重新执行**同一条** index 命令，会复用大小和纳秒修改时间相同的文件，删除不再属于当前输入的旧记录。担心时间戳没变时加 `--verify` 对比 SHA-256。同一格式的手动库可加 `--rebuild` 重新解析。不要多个写进程共用同一库。更新后重连 MCP，检查 `overview` 的构建时间和输入统计。
 - 只读查库不主动跟踪编辑。snippet 会拒绝读取大小或修改时间已变的文件。移动工程或复制索引到另一台主机后，建议重新建库。
 
 ### 注册仅查询服务
@@ -186,6 +190,10 @@ claude mcp get rtl-lens-ro
 
 > 从指定模块调用 origin。检查清单、Ruby 生成器、Perl 读取点和模板。继续查脚本定义与依赖。遇到字符串插值先核对构建日志，不要运行脚本，也不要直接改生成文件。
 
+### stdio 兼容性
+
+每行一个 UTF-8 JSON 消息，正文最多 1 MiB。无效请求或超限返回 `-32600`，无法解析的 JSON 返回 `-32700`。超长行会读到行尾，下一条请求可以继续。详见 [JSON-RPC 错误码](https://www.jsonrpc.org/specification#error_object)。初始化必须单独发送。仅当已经协商 [MCP 2025-03-26](https://modelcontextprotocol.io/specification/2025-03-26/basic) 时接受非空请求数组，通知不产生回复。[2025-06-18 起移除了批处理](https://modelcontextprotocol.io/specification/2025-06-18/changelog)。
+
 ## 9 个通用查询工具
 
 命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
@@ -203,6 +211,14 @@ claude mcp get rtl-lens-ro
 | snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":60}` | `context` 取 0 到 512，默认 3。按 UTF-8 JSON 预算围绕目标行收缩，每行最多 400 字符。查看 `start_line`、`end_line`、`truncated` 和 `clipped_lines` 判断实际范围 |
 
 find、uvm、scripts 支持精确 `name`、尾部星号前缀、精确 `scope`、`kind`、路径子串 `file`、大小写敏感的字面子串 `contains` 和 `limit/offset`。优先用名字或范围，避免全库模糊匹配。单次结果约限 14.5 KB，分页优先看 next_offset。由 Claude 负责综合分析。这些工具只返回静态证据。
+
+### 查绑定和断言
+
+对 `bind top check_t watch(.*);` 这样的语句，可在 `map` 或 `full` 用 `uvm(kind="bind_directive", name="top")`。`name` 是被绑定的作用域或实例路径，`target` 是检查器类型，`scope` 表示语句所在的设计单元，文件级语句可省略该字段。`detail` 保存有长度限制的原文线索。`find(kind="bind")` 仍然查询普通例化的端口连接。工具不推断 elaboration 后新增的实例。
+
+在 `full` 用 `uvm(kind="assertion", scope="fifo")`。省略 `name` 才能一起查看无标签的 `assert property`，此类记录没有 `name` 字段。未命名的立即断言尚未收录。用 `snippet` 核对时钟、`disable iff`、条件宏和触发周期。
+
+`signal` 返回空列表时先检查 `notes`。`No definition found` 表示索引里没有该模块定义，需核对拼写和输入范围。`No full connectivity` 表示还要补索引。即使两项提示都没有，空列表也不能证明信号无驱动。
 
 ## 证据边界
 
