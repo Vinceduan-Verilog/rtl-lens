@@ -7,7 +7,6 @@ from unittest.mock import patch
 import sqlite3
 import subprocess
 import sys
-import os
 
 from navigate import Reader
 import catalog

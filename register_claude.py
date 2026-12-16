@@ -12,6 +12,10 @@ import shutil
 import subprocess
 import sys
 
+if sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from input_paths import validate_input_dirs
+
 
 _REPEAT = (
     ('-f', '--filelist'), ('--source',), ('--scripts',), ('-I', '--incdir'),
@@ -36,6 +40,7 @@ def _build(args):
         raise ValueError('Expected a .db, .sqlite or .sqlite3 file path')
     if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*', args.name):
         raise ValueError('Use letters, digits, underscore or internal dashes in --name')
+    validate_input_dirs(root,args.scripts,args.incdir,args.filelist,args.source)
     # Retain the interpreter path inside a virtual environment, including symlinks.
     command = ['claude', 'mcp', 'add', '--scope', 'local', '--transport', 'stdio',
                args.name, '--', os.path.abspath(sys.executable), '-I', '-B', str(tool),

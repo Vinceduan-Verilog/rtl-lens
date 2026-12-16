@@ -1,7 +1,6 @@
 """Generate isolated, repetitive SV files and time the real local indexer."""
 import argparse
 import json
-import os
 import sqlite3
 import subprocess
 import sys

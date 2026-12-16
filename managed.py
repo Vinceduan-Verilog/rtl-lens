@@ -53,6 +53,7 @@ class Project:
         if args.focus_mib<1 or args.checkpoint<0 or (args.max_mib is not None and args.max_mib<1):
             raise ValueError("Invalid size cap or checkpoint")
         self.args.root,self.args.db=str(self.root),str(self.db)
+        catalog.validate_input_dirs(self.root,args.scripts,args.incdir,args.filelist,args.source)
         keys=("root","source","filelist","scripts","exclude","incdir","paths","structure",
               "detail","max_mib","no_uvm_auto","mode")
         raw=json.dumps({k:vars(self.args)[k] for k in keys},sort_keys=True)
@@ -165,8 +166,9 @@ class Project:
             if db.execute("PRAGMA user_version").fetchone()[0]!=9021:
                 raise ValueError("Unrecognized or incomplete database. Use a fresh database path.")
             meta=dict(db.execute("SELECT * FROM meta"))
-            if meta and (meta.get("profile")!=self.profile or meta.get("root")!=str(self.root)
-                         or meta.get("schema")!=catalog.SCHEMA):
+            if meta and meta.get("schema")!=catalog.SCHEMA:
+                raise ValueError("Outdated index format. Use a fresh database path and run index_refresh.")
+            if meta and (meta.get("profile")!=self.profile or meta.get("root")!=str(self.root)):
                 raise ValueError("Database belongs to another project, input selection or manual mode. Use a fresh path.")
             if meta.get("state")!="ready":
                 return {"state":"interrupted","next":REFRESH}

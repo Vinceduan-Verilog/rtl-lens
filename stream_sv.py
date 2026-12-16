@@ -13,14 +13,14 @@ WINDOW = 32768
 HARD = 524288
 UNITS = ("module", "interface", "package", "program")
 CLOSE = {"end"+k:k for k in UNITS}
-KEEP = {"module","interface","program","package","generate","port","instance"}
+KEEP = {"module","interface","program","package","generate","port","instance","bind_directive"}
 DIRECTIVE = {"`include","`define","`ifdef","`ifndef","`elsif"}
 # Shield comments and string literals from the very fast unit scanner.
 SPECIAL = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\Z)|\\[^\s]+',re.S)
-DECL = re.compile(r'(?<![\w$])(?:(module|interface|program|package)\b\s+'
-                  r'(?:(?:automatic|static)\s+)?(\\[^\s]+|[a-zA-Z_][\w$]*)|'
-                  r'(endmodule|endinterface|endprogram|endpackage)\b)')
-DEF = re.compile(r'(?m)^[ \t]*`define\b(?:[^\n\\]|\\[^\n]|\\\r?\n)*')
+QUALIFIERS = ("virtual","extern","typedef")
+DECL = re.compile(r'(?<![\w$`\\])(?:virtual|extern|typedef|(?:end)?(?:module|interface|program|package))(?![\w$])')
+UNIT_NAME = re.compile(r'\s*(\\\S+|[a-zA-Z_][\w$]*)?')
+DEF = re.compile(r'(?m)^[ \t]*`define\b(?:[^\n\\]|\\\r?\n|\\[^\n])*')
 
 
 class InputTooLong(ValueError):
@@ -119,38 +119,43 @@ def cleaned(stream, units):
 
 
 def locations(stream):
-    """Units only. Carry the previous declaration fragment to the next block."""
+    """Keep only a possible prefix and unit keyword across physical blocks."""
     opened=None
-    rest=""
+    pending=None
+    qualified=False
     for text,line in cleaned(stream,True):
-        line-=rest.count("\n")
-        text=rest+text
-        stop=text.rfind(";",0,len(text))
-        if stop<0 or len(text)-stop>4096:
-            stop=len(text)
-        else:
-            stop+=1
-        rest=text[stop:]
-        if not any(kind in text for kind in UNITS):
+        if opened and "end"+opened[0] not in text:
             continue
-        prev=0
-        for m in DECL.finditer(text,0,stop):
-            line+=text.count("\n",prev,m.start())
-            prev=m.start()
-            kind,name,end=m.groups()
-            if kind:
-                if name=="class" or opened:
+        if not (opened or pending or qualified or any(w in text for w in UNITS+QUALIFIERS)):
+            continue
+        pos=prev=0
+        while pos<len(text):
+            if pending:
+                m=UNIT_NAME.match(text,pos)
+                name=m[1]
+                pos=m.end()
+                if name in ("automatic","static") or (not name and pos==len(text)):
                     continue
-                opened=(kind,name,line)
-            elif opened and CLOSE[end]==opened[0]:
+                if name and name!="class":
+                    opened=(pending[0],name,pending[1])
+                pending=None
+                continue
+            m=DECL.search(text,pos)
+            if qualified:
+                gap=text[pos:m.start() if m else len(text)]
+                if gap and not gap.isspace():
+                    qualified=False
+            if not m:
+                break
+            line+=text.count("\n",prev,m.start())
+            prev,pos=m.start(),m.end()
+            word=m[0]
+            if opened and CLOSE.get(word)==opened[0]:
                 yield opened[0],"",opened[1],"","",opened[2],line
                 opened=None
-    for m in DECL.finditer(rest):
-        end=m[3]
-        if end and opened and CLOSE[end]==opened[0]:
-            at=stream.lines-rest.count("\n")+int(rest.endswith("\n"))+rest.count("\n",0,m.start())
-            yield opened[0],"",opened[1],"","",opened[2],at
-            opened=None
+            elif not opened and word in UNITS and not qualified:
+                pending=(word,line)
+            qualified=word in QUALIFIERS and not opened
     if opened:
         stream.warn("unclosed %s %s from line %d"%opened)
         yield opened[0],"",opened[1],"","incomplete",opened[2],stream.lines
@@ -161,7 +166,7 @@ def facts(tokens, lines, mode):
         if mode=="full" or k in KEEP:
             yield k,s,n,t,d,lines[i],lines[j]
     if mode=="full":
-        for k,s,n,t,d,i,j in uvm_scan.extract(tokens):
+        for k,s,n,t,d,i,j in uvm_scan.extract(tokens,lines):
             yield k,s,n,t,d,lines[i],lines[j]
     for i,v in enumerate(tokens):
         if v in DIRECTIVE and i+1<len(tokens):
@@ -256,18 +261,20 @@ class Sections:
     def tokens(self, tokens, lines, base):
         for i,w in enumerate(tokens):
             ln=base+lines[i]-1
-            if w in ("else",":") and not self.stack:
+            if w in ("else",":") and not self.stack and self.complete==len(self.t):
                 self.complete=0
             if self.cut:
                 self.cut=False
                 if w not in ("else",":") and not self.stack and not self.parens:
                     yield from self.drain()
-            if not self.unit and w in UNITS and self.prev not in ("virtual","extern","typedef","interface"):
+            if not self.unit and w in UNITS and self.prev not in QUALIFIERS+("interface",):
                 if self.t and not self.stack:
                     yield from self.drain()
                 if not self.stack:
                     self.unit,self.first,self.header=w,ln,True
                     self.name=""
+            if self.unit=="interface" and not self.name and w=="class":
+                self.unit=""
             if self.unit and not self.name and w not in (self.unit,"automatic","static"):
                 self.name=w
             if self.unit and w=="end"+self.unit:
@@ -311,10 +318,19 @@ class Sections:
                           and i+1<len(tokens) and tokens[i+1] not in ("else",":")):
                         yield from self.continue_block()
             if not self.skip and (len(self.t)>HARD or self.chars>8*1024*1024):
+                # Preserve complete siblings before discarding the oversized statement.
+                if 0 < self.complete < len(self.t):
+                    start=self.l[self.complete]
+                    self.t,self.l=self.t[:self.complete],self.l[:self.complete]
+                    yield from self.drain()
+                else:
+                    start=self.l[0]
                 self.stream.warn("unsplittable HDL region starting line %d exceeds window at %d; skipped until safe boundary" %
-                                 (self.l[0],ln))
+                                 (start,ln))
                 self.t,self.l=[],[]
-                self.skip=True
+                self.complete=self.chars=0
+                # The semicolon itself can be the first token over budget.
+                self.skip=bool(self.stack or self.parens or (w!=";" and w not in END))
             self.prev=w
 
     def finish(self):

@@ -191,20 +191,29 @@ def _call(t, i, end, pairs, scope, method):
                s + "(" + argstr + ")", a, end)
 
 
-def extract(tokens):
+def extract(tokens, lines=None):
     """Yield kind, scope, name, target, detail and inclusive token offsets."""
     t, n = tokens, len(tokens)
     # Imports such as pkg::* alone should not trigger a second pass on RTL.
     # Out-of-class definitions may appear without the class in this file.
     if _HINTS.isdisjoint(t) and ("::" not in t or _METHODS.isdisjoint(t)):
         return
+    if lines is not None and "`define" in t:
+        # Hide macro bodies without changing the caller's inclusive offsets.
+        t = list(t)
+        for i, s in enumerate(t):
+            if s == "`define":
+                end = i + 1
+                while end < n and (lines[end] == lines[end-1] or t[end-1] == "\\"):
+                    end += 1
+                t[i:end] = [";"] * (end-i)
     pairs = _pairs(t)
     package = module = external = method = ""
     classes, declaration = [], -1
     for i, s in enumerate(t):
         nxt = t[i+1] if i+1 < n else ""
         if s in ("package", "module", "program", "interface") and nxt != "class":
-            if i and t[i-1] in ("virtual", "typedef"):
+            if i and t[i-1] in ("virtual", "typedef", "extern"):
                 continue
             unit = t[i+2] if nxt in ("automatic", "static") and i+2 < n else nxt
             if s == "package":
@@ -253,13 +262,17 @@ def extract(tokens):
                 external, method = owner, t[k]
         elif s in ("endtask", "endfunction"):
             external = method = ""
-        elif s=="assert" and i>=2 and t[i-1]==":" and _WORD.match(t[i-2]):
+        elif s=="assert" and not (i and t[i-1] in (".", "::")):
+            labeled = i>=2 and t[i-1]==":" and t[i-2]!="default" and _WORD.match(t[i-2])
+            if not labeled and nxt!="property":
+                continue
             opening=i+1+int(nxt=="property")
             if opening in pairs and t[opening]=="(":
                 end=pairs[opening]
                 scope=external or (classes[-1] if classes else module or package)
-                yield ("assertion",scope,t[i-2],"property" if nxt=="property" else "immediate",
-                       _text(t,opening+1,end)[:240],i-2,end)
+                yield ("assertion",scope,t[i-2] if labeled else "",
+                       "property" if nxt=="property" else "immediate",
+                       _text(t,opening+1,end)[:240],i-2 if labeled else i,end)
         elif s in _CALL and nxt == "(" and i+1 in pairs and i != declaration:
             scope = external or (classes[-1] if classes else module or package)
             if scope or s in _REPORTS or s in ("run_test", "get", "set", "`uvm_analysis_imp_decl"):

@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 import json
 import re
+from lex_sv import has_xz_literal, identifiers
 
 
 _HINTS = {
@@ -17,8 +18,6 @@ _HINTS = {
 _CLOCK = re.compile(r'(?:(?:i|m|s|bus|core|sys|axi)_?)?[ahp]?(?:clk|clock)(?:_[io]|_?\d+)?$', re.I)
 _ID = re.compile(r'[A-Za-z_][A-Za-z_0-9$]*')
 _ACTUAL = re.compile(r'([A-Za-z_][A-Za-z_0-9$]*)(?:\[[^]]+\])*')
-_X = re.compile(r"'(?:s?[bodh][0-9a-f_?]*)?[xz]", re.I)
-_TOKEN = re.compile(r"(?<![\w'$])[A-Za-z_][A-Za-z_0-9$]*")
 _SKIP = {'if', 'else', 'case', 'default', 'or', 'posedge', 'negedge', 'begin', 'end'}
 _SELECT = ('SELECT f.id,f.scope,f.kind,f.name,f.target,f.detail,f.first,f.controls,'
            's.path,s.tier FROM fact AS f INDEXED BY {} CROSS JOIN src AS s ON s.id=f.fid ')
@@ -59,7 +58,7 @@ def _sample(db, module, terms, file):
 
 
 def _names(text):
-    return list(dict.fromkeys(n for n in _TOKEN.findall(text) if n not in _SKIP))[:16]
+    return list(dict.fromkeys(n for n in identifiers(text) if n not in _SKIP))[:16]
 
 
 def _short(text, limit=68):
@@ -140,7 +139,7 @@ def candidates(reader, module, categories, terms, limit=8, file=''):
             if 'reset' in categories and any(match(n) for n in _names(event)):
                 score += 8 if rhs else 15
                 notes.append('matching event')
-            if 'xprop' in categories and _X.search(expr):
+            if 'xprop' in categories and has_xz_literal(expr):
                 score += 28
                 notes.append('X/Z literal')
         if not _ID.fullmatch(name) or (_CLOCK.fullmatch(name) and name.lower() not in explicit):

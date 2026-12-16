@@ -1,6 +1,5 @@
 """Cross-file search and numeric evidence, using small synthetic designs."""
 from contextlib import closing
-import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory

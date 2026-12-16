@@ -119,6 +119,52 @@ class _Scan:
             if name is not None and direction:
                 yield "port", self.scope, self.t[name], direction, "", name, name
 
+    def bind_path(self, i, end):
+        """Consume a hierarchical bind target, including constant selects."""
+        t = self.t
+        if i + 1 < end and t[i:i + 2] == ["$root", "."]:
+            i += 2
+        while i < end and _ID(t[i]):
+            i += 1
+            while i < end and t[i] == "[" and i in self.pair:
+                i = self.pair[i] + 1
+            if i >= end or t[i] != ".":
+                return i
+            i += 1
+        return end
+
+    def bind_directive(self, a, end, scope):
+        # One source site, even if a target list or several instances occur.
+        # Never feed these unelaborated sites into the ordinary port wiring.
+        t = self.t
+        path_end = i = self.bind_path(a + 1, end)
+        if i < end and t[i] == ":":
+            while i < end and t[i] in (":", ","):
+                i = self.bind_path(i + 1, end)
+        typ = i
+        while i + 1 < end and _ID(t[i]) and t[i + 1] == "::":
+            i += 2
+        if i >= end or not _ID(t[i]):
+            return
+        type_end = i = i + 1
+        if i + 1 < end and t[i:i + 2] == ["#", "("] and i + 1 in self.pair:
+            i = self.pair[i + 1] + 1
+        while i < end and _ID(t[i]):
+            i += 1
+            while i < end and t[i] == "[" and i in self.pair:
+                i = self.pair[i] + 1
+            if i >= end or t[i] != "(" or i not in self.pair:
+                return
+            i = self.pair[i] + 1
+            if i < end and t[i] == ";":
+                name = "".join(t[a + 1:min(path_end, a + 257)])
+                target = "".join(t[typ:min(type_end, typ + 256)])
+                yield "bind_directive", scope, name, target, self.expr(a, i + 1), a, i
+                return
+            if i >= end or t[i] != ",":
+                return
+            i += 1
+
     def instance(self, a, b, path):
         t = self.t
         if a + 2 >= b or not _ID(t[a]) or t[a] in _NOT_INSTANCE:
@@ -177,6 +223,9 @@ class _Scan:
 
     def simple(self, a, b, proc, guards, path):
         t = self.t
+        if not proc and t[a] == "bind":
+            yield from self.bind_directive(a, min(b + 1, len(t)), self.scope)
+            return
         if not proc and t[a] in _PORT:
             yield from self.ports(a, b)
             return
@@ -332,6 +381,8 @@ class _Scan:
         a, n = 0, len(t)
         while a + 1 < n:
             kind = t[a]
+            if kind == "bind" and (not a or t[a - 1] not in (".", "::")):
+                yield from self.bind_directive(a, n, "")
             if kind not in _UNITS or (a and t[a - 1] in {"virtual", "extern", "typedef"}):
                 a += 1
                 continue

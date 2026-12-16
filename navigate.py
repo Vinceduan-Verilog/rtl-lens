@@ -4,14 +4,14 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from catalog import contained, SCHEMA
+from catalog import SCHEMA
+from lex_sv import IDENT, identifiers
 
 UVM = ("class","method","field","create","connect","config_get","config_set","start",
-       "start_item","finish_item","run_test","override","send","receive","report","assertion")
+       "start_item","finish_item","run_test","override","send","receive","report","assertion","bind_directive")
 SCRIPTS = ("script_def","script_dep","script_file","script_call")
 DEFS = ("module","program","interface","package","class","define","method","script_def")
 COLUMNS = "f.kind,f.scope,f.name,f.target,f.detail,s.path AS file,s.tier,f.first AS line,f.last AS end,f.controls"
-IDENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9$]*")
 NOTE = "Static source candidates only. Includes inactive branches. Verify configuration, generates, indices, macros and runtime behavior."
 
 
@@ -23,17 +23,24 @@ def short(row):
 
 
 def names(expr):
-    return list(dict.fromkeys(w for w in IDENT.findall(expr) if w not in
+    return list(dict.fromkeys(w for w in identifiers(expr) if w not in
                              ("if","else","default","for","case","begin","end","signed","unsigned")))
 
 
 class Reader:
     def __init__(self, db):
         self.db = sqlite3.connect(Path(db).resolve(strict=True).as_uri()+"?mode=ro",uri=True)
+        try:
+            self._load_index()
+        except Exception:
+            self.db.close()
+            raise
+
+    def _load_index(self):
         self.db.row_factory = sqlite3.Row
-        self.db.create_function("has_net",2,lambda expr,key:int(key in IDENT.findall(expr)))
+        self.db.create_function("has_net",2,lambda expr,key:int(key in identifiers(expr)))
         self.db.create_function("uses_control",2,lambda data,key:
-                                int(any(key in IDENT.findall(v) for _,v in json.loads(data))))
+                                int(any(key in identifiers(v) for _,v in json.loads(data))))
         self.db.execute("PRAGMA query_only=ON")
         if self.db.execute("PRAGMA user_version").fetchone()[0] != 9021:
             raise ValueError("Not an RTL Lens database")
@@ -227,6 +234,68 @@ class Reader:
                     start_line=left, end_line=right, clipped_lines=clipped,
                     truncated=bool(clipped or left > low or right < high or line > high))
 
+    def _check_module(self, m, notes):
+        defs=self.facts("f.kind IN ('module','interface') AND f.name=?",[m],2)
+        if not defs:
+            notes.add("No definition found for "+m)
+        if any(r["tier"]!="full" for r in defs):
+            notes.add("No full connectivity for "+m+". Reindex with --detail <relative-file> for the module and its connected modules.")
+        if len(defs)>1:
+            notes.add("Multiple definitions of "+m)
+
+    def _drivers(self, m, s, readers, limit):
+        if readers:
+            # Check the whole local scope before capping the matches.
+            drivers=self.facts("f.scope=? AND f.kind='driver' AND "
+                "((instr(f.detail,?)>0 AND has_net(f.detail,?)) OR (f.controls IS NOT NULL "
+                "AND instr(f.controls,?)>0 AND uses_control(f.controls,?)))",[m,s,s,s,s],limit+1)
+        else:
+            drivers=self.facts("f.scope=? AND f.kind='driver' AND f.name=?",
+                               [m,s],limit+1)
+        return drivers
+
+    def _child_ports(self, m, s, readers, limit, notes, direction):
+        """Follow local nets to child formals, retaining the actual instance."""
+        if self.db.execute("SELECT 1 FROM wiring WHERE scope=? AND net='*' LIMIT 1",(m,)).fetchone():
+            notes.add("Wildcard ports in "+m+" need manual review")
+        refs = self.facts("f.id IN (SELECT w.site FROM wiring w JOIN fact b ON b.id=w.site "
+             "JOIN fact i ON i.id=b.owner WHERE w.scope=? AND w.net=? AND "
+             "(EXISTS (SELECT 1 FROM fact p WHERE p.scope=i.target AND p.kind='port' "
+             "AND p.name=b.target AND p.target IN (?,'ref','inout')) OR NOT EXISTS "
+             "(SELECT 1 FROM fact p WHERE p.scope=i.target AND p.kind='port' AND p.name=b.target)) "
+             "LIMIT ?)",[m,s,"input" if readers else "output",limit+1],limit+1,numbered=True)
+        if len(refs)>limit:
+            notes.add("Further bindings omitted in "+m)
+        for b in refs:
+            port=b["target"]
+            if port.startswith("#"):
+                notes.add("Positional port at %s:%s"%(b["file"],b["line"]))
+                continue
+            owner=b.pop("owner")
+            b.pop("seq")
+            for inst in self.facts("f.id=? AND f.kind='instance'",[owner],1):
+                child = inst["target"]
+                dirs = direction(child,port)
+                if dirs and not dirs.intersection({"inout","ref","input" if readers else "output"}):
+                    continue
+                if not dirs:
+                    notes.add("Unknown port direction for "+child+"."+port)
+                yield b,inst,owner,dirs
+
+    def _parent_ports(self, m, s, stack, notes):
+        """Only return through the entered instance if the traversal started above it."""
+        if stack:
+            sites = self.facts("f.id=? AND f.kind='instance'",[stack[-1][-1]],1,numbered=True)
+        else:
+            sites = self.facts("f.kind='instance' AND f.target=? AND EXISTS (SELECT 1 FROM "
+                "fact b WHERE b.owner=f.id AND b.kind='bind' AND b.target=?)",[m,s],101,numbered=True)
+        if len(sites)>100:
+            notes.add("Only first 100 parent sites examined for "+m)
+        for inst in sites[:100]:
+            parent = inst["scope"]
+            for b in self.facts("f.kind='bind' AND f.owner=? AND f.target=?",[inst["seq"],s],8):
+                yield b, inst, parent
+
     def signal(self,module,signal,depth=3,limit=22,readers=False):
         """Walk source assignments and cross named ports in both directions."""
         if not IDENT.fullmatch(signal):
@@ -257,19 +326,8 @@ class Reader:
                 continue
             seen.add(key)
             label = m+"."+s
-            defs=self.facts("f.kind IN ('module','interface') AND f.name=?",[m],2)
-            if any(r["tier"]!="full" for r in defs):
-                notes.add("No full connectivity for "+m+". Reindex with --detail <relative-file> for the module and its connected modules.")
-            if len(defs)>1:
-                notes.add("Multiple definitions of "+m)
-            if readers:
-                # Check the whole local scope before capping the matches.
-                drivers=self.facts("f.scope=? AND f.kind='driver' AND "
-                    "((instr(f.detail,?)>0 AND has_net(f.detail,?)) OR (f.controls IS NOT NULL "
-                    "AND instr(f.controls,?)>0 AND uses_control(f.controls,?)))",[m,s,s,s,s],limit+1)
-            else:
-                drivers=self.facts("f.scope=? AND f.kind='driver' AND f.name=?",
-                                   [m,s],limit+1)
+            self._check_module(m,notes)
+            drivers=self._drivers(m,s,readers,limit)
             for r in drivers:
                 controls, clock = [], []
                 for g in r.pop("controls",()):
@@ -288,54 +346,22 @@ class Reader:
             # Local net -> child port. Retain parent context for a possible return.
             if len(entries)>=limit:
                 break
-            if self.db.execute("SELECT 1 FROM wiring WHERE scope=? AND net='*' LIMIT 1",(m,)).fetchone():
-                notes.add("Wildcard ports in "+m+" need manual review")
-            refs = self.facts("f.id IN (SELECT w.site FROM wiring w JOIN fact b ON b.id=w.site "
-                 "JOIN fact i ON i.id=b.owner WHERE w.scope=? AND w.net=? AND "
-                 "(EXISTS (SELECT 1 FROM fact p WHERE p.scope=i.target AND p.kind='port' "
-                 "AND p.name=b.target AND p.target IN (?,'ref','inout')) OR NOT EXISTS "
-                 "(SELECT 1 FROM fact p WHERE p.scope=i.target AND p.kind='port' AND p.name=b.target)) "
-                 "LIMIT ?)",[m,s,"input" if readers else "output",limit+1],limit+1,numbered=True)
-            if len(refs)>limit:
-                notes.add("Further bindings omitted in "+m)
-            for b in refs:
+            for b,inst,owner,dirs in self._child_ports(m,s,readers,limit,notes,direction):
+                child,port=inst["target"],b["target"]
+                add(dict(b,at=label,hop=d+1,child=child,port_direction=sorted(dirs),
+                         instance_context=inst.get("detail","")))
+                if dirs:
+                    frame = (m,inst["name"],owner)
+                    nextstep(child,port,d,stack+(frame,))
                 if len(entries)>=limit:
                     break
-                port=b["target"]
-                if port.startswith("#"):
-                    notes.add("Positional port at %s:%s"%(b["file"],b["line"]))
-                    continue
-                owner=b.pop("owner")
-                b.pop("seq")
-                for inst in self.facts("f.id=? AND f.kind='instance'",[owner],1):
-                    child = inst["target"]
-                    dirs = direction(child,port)
-                    if dirs and not dirs.intersection({"inout","ref","input" if readers else "output"}):
-                        continue
-                    if not dirs:
-                        notes.add("Unknown port direction for "+child+"."+port)
-                    add(dict(b,at=label,hop=d+1,child=child,port_direction=sorted(dirs),
-                             instance_context=inst.get("detail","")))
-                    if dirs:
-                        frame = (m,inst["name"],owner)
-                        nextstep(child,port,d,stack+(frame,))
-            # Starting inside a block: follow formal inputs up to parent actuals.
-            if direction(m,s).intersection({"inout","ref","output" if readers else "input"}):
-                if stack:
-                    sites = self.facts("f.id=? AND f.kind='instance'",[stack[-1][-1]],1,numbered=True)
-                else:
-                    sites = self.facts("f.kind='instance' AND f.target=? AND EXISTS (SELECT 1 FROM "
-                        "fact b WHERE b.owner=f.id AND b.kind='bind' AND b.target=?)",[m,s],101,numbered=True)
-                if len(sites)>100:
-                    notes.add("Only first 100 parent sites examined for "+m)
-                for inst in sites[:100]:
+            if len(entries)<limit and direction(m,s).intersection({"inout","ref","output" if readers else "input"}):
+                for b, inst, parent in self._parent_ports(m,s,stack,notes):
+                    add(dict(b,at=label,hop=d+1,parent=parent,instance_context=inst.get("detail","")))
+                    for sig in names(re.sub(r"\[[^]]*\]","",b.get("detail","")))[:6]:
+                        nextstep(parent,sig,d,stack[:-1])
                     if len(entries)>=limit:
                         break
-                    parent = inst["scope"]
-                    for b in self.facts("f.kind='bind' AND f.owner=? AND f.target=?",[inst["seq"],s],8):
-                        add(dict(b,at=label,hop=d+1,parent=parent,instance_context=inst.get("detail","")))
-                        for sig in names(re.sub(r"\[[^]]*\]","",b.get("detail","")))[:6]:
-                            nextstep(parent,sig,d,stack[:-1])
         if len(entries)>=limit or len(seen)>=48:
             notes.add("Source walk capped; narrow the query")
         return {"direction":"readers" if readers else "drivers","steps":entries,

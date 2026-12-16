@@ -1,6 +1,7 @@
 """Verify centered, byte-bounded snippets without relying on a simulator."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -76,6 +77,22 @@ class SnippetWindow(unittest.TestCase):
             self.assertTrue(out["truncated"])
             self.assertEqual(out["clipped_lines"], 1)
             self.assertEqual(self.query(4, 1)["text"], "3  third\n4  fourth")
+
+    def test_changed_file_identity_at_open(self):
+        self.index(b"first\n")
+        other = self.path.with_name("other.v")
+        other.write_bytes(b"other\n")
+        ts = self.path.stat().st_mtime_ns
+        os.utime(other, ns=(ts, ts))
+        self.assertEqual(other.stat().st_mtime_ns, ts)
+        original_open = Path.open
+
+        def swapped(path, *args, **kwargs):
+            return original_open(other if path == self.path else path, *args, **kwargs)
+
+        with patch.object(Path, "open", swapped):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.query(1, 0)
 
     def test_source_changes(self):
         self.index(b"safe\n")

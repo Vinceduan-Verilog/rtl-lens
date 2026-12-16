@@ -291,24 +291,7 @@ def verification(reader,categories,hints,sites,file,module):
     return out[:4]
 
 
-def investigate(reader,symptom,module="",file="",terms="",limit=8):
-    """Find starting points. The calling agent decides what to trace and verify."""
-    if not symptom.strip() or len(symptom)>4096:
-        raise ValueError("Use a short symptom or log excerpt of at most 4096 characters.")
-    if file and not reader.db.execute("SELECT 1 FROM src WHERE path=? AND lang='sv'",(file,)).fetchone():
-        raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
-    log=debug_log.parse(symptom)
-    categories,hints,words=vocabulary(symptom,terms,log)
-    coverage=dict(bytes_read=0,skipped=0,modules_sampled=0,partial=True,
-                  boundary="Bounded candidates only. Unseen units, later code and unindexed files can change the diagnosis.")
-    sites=report_sites(reader,log,symptom,file,module,coverage)
-    context=verification(reader,categories,hints,sites,file,module)
-    # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
-    if not module:
-        sites+=debug_literals.anchors(reader,symptom,hints,file,coverage)
-    # Names known from the report or the agent deserve exact lookup even if
-    # the first declaration page ends before them.
-    labels=unique(IDENT.findall(terms)+IDENT.findall(symptom),48)
+def _select_units(reader, module, file, labels, hints, words, sites, coverage):
     exact=[module] if module else labels
     kinds=("module","interface")
     pinned=facts(reader,kinds,32,exact,file) if exact else []
@@ -345,6 +328,87 @@ def investigate(reader,symptom,module="",file="",terms="",limit=8):
         selected.append((score,r))
         if len(selected)>=MAX_PREVIEWS:
             break
+    return selected
+
+
+def _diverse_signals(leads, limit):
+    leads.sort(key=lambda pair:-pair[0])
+    signals=[]
+    used=set()
+    counts=Counter()
+    deferred=[]
+    per_scope=Counter()
+    for _,item in leads:
+        k=item["file"],item["module"],item["signal"]
+        family=k[:2]+(re.sub(r"\d+","#",k[2]),)
+        if k in used or counts[family]>=2:
+            continue
+        used.add(k)
+        counts[family]+=1
+        per_scope[k[:2]]+=1
+        if per_scope[k[:2]]>3:
+            deferred.append(item)
+        else:
+            signals.append(item)
+    return (signals+deferred)[:limit]
+
+
+def _checks(categories, log, sites, symptom):
+    checks=[RULES[c][2] for c in categories if c in RULES][:3]
+    if log["ids"] or log["locations"]:
+        checks.insert(0,"Locate the first report and inspect its guard and inputs. Compare the expected transaction with the monitor's sampling edge.")
+    if not checks:
+        checks.append("Identify the first observable divergence between expected and actual behavior. Try terms from the interface, checker or transaction.")
+    if any(s["kind"].startswith("assertion") for s in sites):
+        checks.insert(0,"Inspect the failing assertion, its clock, disable condition, antecedent and expected delay. Compare sampled cycles with the implementation.")
+    if any(s["kind"]=="literal" for s in sites):
+        checks.insert(0,"Literal matches are sampled leads. Verify the transaction in the test and trace its active mode before choosing a block. Check widths, units and aliases.")
+    if re.search(r"字节|bytes?\b|偏移|offset|跨页",symptom,re.I):
+        checks.append("Reconstruct transfers from the actual bus width, page split, alignment and enabled lanes. Track bytes accepted versus retained on each handshake. Do not assume every beat is full.")
+    if "register" in categories:
+        checks.insert(0,"Before changing a shared flag, run signal(module,signal,readers=true,depth=1). Compare its other consumers with the reporting logic. Check coincident events and independently visible outputs. A fix for one field can break another.")
+    checks.append("Test a competing explanation, such as a monitor sampling error, using the same transaction and cycle. Record the observation that would rule it out.")
+    return checks
+
+
+def _lead_score(item, tier, score, hints, words, categories, scoped):
+    hit=match(item["signal"],words)
+    related=hit or match(item["detail"],words) or match(item["reason"],words)
+    if not related and not (scoped or score>=18 or "X/Z literal" in item["reason"]):
+        return None
+    points=score+(20 if hit else 0)+(18 if match(item["signal"],hints) else 0)
+    points+=6 if item["kind"] in ("driver","bind") else 0
+    # Surface at least one state update alongside interface matches.
+    if item["kind"]=="driver" and "guard" in item["detail"]:
+        points+=10
+    if hit and hit in words[:len(hints)+2]:
+        points+=5
+    if "stall" in categories and hit in ("ready","rdy","credit","stall"):
+        points+=5
+    if tier=="full":
+        points+=10
+    return points
+
+
+def investigate(reader,symptom,module="",file="",terms="",limit=8):
+    """Find starting points. The calling agent decides what to trace and verify."""
+    if not symptom.strip() or len(symptom)>4096:
+        raise ValueError("Use a short symptom or log excerpt of at most 4096 characters.")
+    if file and not reader.db.execute("SELECT 1 FROM src WHERE path=? AND lang='sv'",(file,)).fetchone():
+        raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
+    log=debug_log.parse(symptom)
+    categories,hints,words=vocabulary(symptom,terms,log)
+    coverage=dict(bytes_read=0,skipped=0,modules_sampled=0,partial=True,
+                  boundary="Bounded candidates only. Unseen units, later code and unindexed files can change the diagnosis.")
+    sites=report_sites(reader,log,symptom,file,module,coverage)
+    context=verification(reader,categories,hints,sites,file,module)
+    # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
+    if not module:
+        sites+=debug_literals.anchors(reader,symptom,hints,file,coverage)
+    # Names known from the report or the agent deserve exact lookup even if
+    # the first declaration page ends before them.
+    labels=unique(IDENT.findall(terms)+IDENT.findall(symptom),48)
+    selected=_select_units(reader, module, file, labels, hints, words, sites, coverage)
     leads=[]
     options={}
     for score,r in selected:
@@ -366,64 +430,21 @@ def investigate(reader,symptom,module="",file="",terms="",limit=8):
         coverage["modules_sampled"]+=1
         relevant=False
         for pos,item in enumerate(items):
-            hit=match(item["signal"],words)
-            related=hit or match(item["detail"],words) or match(item["reason"],words)
-            if not related and not (module or file or score>=18 or "X/Z literal" in item["reason"]):
+            points=_lead_score(item, tier, score, hints, words, categories, module or file)
+            if points is None:
                 continue
             relevant=True
-            points=score+(20 if hit else 0)+(18 if match(item["signal"],hints) else 0)
-            points+=6 if item["kind"] in ("driver","bind") else 0
-            # Surface at least one state update alongside interface matches.
-            if item["kind"]=="driver" and "guard" in item["detail"]:
-                points+=10
-            if hit and hit in words[:len(hints)+2]:
-                points+=5
-            if "stall" in categories and hit in ("ready","rdy","credit","stall"):
-                points+=5
-            if tier=="full":
-                points+=10
             leads.append((points-pos,dict(item,tier=tier)))
         if tier!="full" and (relevant or module or file or score>=18):
             options[r["file"]]=dict(file=r["file"],tier="full",bytes=r["size"])
-    leads.sort(key=lambda pair:-pair[0])
-    signals=[]
-    used=set()
-    counts=Counter()
-    deferred=[]
-    per_scope=Counter()
-    for _,item in leads:
-        k=item["file"],item["module"],item["signal"]
-        family=k[:2]+(re.sub(r"\d+","#",k[2]),)
-        if k in used or counts[family]>=2:
-            continue
-        used.add(k)
-        counts[family]+=1
-        per_scope[k[:2]]+=1
-        if per_scope[k[:2]]>3:
-            deferred.append(item)
-        else:
-            signals.append(item)
-    signals=(signals+deferred)[:limit]
+    signals=_diverse_signals(leads, limit)
     for site in sites:
         source=reader.db.execute("SELECT tier,size FROM src WHERE path=?",(site["file"],)).fetchone()
         if source and source["tier"]!="full":
             options[site["file"]]=dict(file=site["file"],tier="full",bytes=source["size"])
     focus=unique([s["file"] for s in sites+signals if s["file"] in options]+list(options),4)
     sites+=context
-    checks=[RULES[c][2] for c in categories if c in RULES][:3]
-    if log["ids"] or log["locations"]:
-        checks.insert(0,"Locate the first report and inspect its guard and inputs. Compare the expected transaction with the monitor's sampling edge.")
-    if not checks:
-        checks.append("Identify the first observable divergence between expected and actual behavior. Try terms from the interface, checker or transaction.")
-    if any(s["kind"].startswith("assertion") for s in sites):
-        checks.insert(0,"Inspect the failing assertion, its clock, disable condition, antecedent and expected delay. Compare sampled cycles with the implementation.")
-    if any(s["kind"]=="literal" for s in sites):
-        checks.insert(0,"Literal matches are sampled leads. Verify the transaction in the test and trace its active mode before choosing a block. Check widths, units and aliases.")
-    if re.search(r"字节|bytes?\b|偏移|offset|跨页",symptom,re.I):
-        checks.append("Reconstruct transfers from the actual bus width, page split, alignment and enabled lanes. Track bytes accepted versus retained on each handshake. Do not assume every beat is full.")
-    if "register" in categories:
-        checks.insert(0,"Before changing a shared flag, run signal(module,signal,readers=true,depth=1). Compare its other consumers with the reporting logic. Check coincident events and independently visible outputs. A fix for one field can break another.")
-    checks.append("Test a competing explanation, such as a monitor sampling error, using the same transaction and cycle. Record the observation that would rule it out.")
+    checks=_checks(categories, log, sites, symptom)
     result=dict(categories=categories,signals=signals,evidence=sites[:limit],
                 focus_candidates=[options[k] for k in focus],checks=checks,coverage=coverage)
     if log.get("first_error"):

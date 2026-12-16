@@ -1,5 +1,6 @@
 """Project cache limits, isolation, cooperative cancellation and checkpoints."""
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import catalog
+from navigate import Reader
 from managed import Project
 from protocol import handle, invoke
 from writer_lock import Busy, WriterLock
@@ -56,6 +58,39 @@ class Jobs(unittest.TestCase):
         self.assertEqual(invoke(self.p,"overview",{})["state"],"empty")
         self.assertFalse(self.db.exists())
 
+    def test_old_wiring_requires_a_fresh_index(self):
+        self.refresh()
+        with closing(sqlite3.connect(str(self.db))) as db:
+            db.execute("UPDATE meta SET v='6' WHERE k='schema'")
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "outdated"):
+            Reader(self.db)
+        self.assertIn("fresh database path", self.finish(state="error")["message"])
+        with self.assertRaisesRegex(ValueError, "schema"):
+            catalog.index(self.p.args, profile=self.p.profile)
+        with closing(sqlite3.connect(str(self.db))) as db:
+            self.assertEqual(db.execute("SELECT v FROM meta WHERE k='schema'").fetchone()[0],"6")
+
+    def test_virtual_handle_does_not_block_interface_focus_or_create_fake_sites(self):
+        (self.root / "driver.sv").write_text("class drv;\nvirtual interface bus_if vif;\nendclass\n")
+        (self.root / "bus.sv").write_text(
+            "interface bus_if;\nassert property (a |-> b);\nendinterface\n"
+            "bind bus_if bus_check probe(.*);\n")
+        p = self.project(no_uvm_auto=True)
+        self.refresh(p)
+        self.assertEqual(invoke(p, "overview", {})["issues"], 0)
+        rows = invoke(p, "find", dict(name="bus_if", kind="interface"))["items"]
+        self.assertEqual([(r["file"],r["tier"]) for r in rows],[("bus.sv","units")])
+        for tier in ("map","full"):
+            self.assertTrue(invoke(p,"index_focus",dict(module="bus_if",tier=tier))["accepted"])
+            self.finish(p)
+            bindings=invoke(p,"uvm",dict(kind="bind_directive",name="bus_if"))["items"]
+            self.assertEqual([(r["target"],r["line"]) for r in bindings],[("bus_check",4)])
+            self.assertEqual(invoke(p,"find",dict(kind="bind"))["items"],[])
+            assertions=invoke(p,"uvm",dict(kind="assertion"))["items"]
+            self.assertEqual([(r.get("name"),r["line"]) for r in assertions],
+                             [(None,2)] if tier=="full" else [])
+
     def test_target_disambiguation_and_cap(self):
         (self.root/"copy.v").write_text("module a; endmodule\n")
         (self.root/"huge.v").write_bytes(b"module huge;\n"+b"// abc\n"*160000+b"endmodule\n")
@@ -92,6 +127,12 @@ class Jobs(unittest.TestCase):
         status=self.finish(p,"error")
         self.assertEqual(status["database_state"],"ready")
         self.assertEqual(len(invoke(p,"project_files",{})["items"]),3)
+
+    def test_missing_inputs_rejected_before_server_start(self):
+        for name in ("filelist","incdir","source","scripts"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.project(**{name:["missing"]})
+        self.assertFalse(self.db.exists())
 
     def test_cancel_and_resume_and_second_writer(self):
         other=self.project()

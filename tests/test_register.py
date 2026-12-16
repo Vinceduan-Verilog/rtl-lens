@@ -47,6 +47,11 @@ class RegisterTests(unittest.TestCase):
     def test_explicit_registration_mock_only(self):
         name = 'block_2'
         value = 'block; echo unsafe'
+        for folder in ('scripts','inc','inc2',value):
+            (self.root/folder).mkdir()
+        for manifest in ('x.f','y.f'):
+            (self.root/manifest).touch()
+        initial=set(self.root.iterdir())
         options = ['-f', 'x.f', '--filelist', 'y.f', '--source', value, '--scripts', 'scripts',
                    '--paths', 'list', '--incdir', 'inc', '-I', 'inc2', '--exclude', 'work',
                    '--structure', 'rtl/**', '--detail', 'tb/**/*.sv', '--checkpoint', '0',
@@ -65,7 +70,14 @@ class RegisterTests(unittest.TestCase):
             '--paths', 'list', '--no-uvm-auto', '--checkpoint', '0', '--max-mib', '32',
             '--focus-mib', '128'])
         self.assertFalse(self.db.parent.exists())
-        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(set(self.root.iterdir()),initial)
+
+    def test_missing_explicit_inputs_never_register(self):
+        for option in ('--scripts','-I','--source','-f'):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                register.main(self.cmd + [option,'typo'])
+        self.run_cli.assert_not_called()
+        self.assertFalse(self.db.parent.exists())
 
     def test_reject_unknown_switches_and_injected_options(self):
         bad = (['--shell'], ['--scope', 'user'], ['--det', 'tb'], ['--source=--rebuild'],
