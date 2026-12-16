@@ -1,4 +1,5 @@
 """Bounded literal search on one indexed source or a page of HDL files."""
+
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -13,9 +14,11 @@ ITEM_BYTES = 9000
 
 
 def _check(st, row, original=None):
-    if (not stat.S_ISREG(st.st_mode)
-            or (st.st_size, st.st_mtime_ns) != (row["size"], row["mtime"])
-            or (original is not None and not os.path.samestat(original, st))):
+    if (
+        not stat.S_ISREG(st.st_mode)
+        or (st.st_size, st.st_mtime_ns) != (row["size"], row["mtime"])
+        or (original is not None and not os.path.samestat(original, st))
+    ):
         raise ValueError("File changed since indexing. Refresh the index.")
 
 
@@ -36,24 +39,32 @@ def _excerpt(data, hit, end, needle, text, line):
     start = data.rfind(b"\n", 0, hit) + 1
     if line == 1 and data.startswith(b"\xef\xbb\xbf") and hit >= 3:
         start = 3
-    if end and data[end-1] == 13:
+    if end and data[end - 1] == 13:
         end -= 1
     tail = hit + len(needle)
-    left = data[max(start, hit-4*WIDTH):hit].decode("utf-8", "replace")
-    right = data[tail:min(end, tail+4*WIDTH)].decode("utf-8", "replace")
+    left = data[max(start, hit - 4 * WIDTH) : hit].decode("utf-8", "replace")
+    right = data[tail : min(end, tail + 4 * WIDTH)].decode("utf-8", "replace")
     room = max(0, WIDTH - len(text))
-    n = min(len(left), max(room//2, room-len(right)))
+    n = min(len(left), max(room // 2, room - len(right)))
     m = room - n
-    return (("…" if len(left) > n else "") + (left[-n:] if n else "") +
-            text + right[:m] + ("…" if len(right) > m else ""))
+    return (
+        ("…" if len(left) > n else "")
+        + (left[-n:] if n else "")
+        + text
+        + right[:m]
+        + ("…" if len(right) > m else "")
+    )
 
 
 def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
     budget = BUDGET if budget is None else budget
     needle = text.encode("utf-8")
     # Only the fixed boundary checks are regex syntax. The key is always literal.
-    word = (re.compile(rb"(?<![A-Za-z0-9_$])" + re.escape(needle) +
-                       rb"(?![A-Za-z0-9_$])") if whole_word else None)
+    word = (
+        re.compile(rb"(?<![A-Za-z0-9_$])" + re.escape(needle) + rb"(?![A-Za-z0-9_$])")
+        if whole_word
+        else None
+    )
     items = []
     used = 0
     source.seek(pos)
@@ -61,8 +72,12 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
     size = row["size"]
 
     def page(stop, resume=None):
-        return {"items": items, "next_line": resume, "stop": stop,
-                "scanned_bytes": source.tell() - pos}
+        return {
+            "items": items,
+            "next_line": resume,
+            "stop": stop,
+            "scanned_bytes": source.tell() - pos,
+        }
 
     while source.tell() < size and number <= row["lines"]:
         remaining = budget - (source.tell() - pos)
@@ -77,11 +92,11 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
             data += source.readline(remaining - len(data))
             if not data.endswith(b"\n") and source.tell() < size:
                 # The budget split a line. Replay that whole line on the next page.
-                data = data[:data.rfind(b"\n")+1]
+                data = data[: data.rfind(b"\n") + 1]
         cursor = 0
         while number < line and cursor < len(data):
             end = data.find(b"\n", cursor)
-            cursor = end+1 if end >= 0 else len(data)
+            cursor = end + 1 if end >= 0 else len(data)
             number += 1
         while cursor < len(data):
             hit = data.find(needle, cursor)
@@ -100,7 +115,7 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
             if items and used > ITEM_BYTES:
                 return page("limit", number)
             items.append(item)
-            cursor, number = end+1, number+1
+            cursor, number = end + 1, number + 1
             if len(items) >= limit:
                 return page("limit", number) if number <= row["lines"] else page("eof")
     if source.tell() >= size or number > row["lines"]:
@@ -114,19 +129,30 @@ def search(reader, file=None, text="", line=1, whole_word=False, limit=12, conta
     """One excerpt per line. Project cursors count filtered files and source lines."""
     if not isinstance(text, str) or not 1 <= len(text) <= 512 or any(c in text for c in "\r\n\0"):
         raise ValueError("Expected a nonempty single-line literal of up to 512 characters")
-    if (type(line) is not int or line < 1 or type(whole_word) is not bool
-            or type(limit) is not int or not 1 <= limit <= 40):
+    if (
+        type(line) is not int
+        or line < 1
+        or type(whole_word) is not bool
+        or type(limit) is not int
+        or not 1 <= limit <= 40
+    ):
         raise ValueError("Expected line >= 1, boolean whole_word and limit in 1..40")
     if file is None:
         return _project(reader, text, line, whole_word, limit, contains, offset)
     if offset or contains:
         raise ValueError("Omit file when using contains or offset")
-    return _single(reader,file,text,line,whole_word,limit,BUDGET)
+    return _single(reader, file, text, line, whole_word, limit, BUDGET)
 
 
-def _single(reader,file,text,line,whole_word,limit,budget):
-    if (not isinstance(file, str) or not file or "\0" in file or Path(file).anchor
-            or PureWindowsPath(file).anchor or ".." in Path(file).parts):
+def _single(reader, file, text, line, whole_word, limit, budget):
+    if (
+        not isinstance(file, str)
+        or not file
+        or "\0" in file
+        or Path(file).anchor
+        or PureWindowsPath(file).anchor
+        or ".." in Path(file).parts
+    ):
         raise ValueError("Expected a relative path from the source index")
     row = reader.db.execute("SELECT id,size,mtime,lines FROM src WHERE path=?", (file,)).fetchone()
     if not row:
@@ -135,9 +161,11 @@ def _single(reader,file,text,line,whole_word,limit,budget):
     before = _path_stat(path, reader.root)
     _check(before, row)
     if line > row["lines"]:
-        return {"file":file, "items":[], "next_line":None, "stop":"eof", "scanned_bytes":0}
-    loc = reader.db.execute("SELECT line,pos FROM loc WHERE fid=? AND line<=? "
-                            "ORDER BY line DESC LIMIT 1", (row["id"], line)).fetchone()
+        return {"file": file, "items": [], "next_line": None, "stop": "eof", "scanned_bytes": 0}
+    loc = reader.db.execute(
+        "SELECT line,pos FROM loc WHERE fid=? AND line<=? ORDER BY line DESC LIMIT 1",
+        (row["id"], line),
+    ).fetchone()
     first, pos = loc if loc else (1, 0)
     if not (1 <= first <= line and 0 <= pos < row["size"]):
         raise ValueError("Invalid source offset. Refresh the index.")
@@ -149,37 +177,47 @@ def _single(reader,file,text,line,whole_word,limit,budget):
     return {"file": file, **result}
 
 
-def _project(reader,text,line,whole_word,limit,contains,offset):
-    if type(offset) is not int or offset < 0 or not isinstance(contains,str):
+def _project(reader, text, line, whole_word, limit, contains, offset):
+    if type(offset) is not int or offset < 0 or not isinstance(contains, str):
         raise ValueError("Expected nonnegative file offset and literal path filter")
-    cap=128
-    rows=reader.db.execute("SELECT path,size FROM src WHERE lang='sv' AND instr(path,?)>0 "
-                           "ORDER BY path LIMIT ? OFFSET ?",(contains,cap+1,offset)).fetchall()
-    items=[]
-    skipped=[]
-    used=0
-    scanned=0
+    cap = 128
+    rows = reader.db.execute(
+        "SELECT path,size FROM src WHERE lang='sv' AND instr(path,?)>0 "
+        "ORDER BY path LIMIT ? OFFSET ?",
+        (contains, cap + 1, offset),
+    ).fetchall()
+    items = []
+    skipped = []
+    used = 0
+    scanned = 0
 
-    def page(reason,idx=None,resume=None):
-        return dict(items=items,stop=reason,next_offset=idx,next_line=resume,
-                    scanned_bytes=used,files_scanned=scanned,skipped=skipped,
-                    coverage="Indexed HDL only. Resume with identical filters. Skipped files and unsearched pages remain unknown.")
+    def page(reason, idx=None, resume=None):
+        return dict(
+            items=items,
+            stop=reason,
+            next_offset=idx,
+            next_line=resume,
+            scanned_bytes=used,
+            files_scanned=scanned,
+            skipped=skipped,
+            coverage="Indexed HDL only. Resume with identical filters. Skipped files and unsearched pages remain unknown.",
+        )
 
-    for i,(path,size) in enumerate(rows[:cap],offset):
-        first=line if i==offset else 1
-        if used and size>BUDGET-used:
-            return page("budget",i,first)
+    for i, (path, size) in enumerate(rows[:cap], offset):
+        first = line if i == offset else 1
+        if used and size > BUDGET - used:
+            return page("budget", i, first)
         try:
-            part=_single(reader,path,text,first,whole_word,limit-len(items),BUDGET-used)
-        except (OSError,ValueError) as exc:
-            skipped.append({"offset":i,"reason":str(exc)[:100]})
+            part = _single(reader, path, text, first, whole_word, limit - len(items), BUDGET - used)
+        except (OSError, ValueError) as exc:
+            skipped.append({"offset": i, "reason": str(exc)[:100]})
             # Stop after a failed read. Bytes consumed before the error are unknown.
-            return page("skipped",i+1,1)
-        scanned+=1
-        used+=part["scanned_bytes"]
-        items.extend(dict(v,file=path,offset=i) for v in part["items"])
+            return page("skipped", i + 1, 1)
+        scanned += 1
+        used += part["scanned_bytes"]
+        items.extend(dict(v, file=path, offset=i) for v in part["items"])
         if part["next_line"] is not None:
-            return page(part["stop"],i,part["next_line"])
-        if len(items)>=limit and i+1<offset+len(rows):
-            return page("limit",i+1,1)
-    return page("budget",offset+cap,1) if len(rows)>cap else page("eof")
+            return page(part["stop"], i, part["next_line"])
+        if len(items) >= limit and i + 1 < offset + len(rows):
+            return page("limit", i + 1, 1)
+    return page("budget", offset + cap, 1) if len(rows) > cap else page("eof")

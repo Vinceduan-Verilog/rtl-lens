@@ -1,4 +1,5 @@
 """Extract bounded hints from pasted simulation logs, never from external paths."""
+
 import re
 
 
@@ -8,23 +9,31 @@ _LOCATION = re.compile(
     r"""(?<![A-Za-z0-9_$+@.-])([A-Za-z0-9_$][A-Za-z0-9_$+@.-]{0,235}\.(?:svh?|svi|vh?))"""
     r"""["']?[ \t]*(?:[(（][ \t]*([0-9]{1,10})[ \t]*[)）]"""
     r"""|(?:[,:，：][ \t]*(?:line[ \t]*(?:[:#][ \t]*)?)?|line[ \t]*(?:[:：#][ \t]*)?)"""
-    r"""([0-9]{1,10})(?![A-Za-z0-9_]))""", re.ASCII | re.IGNORECASE)
+    r"""([0-9]{1,10})(?![A-Za-z0-9_]))""",
+    re.ASCII | re.IGNORECASE,
+)
 _ID = re.compile(r"\[([A-Za-z_$][A-Za-z0-9_$.:/+ -]{0,95})\]")
 _UVM_LEVEL = re.compile(r"(?<![A-Za-z0-9_$])UVM_(?:INFO|WARNING|ERROR|FATAL)\b", re.I | re.ASCII)
 _SEVERITY = re.compile(
     r"(?<![A-Za-z0-9_$])(?:(?:UVM_)?(?:ERROR|FATAL)(?![A-Za-z0-9_$])"
-    r"|assertion[ \t]+(?:failed|failure)\b|断言失败)", re.I | re.ASCII)
+    r"|assertion[ \t]+(?:failed|failure)\b|断言失败)",
+    re.I | re.ASCII,
+)
 _SUMMARY = re.compile(r"UVM_(?:ERROR|FATAL)\s*:\s*\d+\s*$", re.I)
 _INDEX = r"(?:\[[0-9]{1,10}\])*"
 _NAME = r"[a-zA-Z_$][a-zA-Z0-9_$]*" + _INDEX
 _HIER = re.compile(r"(?<![A-Za-z0-9_$./\\])" + _NAME + r"(?:\." + _NAME + r")*")
 _ROOT = {"uvm_test_top", "uvm_top", "uvm_root", "tb", "top", "dut", "$root"}
 _CALLS = {"uvm_report_" + level for level in ("error", "fatal", "warning")}
-_CALLS.update("\x60uvm_" + level + suffix for level in ("error", "fatal", "warning")
-              for suffix in ("", "_context"))
+_CALLS.update(
+    "\x60uvm_" + level + suffix
+    for level in ("error", "fatal", "warning")
+    for suffix in ("", "_context")
+)
 _REPORT_SEVERITIES = {"UVM_ERROR", "UVM_WARNING", "UVM_FATAL"}
 _TOKEN = re.compile(
-    r'//.*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z)|\\\S*|[\x60a-zA-Z_$][a-zA-Z0-9_$]*|\S')
+    r'//.*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z)|\\\S*|[\x60a-zA-Z_$][a-zA-Z0-9_$]*|\S'
+)
 
 
 def _add(items, entry):
@@ -36,7 +45,7 @@ def _ids(line):
     for m in _ID.finditer(line):
         value = m[1].strip()
         # Reject bus/array indices. A severity label may directly precede [ID].
-        prefix = line[max(0, m.start()-11):m.start()]
+        prefix = line[max(0, m.start() - 11) : m.start()]
         if prefix and re.match(r"[a-zA-Z0-9_$]", prefix[-1]):
             if not prefix.upper().endswith(("UVM_ERROR", "UVM_FATAL", "UVM_WARNING")):
                 continue
@@ -47,7 +56,7 @@ def _ids(line):
 def _components(line):
     for m in _HIER.finditer(line):
         value = m[0]
-        if len(value) > 256 or line[m.end():m.end()+1] in ("/", "\\"):
+        if len(value) > 256 or line[m.end() : m.end() + 1] in ("/", "\\"):
             continue
         parts = value.split(".")
         root = parts[0].split("[")[0]
@@ -55,8 +64,11 @@ def _components(line):
             if root in ("uvm_test_top", "uvm_top"):
                 yield value
         elif parts[-1].lower() not in ("v", "sv", "svh", "svi", "vh", "log", "txt"):
-            if (root in _ROOT or root.endswith(("_tb", "_top"))
-                    or any(p.startswith("u_") or p == "dut" for p in parts)):
+            if (
+                root in _ROOT
+                or root.endswith(("_tb", "_top"))
+                or any(p.startswith("u_") or p == "dut" for p in parts)
+            ):
                 yield value
 
 
@@ -111,17 +123,17 @@ def report_match(line, ids):
     for i, name in enumerate(tokens):
         if name not in _CALLS and name != "uvm_report":
             continue
-        if i+1 >= len(tokens) or tokens[i+1] != "(":
+        if i + 1 >= len(tokens) or tokens[i + 1] != "(":
             continue
         k = i + 2
         if name == "uvm_report":
-            if k+1 >= len(tokens) or tokens[k] not in _REPORT_SEVERITIES or tokens[k+1] != ",":
+            if k + 1 >= len(tokens) or tokens[k] not in _REPORT_SEVERITIES or tokens[k + 1] != ",":
                 continue
             k += 2
-        named = tokens[k:k+3] == [".", "id", "("]
+        named = tokens[k : k + 3] == [".", "id", "("]
         if named:
             k += 3
-        if k+1 >= len(tokens) or tokens[k+1] != (")" if named else ","):
+        if k + 1 >= len(tokens) or tokens[k + 1] != (")" if named else ","):
             continue
         value = tokens[k]
         if value.startswith('"') and value.endswith('"') and value[1:-1] in ids:

@@ -1,4 +1,5 @@
 """Measure indexing and verify a single .v with many named child instances."""
+
 import argparse
 from contextlib import closing
 import json
@@ -10,7 +11,7 @@ import tempfile
 import time
 
 if sys.flags.isolated:
-    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench
 from navigate import Reader
 
@@ -30,10 +31,12 @@ def start_line(i):
 
 def generate(path, count):
     with path.open("w", encoding="ascii", newline="\n", buffering=1024 * 1024) as f:
-        f.write("module leaf(input wire d, output wire q);\n"
-                "  assign q = d;\n"
-                "endmodule\n"
-                "module top(input wire seed, output wire result);\n")
+        f.write(
+            "module leaf(input wire d, output wire q);\n"
+            "  assign q = d;\n"
+            "endmodule\n"
+            "module top(input wire seed, output wire result);\n"
+        )
         for i in range(count):
             net = signal(i)
             prev = signal(i - 1)
@@ -64,39 +67,68 @@ def verify(path, dbpath, count, mode, lines):
         query = db.execute
         check("source", query("SELECT path, lines FROM src").fetchall(), [(path.name, lines)])
         check("issues", query("SELECT * FROM issue LIMIT 3").fetchall(), [])
-        check("module spans", query("SELECT name, first, last FROM fact "
-                                    "WHERE kind='module' ORDER BY name").fetchall(),
-              [("leaf", 1, 3), ("top", 4, lines)])
+        check(
+            "module spans",
+            query(
+                "SELECT name, first, last FROM fact WHERE kind='module' ORDER BY name"
+            ).fetchall(),
+            [("leaf", 1, 3), ("top", 4, lines)],
+        )
         facts = dict(query("SELECT kind, count(*) FROM fact GROUP BY kind"))
         check("fact counts", facts, expected)
         checks["facts"] = facts
         if mode != "units":
-            check("ports", sorted(query("SELECT scope, name, target FROM fact WHERE kind='port'")),
-                  [("leaf", "d", "input"), ("leaf", "q", "output"),
-                   ("top", "result", "output"), ("top", "seed", "input")])
+            check(
+                "ports",
+                sorted(query("SELECT scope, name, target FROM fact WHERE kind='port'")),
+                [
+                    ("leaf", "d", "input"),
+                    ("leaf", "q", "output"),
+                    ("top", "result", "output"),
+                    ("top", "seed", "input"),
+                ],
+            )
             # Names sort numerically. Stream rows so verification stays bounded
             # and catches every omitted instance, even if a duplicate hides it.
-            rows = query("SELECT name, target, first, last FROM fact WHERE scope='top' "
-                         "AND kind='instance' ORDER BY name")
+            rows = query(
+                "SELECT name, target, first, last FROM fact WHERE scope='top' "
+                "AND kind='instance' ORDER BY name"
+            )
             for i, row in enumerate(rows):
                 start = start_line(i)
                 check("instance %d" % i, row, (instance(i), "leaf", start, start + 3 * (i % 2)))
-            check("top instances", query("SELECT count(*) FROM fact WHERE scope='top' "
-                                         "AND kind='instance'").fetchone()[0], count)
+            check(
+                "top instances",
+                query("SELECT count(*) FROM fact WHERE scope='top' AND kind='instance'").fetchone()[
+                    0
+                ],
+                count,
+            )
             checks["instances_verified"] = count
         if mode == "full":
             for i in picked:
                 start = start_line(i)
-                bindings = query("SELECT b.target, b.detail, b.first, w.net FROM fact i "
-                                 "JOIN fact b ON b.owner=i.id AND b.kind='bind' "
-                                 "LEFT JOIN wiring w ON w.site=b.id AND w.scope='top' "
-                                 "WHERE i.scope='top' AND i.kind='instance' AND i.name=? "
-                                 "ORDER BY b.target", (instance(i),)).fetchall()
-                check("bindings of " + instance(i), bindings,
-                      [("d", signal(i - 1), start + i % 2, signal(i - 1)),
-                       ("q", signal(i), start + 2 * (i % 2), signal(i))])
-            check("drivers", sorted(query("SELECT scope, name, detail, first FROM fact WHERE kind='driver'")),
-                  [("leaf", "q", "d", 2), ("top", "result", signal(count - 1), lines - 1)])
+                bindings = query(
+                    "SELECT b.target, b.detail, b.first, w.net FROM fact i "
+                    "JOIN fact b ON b.owner=i.id AND b.kind='bind' "
+                    "LEFT JOIN wiring w ON w.site=b.id AND w.scope='top' "
+                    "WHERE i.scope='top' AND i.kind='instance' AND i.name=? "
+                    "ORDER BY b.target",
+                    (instance(i),),
+                ).fetchall()
+                check(
+                    "bindings of " + instance(i),
+                    bindings,
+                    [
+                        ("d", signal(i - 1), start + i % 2, signal(i - 1)),
+                        ("q", signal(i), start + 2 * (i % 2), signal(i)),
+                    ],
+                )
+            check(
+                "drivers",
+                sorted(query("SELECT scope, name, detail, first FROM fact WHERE kind='driver'")),
+                [("leaf", "q", "d", 2), ("top", "result", signal(count - 1), lines - 1)],
+            )
     reader = Reader(dbpath)
     try:
         t0 = time.perf_counter()
@@ -105,17 +137,24 @@ def verify(path, dbpath, count, mode, lines):
             if "leaf " + instance(i) + " (" not in snippet:
                 raise RuntimeError("Wrong source snippet for " + instance(i))
         checks["snippets_ms"] = round(1000 * (time.perf_counter() - t0), 3)
-        if mode!="units":
-            t0=time.perf_counter()
-            groups=reader.hierarchy("top",depth=1,grouped=True)["edges"]
-            check("grouped count",[(r["target"],r["source_sites"]) for r in groups],[("leaf",count)])
-            checks["group_ms"]=round(1000*(time.perf_counter()-t0),3)
+        if mode != "units":
+            t0 = time.perf_counter()
+            groups = reader.hierarchy("top", depth=1, grouped=True)["edges"]
+            check(
+                "grouped count",
+                [(r["target"], r["source_sites"]) for r in groups],
+                [("leaf", count)],
+            )
+            checks["group_ms"] = round(1000 * (time.perf_counter() - t0), 3)
         if mode == "full":
             t0 = time.perf_counter()
             steps = reader.signal("top", signal(count - 1), depth=3)["steps"]
             checks["tail_trace_ms"] = round(1000 * (time.perf_counter() - t0), 3)
-            ports = {r["target"]: r["detail"] for r in steps if r.get("kind") == "bind"
-                     and r["name"] == instance(count - 1)}
+            ports = {
+                r["target"]: r["detail"]
+                for r in steps
+                if r.get("kind") == "bind" and r["name"] == instance(count - 1)
+            }
             check("tail trace", ports, {"d": signal(count - 2), "q": signal(count - 1)})
             if not any(r.get("at") == "leaf.q" and r["kind"] == "driver" for r in steps):
                 raise RuntimeError("Tail signal did not reach leaf.q")
@@ -137,7 +176,9 @@ def main():
         ap.error("scratch must be an existing directory")
     script = Path(__file__).resolve().with_name("lens.py")
     result = dict(platform=sys.platform, files=1, instances=args.instances, mode=args.mode)
-    with tempfile.TemporaryDirectory(prefix="rtl_instances_", dir=str(args.scratch.resolve())) as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="rtl_instances_", dir=str(args.scratch.resolve())
+    ) as tmp:
         root = Path(tmp) / "src"
         root.mkdir()
         path, dbpath = root / "chain.v", Path(tmp) / "chain.db"
@@ -145,8 +186,18 @@ def main():
         result["lines"] = generate(path, args.instances)
         result["generate_s"] = round(time.monotonic() - t0, 3)
         result["source_MiB"] = round(path.stat().st_size / 2**20, 3)
-        cmd = [sys.executable, "-B", str(script), "index", "--root", str(root),
-               "--db", str(dbpath), "--mode", args.mode]
+        cmd = [
+            sys.executable,
+            "-B",
+            str(script),
+            "index",
+            "--root",
+            str(root),
+            "--db",
+            str(dbpath),
+            "--mode",
+            args.mode,
+        ]
         result["initial"] = bench.run(cmd, stdout=subprocess.DEVNULL)
         result["index_MiB"] = round(dbpath.stat().st_size / 2**20, 3)
         t0 = time.monotonic()

@@ -1,4 +1,5 @@
 """Evidence discovery for symptom-first debugging. Never execute a build or simulation."""
+
 from collections import Counter
 import os
 import re
@@ -14,447 +15,589 @@ from source_search import _check, _path_stat
 # These are search priors. Claude supplies design vocabulary in terms, then
 # tests alternatives against the reported code, clocks and runtime observations.
 RULES = {
-    "register": (r"寄存器|读回|回读|(?:读|写)(?:地址)?\s*0x|\b(?:csr|apb|reg(?:ister)?s?|readback)\b",
-                 "addr paddr status rdata prdata count credits irq reg csr",
-                 "Map the address literal to its decoded read expression. Compare individual fields in expected and actual values, then trace their update and simultaneous events."),
-    "stall": (r"反压|背压|卡死|卡住|挂住|超时|不响应|无响应|没(?:有)?响应|收不到|阻塞|停滞|握手|死锁|无法传输|不出数|不动|不返回|超時|不再传输|"
-              r"back.?pressure|time[ -]?out|stuck|hang\b|stall|deadlock|no response|not progressing|handshake",
-              "ready valid rdy vld stall credit full empty grant busy req ack outstanding fifo stream accept blocked pending",
-              "Find the last accepted transfer. Check whether the producer holds its offer and payload while blocked, and whether a credit, slot or completion is returned."),
-    "data": (r"数据|丢包|丢失|丢数|少一|错包|错位|不匹配|不一致|比对|比错|校验|mismatch|corrupt|dropped|data loss|lost |payload|scoreboard",
-             "data payload keep strb mask last len count byte valid ready pop push fifo",
-             "Compare the first differing accepted beat at ingress, egress and the monitor. Check beat count, byte enables and end markers before blaming the datapath."),
-    "ordering": (r"乱序|顺序|次序|串包|重复|out.of.order|reorder|duplicate|wrong id|tag mismatch",
-                 "id rid bid tag seq slot head tail ptr order outstanding",
-                 "Track one transaction ID through allocation, completion and reuse. Check whether the scoreboard compares transactions in the protocol's ordering domain."),
-    "reset": (r"复位|重置|上电|初始化|reset|startup|initiali[sz]",
-              "reset rst rstn resetn init flush clear valid enable",
-              "Compare reset assertion and release in each clock domain. Check the first valid transfer against state clearing and monitor startup."),
-    "xprop": (r"未知态|高阻|冒[xz]|传[xz]|[xz]态|[xz]传播|[xz]值|xprop|x.prop|unknown value|(?<![a-z0-9_])[xz](?![a-z0-9_])",
-              "reset rst init valid enable sel mask",
-              "Locate the earliest unknown at a sampled edge. Separate uninitialized storage and competing drivers from data that was never valid."),
-    "config": (r"配置|虚接口|工厂|config|(?:^|\W)cfg(?:$|\W)|factory|override|virtual interface|vif\b",
-               "cfg config vif mode enable ctrl",
-               "Pair config_db get and set by key, type, hierarchy and build order. Check the factory-selected type and the active/passive setting.")
+    "register": (
+        r"寄存器|读回|回读|(?:读|写)(?:地址)?\s*0x|\b(?:csr|apb|reg(?:ister)?s?|readback)\b",
+        "addr paddr status rdata prdata count credits irq reg csr",
+        "Map the address literal to its decoded read expression. Compare individual fields in expected and actual values, then trace their update and simultaneous events.",
+    ),
+    "stall": (
+        r"反压|背压|卡死|卡住|挂住|超时|不响应|无响应|没(?:有)?响应|收不到|阻塞|停滞|握手|死锁|无法传输|不出数|不动|不返回|超時|不再传输|"
+        r"back.?pressure|time[ -]?out|stuck|hang\b|stall|deadlock|no response|not progressing|handshake",
+        "ready valid rdy vld stall credit full empty grant busy req ack outstanding fifo stream accept blocked pending",
+        "Find the last accepted transfer. Check whether the producer holds its offer and payload while blocked, and whether a credit, slot or completion is returned.",
+    ),
+    "data": (
+        r"数据|丢包|丢失|丢数|少一|错包|错位|不匹配|不一致|比对|比错|校验|mismatch|corrupt|dropped|data loss|lost |payload|scoreboard",
+        "data payload keep strb mask last len count byte valid ready pop push fifo",
+        "Compare the first differing accepted beat at ingress, egress and the monitor. Check beat count, byte enables and end markers before blaming the datapath.",
+    ),
+    "ordering": (
+        r"乱序|顺序|次序|串包|重复|out.of.order|reorder|duplicate|wrong id|tag mismatch",
+        "id rid bid tag seq slot head tail ptr order outstanding",
+        "Track one transaction ID through allocation, completion and reuse. Check whether the scoreboard compares transactions in the protocol's ordering domain.",
+    ),
+    "reset": (
+        r"复位|重置|上电|初始化|reset|startup|initiali[sz]",
+        "reset rst rstn resetn init flush clear valid enable",
+        "Compare reset assertion and release in each clock domain. Check the first valid transfer against state clearing and monitor startup.",
+    ),
+    "xprop": (
+        r"未知态|高阻|冒[xz]|传[xz]|[xz]态|[xz]传播|[xz]值|xprop|x.prop|unknown value|(?<![a-z0-9_])[xz](?![a-z0-9_])",
+        "reset rst init valid enable sel mask",
+        "Locate the earliest unknown at a sampled edge. Separate uninitialized storage and competing drivers from data that was never valid.",
+    ),
+    "config": (
+        r"配置|虚接口|工厂|config|(?:^|\W)cfg(?:$|\W)|factory|override|virtual interface|vif\b",
+        "cfg config vif mode enable ctrl",
+        "Pair config_db get and set by key, type, hierarchy and build order. Check the factory-selected type and the active/passive setting.",
+    ),
 }
-STOP=set("the a an at to is and on in out after before for or it my when this that from of with have does not are has no "
-         "uvm_error uvm_fatal uvm_warning uvm_test_top assertion failed failure error fatal line sv svh ns ps top dut "
-         "simulation test issue bug please debug source log observed expected actual missing".split())
-IDENT=re.compile(r"[a-zA-Z_][a-zA-Z0-9_$]{0,95}")
-SPECIAL="f.kind NOT IN ('bind','driver','guard','port')"
-DECLARATIONS=4096
-WINDOW=8192
-MAX_PREVIEWS=24
-READ_BUDGET=4*1024*1024
-PRODUCT=re.compile(r"(?<![0-9])(\d{1,20})(?:\s*(?:frames?|rows?|cols?|columns?|bytes?|bits?|帧|行|列|字节))?\s+[xX](?=\s+\d)",re.I)
-CONCEPTS=(
-    (r"反压|背压|back.?pressure|stalled","ready valid stall hold"),
-    (r"搬运|复制|\bp2p\b","copy"),
-    (r"转置|transpose","transpose"),
-    (r"非对齐|未对齐|unaligned|misalign","align offset mask"),
-    (r"队列|\bqueue\b","queue count push pop"),
-    (r"中断","irq interrupt"),
-    (r"终止|中止|取消|\babort","abort cancel stop"),
-    (r"任务链|整链|链式","chain"),
-    (r"完成|结束","done complete"),
-    (r"突发","burst len"),
-    (r"字节|帧间|byte[s]?\b","byte bytes frame"),
+STOP = set(
+    "the a an at to is and on in out after before for or it my when this that from of with have does not are has no "
+    "uvm_error uvm_fatal uvm_warning uvm_test_top assertion failed failure error fatal line sv svh ns ps top dut "
+    "simulation test issue bug please debug source log observed expected actual missing".split()
+)
+IDENT = re.compile(r"[a-zA-Z_][a-zA-Z0-9_$]{0,95}")
+SPECIAL = "f.kind NOT IN ('bind','driver','guard','port')"
+DECLARATIONS = 4096
+WINDOW = 8192
+MAX_PREVIEWS = 24
+READ_BUDGET = 4 * 1024 * 1024
+PRODUCT = re.compile(
+    r"(?<![0-9])(\d{1,20})(?:\s*(?:frames?|rows?|cols?|columns?|bytes?|bits?|帧|行|列|字节))?\s+[xX](?=\s+\d)",
+    re.I,
+)
+CONCEPTS = (
+    (r"反压|背压|back.?pressure|stalled", "ready valid stall hold"),
+    (r"搬运|复制|\bp2p\b", "copy"),
+    (r"转置|transpose", "transpose"),
+    (r"非对齐|未对齐|unaligned|misalign", "align offset mask"),
+    (r"队列|\bqueue\b", "queue count push pop"),
+    (r"中断", "irq interrupt"),
+    (r"终止|中止|取消|\babort", "abort cancel stop"),
+    (r"任务链|整链|链式", "chain"),
+    (r"完成|结束", "done complete"),
+    (r"突发", "burst len"),
+    (r"字节|帧间|byte[s]?\b", "byte bytes frame"),
 )
 
 
-def unique(values,n):
+def unique(values, n):
     return list(dict.fromkeys(values))[:n]
 
 
-def vocabulary(symptom,terms,log):
-    cleaned=PRODUCT.sub(r"\1 *",symptom)
-    categories=[key for key,(pattern,_,_) in RULES.items() if re.search(pattern,cleaned,re.I)]
-    explicit=unique([w.lower() for w in IDENT.findall(terms) if len(w)>1],16)
-    tokens=IDENT.findall(symptom)
-    mentioned=[v.lower() for v in tokens if len(v)>2 and v.lower() not in STOP]
-    if re.search("axi",symptom,re.I):
-        if re.search(r"写|write",symptom,re.I):
-            mentioned+=["bvalid","bready","wlast","wvalid","wready","awvalid","awready"]
-        if re.search(r"读|read\b",symptom,re.I):
-            mentioned+=["rvalid","rready","rlast","arvalid","arready"]
+def vocabulary(symptom, terms, log):
+    cleaned = PRODUCT.sub(r"\1 *", symptom)
+    categories = [
+        key for key, (pattern, _, _) in RULES.items() if re.search(pattern, cleaned, re.I)
+    ]
+    explicit = unique([w.lower() for w in IDENT.findall(terms) if len(w) > 1], 16)
+    tokens = IDENT.findall(symptom)
+    mentioned = [v.lower() for v in tokens if len(v) > 2 and v.lower() not in STOP]
+    if re.search("axi", symptom, re.I):
+        if re.search(r"写|write", symptom, re.I):
+            mentioned += ["bvalid", "bready", "wlast", "wvalid", "wready", "awvalid", "awready"]
+        if re.search(r"读|read\b", symptom, re.I):
+            mentioned += ["rvalid", "rready", "rlast", "arvalid", "arready"]
     for path in log["components"]:
-        mentioned.extend(re.sub("^u_","",p.split("[")[0]).lower() for p in path.split(".") if len(p)>3)
-    concepts=[word for pattern,names in CONCEPTS if re.search(pattern,symptom,re.I) for word in names.split()]
-    hints=unique(explicit+concepts+mentioned,32)
-    words=unique(hints+[w for cat in categories for w in RULES[cat][1].split()],64)
-    return categories or ["unknown"],hints,words
+        mentioned.extend(
+            re.sub("^u_", "", p.split("[")[0]).lower() for p in path.split(".") if len(p) > 3
+        )
+    concepts = [
+        word
+        for pattern, names in CONCEPTS
+        if re.search(pattern, symptom, re.I)
+        for word in names.split()
+    ]
+    hints = unique(explicit + concepts + mentioned, 32)
+    words = unique(hints + [w for cat in categories for w in RULES[cat][1].split()], 64)
+    return categories or ["unknown"], hints, words
 
 
-def match(value,words):
-    parts=re.sub(r"([a-z])([A-Z])",r"\1_\2",value).lower()
-    fields=set(re.split(r"[^a-z0-9]+",parts))
-    fields.update(field.rstrip("0123456789") for field in tuple(fields) if field and field[-1].isdigit())
-    return next((w for w in words if w in fields or w==parts or
-                 ("_" in w and w in parts) or
-                 (len(w)>=3 and any(field.endswith(w) for field in fields))),None)
+def match(value, words):
+    parts = re.sub(r"([a-z])([A-Z])", r"\1_\2", value).lower()
+    fields = set(re.split(r"[^a-z0-9]+", parts))
+    fields.update(
+        field.rstrip("0123456789") for field in tuple(fields) if field and field[-1].isdigit()
+    )
+    return next(
+        (
+            w
+            for w in words
+            if w in fields
+            or w == parts
+            or ("_" in w and w in parts)
+            or (len(w) >= 3 and any(field.endswith(w) for field in fields))
+        ),
+        None,
+    )
 
 
-def facts(reader,kinds,count,names=(),file=""):
+def facts(reader, kinds, count, names=(), file=""):
     # Avoid walking instance or binding rows, even in a million-instance top.
-    index="ix_name" if names else "ix_special"
-    where=["f.kind IN ("+",".join("?"*len(kinds))+")"]
-    params=list(kinds)
+    index = "ix_name" if names else "ix_special"
+    where = ["f.kind IN (" + ",".join("?" * len(kinds)) + ")"]
+    params = list(kinds)
     if names:
-        where.append("f.name IN ("+",".join("?"*len(names))+")")
+        where.append("f.name IN (" + ",".join("?" * len(names)) + ")")
         params.extend(names)
     else:
         where.append(SPECIAL)
     if file:
         where.append("f.fid=(SELECT id FROM src WHERE path=?)")
         params.append(file)
-    sql=("SELECT f.kind,f.name,f.scope,f.target,substr(f.detail,1,200) AS detail,"
-         "f.first AS line,f.last AS end,s.path AS file,s.tier,s.size,s.id,s.mtime,s.lines "
-         "FROM fact AS f INDEXED BY "+index+" CROSS JOIN src s ON s.id=f.fid WHERE "+
-         " AND ".join(where)+" LIMIT ?")
-    return [dict(row) for row in reader.db.execute(sql,(*params,count))]
+    sql = (
+        "SELECT f.kind,f.name,f.scope,f.target,substr(f.detail,1,200) AS detail,"
+        "f.first AS line,f.last AS end,s.path AS file,s.tier,s.size,s.id,s.mtime,s.lines "
+        "FROM fact AS f INDEXED BY "
+        + index
+        + " CROSS JOIN src s ON s.id=f.fid WHERE "
+        + " AND ".join(where)
+        + " LIMIT ?"
+    )
+    return [dict(row) for row in reader.db.execute(sql, (*params, count))]
 
 
-def module_window(reader,row,budget):
+def module_window(reader, row, budget):
     """Seek to one declaration, read only a bounded prefix and validate both ends."""
-    path=reader.root/row["file"]
-    stat=_path_stat(path,reader.root)
-    _check(stat,row)
-    loc=reader.db.execute("SELECT line,pos FROM loc WHERE fid=? AND line<=? ORDER BY line DESC LIMIT 1",
-                          (row["id"],row["line"])).fetchone()
-    first,pos=loc if loc else (1,0)
-    if first<1 or first>row["line"] or pos<0 or pos>row["size"]:
+    path = reader.root / row["file"]
+    stat = _path_stat(path, reader.root)
+    _check(stat, row)
+    loc = reader.db.execute(
+        "SELECT line,pos FROM loc WHERE fid=? AND line<=? ORDER BY line DESC LIMIT 1",
+        (row["id"], row["line"]),
+    ).fetchone()
+    first, pos = loc if loc else (1, 0)
+    if first < 1 or first > row["line"] or pos < 0 or pos > row["size"]:
         raise ValueError("Invalid source location")
     # Refuse an unusually sparse line interval rather than reading an entire file.
     with path.open("rb") as f:
-        _check(os.fstat(f.fileno()),row,stat)
+        _check(os.fstat(f.fileno()), row, stat)
         f.seek(pos)
-        raw=f.read(min(WINDOW if first==row["line"] else 192*1024,budget))
-        _check(os.fstat(f.fileno()),row,stat)
-    _check(_path_stat(path,reader.root),row,stat)
-    start=0
-    delta=row["line"]-first
+        raw = f.read(min(WINDOW if first == row["line"] else 192 * 1024, budget))
+        _check(os.fstat(f.fileno()), row, stat)
+    _check(_path_stat(path, reader.root), row, stat)
+    start = 0
+    delta = row["line"] - first
     if delta:
-        if raw.count(b"\n")<delta:
-            return "",len(raw)
+        if raw.count(b"\n") < delta:
+            return "", len(raw)
         # Sparse offsets are line starts. Skip large runs of short lines in C.
-        lo,hi=0,len(raw)
-        while lo<hi:
-            mid=(lo+hi)//2
-            count=raw.count(b"\n",lo,mid)
-            if count>=delta:
-                hi=mid
+        lo, hi = 0, len(raw)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            count = raw.count(b"\n", lo, mid)
+            if count >= delta:
+                hi = mid
             else:
-                delta-=count
-                lo=mid+1
-                delta-=int(raw[mid]==10)
-        start=lo
-    data=raw[start:start+WINDOW]
-    if pos+start+len(data)<row["size"] and b"\n" in data:
-        data=data[:data.rfind(b"\n")+1]
-    return data.decode("utf-8-sig",errors="replace"),len(raw)
+                delta -= count
+                lo = mid + 1
+                delta -= int(raw[mid] == 10)
+        start = lo
+    data = raw[start : start + WINDOW]
+    if pos + start + len(data) < row["size"] and b"\n" in data:
+        data = data[: data.rfind(b"\n") + 1]
+    return data.decode("utf-8-sig", errors="replace"), len(raw)
 
 
-def preview(row,text,words,labels,sites):
+def preview(row, text, words, labels, sites):
     """Get real candidate names from a units-only file, without promoting it."""
     if not text or not words:
         return []
-    tokens,lines=lex_sv.tokenize(text)
-    tokens,lines=tokens[:1400],lines[:1400]
-    leads=[]
+    tokens, lines = lex_sv.tokenize(text)
+    tokens, lines = tokens[:1400], lines[:1400]
+    leads = []
     # A failing property can be reported before the file has full detail.
-    if "assert" in tokens and len(sites)<12:
-        current=None
-        for i,w in enumerate(tokens):
-            if w in ("module","interface") and i+1<len(tokens):
-                current=tokens[i+1]
-            if w in ("endmodule","endinterface"):
-                current=None
-            if (current==row["name"] and w=="assert" and i>=2 and tokens[i-1]==":"
-                    and tokens[i-2] in labels):
-                sites.append(dict(file=row["file"],line=row["line"]+lines[i-2]-1,
-                                  kind="assertion_preview",name=tokens[i-2],scope=current))
+    if "assert" in tokens and len(sites) < 12:
+        current = None
+        for i, w in enumerate(tokens):
+            if w in ("module", "interface") and i + 1 < len(tokens):
+                current = tokens[i + 1]
+            if w in ("endmodule", "endinterface"):
+                current = None
+            if (
+                current == row["name"]
+                and w == "assert"
+                and i >= 2
+                and tokens[i - 1] == ":"
+                and tokens[i - 2] in labels
+            ):
+                sites.append(
+                    dict(
+                        file=row["file"],
+                        line=row["line"] + lines[i - 2] - 1,
+                        kind="assertion_preview",
+                        name=tokens[i - 2],
+                        scope=current,
+                    )
+                )
                 break
-    for kind,scope,name,target,detail,i,_ in rtl_scan.extract(tokens,lines):
-        if scope!=row["name"] or kind not in ("port","driver","bind"):
+    for kind, scope, name, target, detail, i, _ in rtl_scan.extract(tokens, lines):
+        if scope != row["name"] or kind not in ("port", "driver", "bind"):
             continue
-        expr=name
-        if kind=="bind":
+        expr = name
+        if kind == "bind":
             if not IDENT.fullmatch(detail):
                 continue
-            expr=detail
-        hit=match(expr,words) or (match(target,words) if kind=="bind" else None)
+            expr = detail
+        hit = match(expr, words) or (match(target, words) if kind == "bind" else None)
         if not hit or not IDENT.fullmatch(expr):
             continue
-        detail=(target+" "+name if kind=="port" else
-                (name+"."+target+"("+expr+")" if kind=="bind" else name+" <- "+detail))
-        leads.append(dict(file=row["file"],line=row["line"]+lines[i]-1,module=scope,
-                          signal=expr,kind=kind,reason="Sampled "+kind+" matches "+hit,detail=detail[:160]))
-        if len(leads)>=40:
+        detail = (
+            target + " " + name
+            if kind == "port"
+            else (
+                name + "." + target + "(" + expr + ")" if kind == "bind" else name + " <- " + detail
+            )
+        )
+        leads.append(
+            dict(
+                file=row["file"],
+                line=row["line"] + lines[i] - 1,
+                module=scope,
+                signal=expr,
+                kind=kind,
+                reason="Sampled " + kind + " matches " + hit,
+                detail=detail[:160],
+            )
+        )
+        if len(leads) >= 40:
             break
     return leads
 
 
 def source_fact(row):
-    return {k:row[k] for k in ("file","line","kind","name","scope","target","detail") if row.get(k)}
+    return {
+        k: row[k]
+        for k in ("file", "line", "kind", "name", "scope", "target", "detail")
+        if row.get(k)
+    }
 
 
-def report_sites(reader,log,symptom,file,scope,coverage):
-    sites=[]
+def report_sites(reader, log, symptom, file, scope, coverage):
+    sites = []
     for location in log["locations"]:
-        suffix="/"+location["file"]
-        rows=reader.db.execute("SELECT path,lines FROM src WHERE lang='sv' AND "
-                  "(path=? OR substr(path,-length(?))=?) AND (?='' OR path=?) LIMIT 7",
-                  (location["file"],suffix,suffix,file,file)).fetchall()
-        for path,n in rows[:6]:
-            if 1<=location["line"]<=n:
-                sites.append({"file":path,"line":location["line"],"kind":"log_location",
-                              "reason":"Reported location, verify build revision and source",
-                              "ambiguous_basename":len(rows)>1})
-    labels=unique(log["ids"]+[w for w in IDENT.findall(symptom) if len(w)>2 and w.lower() not in STOP],32)
-    exact=[]
+        suffix = "/" + location["file"]
+        rows = reader.db.execute(
+            "SELECT path,lines FROM src WHERE lang='sv' AND "
+            "(path=? OR substr(path,-length(?))=?) AND (?='' OR path=?) LIMIT 7",
+            (location["file"], suffix, suffix, file, file),
+        ).fetchall()
+        for path, n in rows[:6]:
+            if 1 <= location["line"] <= n:
+                sites.append(
+                    {
+                        "file": path,
+                        "line": location["line"],
+                        "kind": "log_location",
+                        "reason": "Reported location, verify build revision and source",
+                        "ambiguous_basename": len(rows) > 1,
+                    }
+                )
+    labels = unique(
+        log["ids"] + [w for w in IDENT.findall(symptom) if len(w) > 2 and w.lower() not in STOP], 32
+    )
+    exact = []
     if labels:
-        for row in facts(reader,("report","assertion"),24,labels,file):
-            if (scope and row["scope"]!=scope) or (row["kind"]=="report" and log["ids"] and row["name"] not in log["ids"]):
+        for row in facts(reader, ("report", "assertion"), 24, labels, file):
+            if (scope and row["scope"] != scope) or (
+                row["kind"] == "report" and log["ids"] and row["name"] not in log["ids"]
+            ):
                 continue
             exact.append(source_fact(row))
-    if log["ids"] and not any(s["kind"]=="report" for s in exact) and not scope:
+    if log["ids"] and not any(s["kind"] == "report" for s in exact) and not scope:
         # Compatibility with pre-0.4 databases. Sample known verification files.
-        rows=facts(reader,("class","config_get","connect"),192,file=file)
-        seen=set()
+        rows = facts(reader, ("class", "config_get", "connect"), 192, file=file)
+        seen = set()
         for r in rows:
             if r["file"] in seen:
                 continue
             seen.add(r["file"])
-            if len(seen)>12:
+            if len(seen) > 12:
                 break
             try:
-                text,used=module_window(reader,dict(r,line=1),65536)
-                coverage["bytes_read"]+=used
-            except (ValueError,OSError):
-                coverage["skipped"]+=1
+                text, used = module_window(reader, dict(r, line=1), 65536)
+                coverage["bytes_read"] += used
+            except (ValueError, OSError):
+                coverage["skipped"] += 1
                 continue
-            for ln,line in enumerate(text.split("\n"),1):
-                tag=debug_log.report_match(line,log["ids"])
+            for ln, line in enumerate(text.split("\n"), 1):
+                tag = debug_log.report_match(line, log["ids"])
                 if tag:
-                    exact.append({"file":r["file"],"line":ln,"kind":"report_preview","name":tag,
-                                  "reason":"Sampled single line. Verify comment and surrounding context."})
-                    if len(exact)>=8:
+                    exact.append(
+                        {
+                            "file": r["file"],
+                            "line": ln,
+                            "kind": "report_preview",
+                            "name": tag,
+                            "reason": "Sampled single line. Verify comment and surrounding context.",
+                        }
+                    )
+                    if len(exact) >= 8:
                         break
-            if len(exact)>=8:
+            if len(exact) >= 8:
                 break
-    first=log.get("first_error","")
-    exact.sort(key=lambda r:("["+r["name"]+"]" not in first,
-                             not any(x["file"]==r["file"] and x["line"]==r["line"] for x in sites),
-                             log["ids"].index(r["name"]) if r["name"] in log["ids"] else 10))
-    sites.sort(key=lambda r:os.path.basename(r["file"])+":"+str(r["line"]) not in first)
+    first = log.get("first_error", "")
+    exact.sort(
+        key=lambda r: (
+            "[" + r["name"] + "]" not in first,
+            not any(x["file"] == r["file"] and x["line"] == r["line"] for x in sites),
+            log["ids"].index(r["name"]) if r["name"] in log["ids"] else 10,
+        )
+    )
+    sites.sort(key=lambda r: os.path.basename(r["file"]) + ":" + str(r["line"]) not in first)
     # Keep exact matches even if many different includes share one basename.
-    return exact[:8]+sites[:6]
+    return exact[:8] + sites[:6]
 
 
-def verification(reader,categories,hints,sites,file,module):
-    if "config" in categories or any("config" in s.get("detail","").lower() for s in sites):
-        kinds=("config_get","config_set","override")
-    elif set(categories)&{"stall","data","ordering"} or sites:
-        kinds=("connect","receive","send","start","finish_item","config_get","config_set")
+def verification(reader, categories, hints, sites, file, module):
+    if "config" in categories or any("config" in s.get("detail", "").lower() for s in sites):
+        kinds = ("config_get", "config_set", "override")
+    elif set(categories) & {"stall", "data", "ordering"} or sites:
+        kinds = ("connect", "receive", "send", "start", "finish_item", "config_get", "config_set")
     else:
         return []
-    pool=facts(reader,kinds,512,file=file)
-    scored=[]
+    pool = facts(reader, kinds, 512, file=file)
+    scored = []
     for r in pool:
-        if module and r["scope"]!=module:
+        if module and r["scope"] != module:
             continue
-        score=3 if match(r["scope"]+" "+r["name"]+" "+r["target"],hints) else 0
-        if r["kind"]=="connect":
-            score+=2
-        if r["kind"] in ("config_get","config_set") and "config" in categories:
-            score+=4
+        score = 3 if match(r["scope"] + " " + r["name"] + " " + r["target"], hints) else 0
+        if r["kind"] == "connect":
+            score += 2
+        if r["kind"] in ("config_get", "config_set") and "config" in categories:
+            score += 4
         for site in sites[:6]:
-            if site["file"]==r["file"]:
-                score+=3
-                if abs(site["line"]-r["line"])<=5:
-                    score+=8
+            if site["file"] == r["file"]:
+                score += 3
+                if abs(site["line"] - r["line"]) <= 5:
+                    score += 8
         if score or file or module:
-            scored.append((score,r))
-    scored.sort(key=lambda pair:-pair[0])
-    out=[]
-    for _,r in scored:
-        if len(out)>=4:
+            scored.append((score, r))
+    scored.sort(key=lambda pair: -pair[0])
+    out = []
+    for _, r in scored:
+        if len(out) >= 4:
             break
-        site=source_fact(r)
+        site = source_fact(r)
         if site not in out:
             out.append(site)
-        if r["kind"] in ("config_get","config_set"):
-            other="config_get" if r["kind"]=="config_set" else "config_set"
-            for pair in facts(reader,(other,),2,[r["name"]],file):
-                if (not module or pair["scope"]==module) and source_fact(pair) not in out:
+        if r["kind"] in ("config_get", "config_set"):
+            other = "config_get" if r["kind"] == "config_set" else "config_set"
+            for pair in facts(reader, (other,), 2, [r["name"]], file):
+                if (not module or pair["scope"] == module) and source_fact(pair) not in out:
                     out.append(source_fact(pair))
     return out[:4]
 
 
 def _select_units(reader, module, file, labels, hints, words, sites, coverage):
-    exact=[module] if module else labels
-    kinds=("module","interface")
-    pinned=facts(reader,kinds,32,exact,file) if exact else []
-    rows=[] if module else facts(reader,kinds,DECLARATIONS+1,file=file)
-    coverage["declaration_cap_hit"]=len(rows)>DECLARATIONS
-    seen=set()
-    ranked=[]
-    site_paths={s["file"] for s in sites}
-    for r in pinned+rows[:DECLARATIONS]:
-        key=r["file"],r["name"],r["line"]
+    exact = [module] if module else labels
+    kinds = ("module", "interface")
+    pinned = facts(reader, kinds, 32, exact, file) if exact else []
+    rows = [] if module else facts(reader, kinds, DECLARATIONS + 1, file=file)
+    coverage["declaration_cap_hit"] = len(rows) > DECLARATIONS
+    seen = set()
+    ranked = []
+    site_paths = {s["file"] for s in sites}
+    for r in pinned + rows[:DECLARATIONS]:
+        key = r["file"], r["name"], r["line"]
         if key in seen:
             continue
         seen.add(key)
-        unit=r["name"]
-        name=unit+" "+r["file"]
-        score=(60 if unit in exact else 0)+(35 if r["file"] in site_paths else 0)
-        score+=18 if match(name,hints) else 0
+        unit = r["name"]
+        name = unit + " " + r["file"]
+        score = (60 if unit in exact else 0) + (35 if r["file"] in site_paths else 0)
+        score += 18 if match(name, hints) else 0
         # Shared project prefixes alone should not outweigh specific block names.
-        fields=set(re.split("[^a-z0-9]+",unit.lower()))
-        score+=min(3,len(fields.intersection(hints)))*9
-        score+=8 if match(name,words) else 0
-        score+=5 if re.search(r"(?:^|_)top(?:_|$)",unit,re.I) else 0
-        ranked.append((score,r))
-    coverage["declarations_considered"]=len(ranked)
-    ranked.sort(key=lambda pair:-pair[0])
-    selected=[]
-    families=Counter()
+        fields = set(re.split("[^a-z0-9]+", unit.lower()))
+        score += min(3, len(fields.intersection(hints))) * 9
+        score += 8 if match(name, words) else 0
+        score += 5 if re.search(r"(?:^|_)top(?:_|$)", unit, re.I) else 0
+        ranked.append((score, r))
+    coverage["declarations_considered"] = len(ranked)
+    ranked.sort(key=lambda pair: -pair[0])
+    selected = []
+    families = Counter()
     # Take different families before examining many replicated definitions.
-    for score,r in ranked:
-        family=re.sub(r"\d+","#",r["name"])
-        if families[family]>=2 and not module and score<35:
+    for score, r in ranked:
+        family = re.sub(r"\d+", "#", r["name"])
+        if families[family] >= 2 and not module and score < 35:
             continue
-        families[family]+=1
-        selected.append((score,r))
-        if len(selected)>=MAX_PREVIEWS:
+        families[family] += 1
+        selected.append((score, r))
+        if len(selected) >= MAX_PREVIEWS:
             break
     return selected
 
 
 def _diverse_signals(leads, limit):
-    leads.sort(key=lambda pair:-pair[0])
-    signals=[]
-    used=set()
-    counts=Counter()
-    deferred=[]
-    per_scope=Counter()
-    for _,item in leads:
-        k=item["file"],item["module"],item["signal"]
-        family=k[:2]+(re.sub(r"\d+","#",k[2]),)
-        if k in used or counts[family]>=2:
+    leads.sort(key=lambda pair: -pair[0])
+    signals = []
+    used = set()
+    counts = Counter()
+    deferred = []
+    per_scope = Counter()
+    for _, item in leads:
+        k = item["file"], item["module"], item["signal"]
+        family = k[:2] + (re.sub(r"\d+", "#", k[2]),)
+        if k in used or counts[family] >= 2:
             continue
         used.add(k)
-        counts[family]+=1
-        per_scope[k[:2]]+=1
-        if per_scope[k[:2]]>3:
+        counts[family] += 1
+        per_scope[k[:2]] += 1
+        if per_scope[k[:2]] > 3:
             deferred.append(item)
         else:
             signals.append(item)
-    return (signals+deferred)[:limit]
+    return (signals + deferred)[:limit]
 
 
 def _checks(categories, log, sites, symptom):
-    checks=[RULES[c][2] for c in categories if c in RULES][:3]
+    checks = [RULES[c][2] for c in categories if c in RULES][:3]
     if log["ids"] or log["locations"]:
-        checks.insert(0,"Locate the first report and inspect its guard and inputs. Compare the expected transaction with the monitor's sampling edge.")
+        checks.insert(
+            0,
+            "Locate the first report and inspect its guard and inputs. Compare the expected transaction with the monitor's sampling edge.",
+        )
     if not checks:
-        checks.append("Identify the first observable divergence between expected and actual behavior. Try terms from the interface, checker or transaction.")
+        checks.append(
+            "Identify the first observable divergence between expected and actual behavior. Try terms from the interface, checker or transaction."
+        )
     if any(s["kind"].startswith("assertion") for s in sites):
-        checks.insert(0,"Inspect the failing assertion, its clock, disable condition, antecedent and expected delay. Compare sampled cycles with the implementation.")
-    if any(s["kind"]=="literal" for s in sites):
-        checks.insert(0,"Literal matches are sampled leads. Verify the transaction in the test and trace its active mode before choosing a block. Check widths, units and aliases.")
-    if re.search(r"字节|bytes?\b|偏移|offset|跨页",symptom,re.I):
-        checks.append("Reconstruct transfers from the actual bus width, page split, alignment and enabled lanes. Track bytes accepted versus retained on each handshake. Do not assume every beat is full.")
+        checks.insert(
+            0,
+            "Inspect the failing assertion, its clock, disable condition, antecedent and expected delay. Compare sampled cycles with the implementation.",
+        )
+    if any(s["kind"] == "literal" for s in sites):
+        checks.insert(
+            0,
+            "Literal matches are sampled leads. Verify the transaction in the test and trace its active mode before choosing a block. Check widths, units and aliases.",
+        )
+    if re.search(r"字节|bytes?\b|偏移|offset|跨页", symptom, re.I):
+        checks.append(
+            "Reconstruct transfers from the actual bus width, page split, alignment and enabled lanes. Track bytes accepted versus retained on each handshake. Do not assume every beat is full."
+        )
     if "register" in categories:
-        checks.insert(0,"Before changing a shared flag, run signal(module,signal,readers=true,depth=1). Compare its other consumers with the reporting logic. Check coincident events and independently visible outputs. A fix for one field can break another.")
-    checks.append("Test a competing explanation, such as a monitor sampling error, using the same transaction and cycle. Record the observation that would rule it out.")
+        checks.insert(
+            0,
+            "Before changing a shared flag, run signal(module,signal,readers=true,depth=1). Compare its other consumers with the reporting logic. Check coincident events and independently visible outputs. A fix for one field can break another.",
+        )
+    checks.append(
+        "Test a competing explanation, such as a monitor sampling error, using the same transaction and cycle. Record the observation that would rule it out."
+    )
     return checks
 
 
 def _lead_score(item, tier, score, hints, words, categories, scoped):
-    hit=match(item["signal"],words)
-    related=hit or match(item["detail"],words) or match(item["reason"],words)
-    if not related and not (scoped or score>=18 or "X/Z literal" in item["reason"]):
+    hit = match(item["signal"], words)
+    related = hit or match(item["detail"], words) or match(item["reason"], words)
+    if not related and not (scoped or score >= 18 or "X/Z literal" in item["reason"]):
         return None
-    points=score+(20 if hit else 0)+(18 if match(item["signal"],hints) else 0)
-    points+=6 if item["kind"] in ("driver","bind") else 0
+    points = score + (20 if hit else 0) + (18 if match(item["signal"], hints) else 0)
+    points += 6 if item["kind"] in ("driver", "bind") else 0
     # Surface at least one state update alongside interface matches.
-    if item["kind"]=="driver" and "guard" in item["detail"]:
-        points+=10
-    if hit and hit in words[:len(hints)+2]:
-        points+=5
-    if "stall" in categories and hit in ("ready","rdy","credit","stall"):
-        points+=5
-    if tier=="full":
-        points+=10
+    if item["kind"] == "driver" and "guard" in item["detail"]:
+        points += 10
+    if hit and hit in words[: len(hints) + 2]:
+        points += 5
+    if "stall" in categories and hit in ("ready", "rdy", "credit", "stall"):
+        points += 5
+    if tier == "full":
+        points += 10
     return points
 
 
-def investigate(reader,symptom,module="",file="",terms="",limit=8):
+def investigate(reader, symptom, module="", file="", terms="", limit=8):
     """Find starting points. The calling agent decides what to trace and verify."""
-    if not symptom.strip() or len(symptom)>4096:
+    if not symptom.strip() or len(symptom) > 4096:
         raise ValueError("Use a short symptom or log excerpt of at most 4096 characters.")
-    if file and not reader.db.execute("SELECT 1 FROM src WHERE path=? AND lang='sv'",(file,)).fetchone():
+    if (
+        file
+        and not reader.db.execute(
+            "SELECT 1 FROM src WHERE path=? AND lang='sv'", (file,)
+        ).fetchone()
+    ):
         raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
-    log=debug_log.parse(symptom)
-    categories,hints,words=vocabulary(symptom,terms,log)
-    coverage=dict(bytes_read=0,skipped=0,modules_sampled=0,partial=True,
-                  boundary="Bounded candidates only. Unseen units, later code and unindexed files can change the diagnosis.")
-    sites=report_sites(reader,log,symptom,file,module,coverage)
-    context=verification(reader,categories,hints,sites,file,module)
+    log = debug_log.parse(symptom)
+    categories, hints, words = vocabulary(symptom, terms, log)
+    coverage = dict(
+        bytes_read=0,
+        skipped=0,
+        modules_sampled=0,
+        partial=True,
+        boundary="Bounded candidates only. Unseen units, later code and unindexed files can change the diagnosis.",
+    )
+    sites = report_sites(reader, log, symptom, file, module, coverage)
+    context = verification(reader, categories, hints, sites, file, module)
     # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
     if not module:
-        sites+=debug_literals.anchors(reader,symptom,hints,file,coverage)
+        sites += debug_literals.anchors(reader, symptom, hints, file, coverage)
     # Names known from the report or the agent deserve exact lookup even if
     # the first declaration page ends before them.
-    labels=unique(IDENT.findall(terms)+IDENT.findall(symptom),48)
-    selected=_select_units(reader, module, file, labels, hints, words, sites, coverage)
-    leads=[]
-    options={}
-    for score,r in selected:
-        tier=r["tier"]
-        if tier=="units":
-            left=READ_BUDGET-coverage["bytes_read"]
-            if left<=0:
+    labels = unique(IDENT.findall(terms) + IDENT.findall(symptom), 48)
+    selected = _select_units(reader, module, file, labels, hints, words, sites, coverage)
+    leads = []
+    options = {}
+    for score, r in selected:
+        tier = r["tier"]
+        if tier == "units":
+            left = READ_BUDGET - coverage["bytes_read"]
+            if left <= 0:
                 break
             try:
-                text,n=module_window(reader,r,left)
-                coverage["bytes_read"]+=n
-                items=preview(r,text,words,labels,sites)
-            except (OSError,ValueError):
-                coverage["skipped"]+=1
-                coverage["needs_refresh"]=True
+                text, n = module_window(reader, r, left)
+                coverage["bytes_read"] += n
+                items = preview(r, text, words, labels, sites)
+            except (OSError, ValueError):
+                coverage["skipped"] += 1
+                coverage["needs_refresh"] = True
                 continue
         else:
-            items=debug_rtl.candidates(reader,r["name"],categories,hints,limit=12,file=r["file"])
-        coverage["modules_sampled"]+=1
-        relevant=False
-        for pos,item in enumerate(items):
-            points=_lead_score(item, tier, score, hints, words, categories, module or file)
+            items = debug_rtl.candidates(
+                reader, r["name"], categories, hints, limit=12, file=r["file"]
+            )
+        coverage["modules_sampled"] += 1
+        relevant = False
+        for pos, item in enumerate(items):
+            points = _lead_score(item, tier, score, hints, words, categories, module or file)
             if points is None:
                 continue
-            relevant=True
-            leads.append((points-pos,dict(item,tier=tier)))
-        if tier!="full" and (relevant or module or file or score>=18):
-            options[r["file"]]=dict(file=r["file"],tier="full",bytes=r["size"])
-    signals=_diverse_signals(leads, limit)
+            relevant = True
+            leads.append((points - pos, dict(item, tier=tier)))
+        if tier != "full" and (relevant or module or file or score >= 18):
+            options[r["file"]] = dict(file=r["file"], tier="full", bytes=r["size"])
+    signals = _diverse_signals(leads, limit)
     for site in sites:
-        source=reader.db.execute("SELECT tier,size FROM src WHERE path=?",(site["file"],)).fetchone()
-        if source and source["tier"]!="full":
-            options[site["file"]]=dict(file=site["file"],tier="full",bytes=source["size"])
-    focus=unique([s["file"] for s in sites+signals if s["file"] in options]+list(options),4)
-    sites+=context
-    checks=_checks(categories, log, sites, symptom)
-    result=dict(categories=categories,signals=signals,evidence=sites[:limit],
-                focus_candidates=[options[k] for k in focus],checks=checks,coverage=coverage)
+        source = reader.db.execute(
+            "SELECT tier,size FROM src WHERE path=?", (site["file"],)
+        ).fetchone()
+        if source and source["tier"] != "full":
+            options[site["file"]] = dict(file=site["file"], tier="full", bytes=source["size"])
+    focus = unique([s["file"] for s in sites + signals if s["file"] in options] + list(options), 4)
+    sites += context
+    checks = _checks(categories, log, sites, symptom)
+    result = dict(
+        categories=categories,
+        signals=signals,
+        evidence=sites[:limit],
+        focus_candidates=[options[k] for k in focus],
+        checks=checks,
+        coverage=coverage,
+    )
     if log.get("first_error"):
-        result["first_report_hint"]=log["first_error"]
+        result["first_report_hint"] = log["first_error"]
     if log["components"]:
-        result["component_hints"]=log["components"][:3]
+        result["component_hints"] = log["components"][:3]
     if signals or sites:
-        result["next"]="Verify with snippet. Trace selected full candidates with signal(module,signal), then readers=true. Refine scope or terms using the actual names. Distinguish observations, hypotheses and missing runtime evidence."
+        result["next"] = (
+            "Verify with snippet. Trace selected full candidates with signal(module,signal), then readers=true. Refine scope or terms using the actual names. Distinguish observations, hypotheses and missing runtime evidence."
+        )
     else:
-        result["next"]="No specific evidence in this sample. Inspect overview and project_files. Retry with another module, file or design terms, or obtain the first failing comparison and its expected result."
+        result["next"] = (
+            "No specific evidence in this sample. Inspect overview and project_files. Retry with another module, file or design terms, or obtain the first failing comparison and its expected result."
+        )
     if coverage.get("needs_refresh"):
-        result["next"]="Some sampled sources are stale or unavailable. Refresh the index and check coverage before using these results."
+        result["next"] = (
+            "Some sampled sources are stale or unavailable. Refresh the index and check coverage before using these results."
+        )
     return result

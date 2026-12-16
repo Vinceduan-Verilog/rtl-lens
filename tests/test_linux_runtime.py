@@ -1,4 +1,5 @@
 """Live Linux checks for procfs, advisory writer locks and descriptor walks."""
+
 import errno
 import os
 from pathlib import Path
@@ -26,8 +27,17 @@ class LinuxRuntime(unittest.TestCase):
     def test_status_and_benchmark_measure_the_same_linux_process(self):
         if not Path("/proc/self/status").is_file():
             self.skipTest("procfs is unavailable")
-        cmd = [sys.executable, "-I", "-B", str(ROOT / "lens.py"), "serve",
-               "--root", str(ROOT / "example"), "--db", str(self.db)]
+        cmd = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(ROOT / "lens.py"),
+            "serve",
+            "--root",
+            str(ROOT / "example"),
+            "--db",
+            str(self.db),
+        ]
         with tempfile.TemporaryFile(dir=self.base) as log:
             client = Stdio(cmd, log)
             try:
@@ -38,8 +48,11 @@ class LinuxRuntime(unittest.TestCase):
                 rows = Path("/proc/%d/status" % client.proc.pid).read_bytes().splitlines()
             finally:
                 client.close()
-        kib = {row.split()[0]: int(row.split()[1]) for row in rows
-               if row.startswith((b"VmRSS:", b"VmHWM:"))}
+        kib = {
+            row.split()[0]: int(row.split()[1])
+            for row in rows
+            if row.startswith((b"VmRSS:", b"VmHWM:"))
+        }
         self.assertGreater(status["rss_mib"], 0)
         self.assertGreaterEqual(status["peak_rss_mib"], status["rss_mib"])
         # Sampling straddles one small JSON reply. Allow page accounting drift.
@@ -61,10 +74,11 @@ try:
 except Busy:
     print('busy')
 """
+
         def attempt(db):
             return subprocess.check_output(
-                [sys.executable, "-I", "-B", "-c", child, str(ROOT), str(db)],
-                timeout=10).strip()
+                [sys.executable, "-I", "-B", "-c", child, str(ROOT), str(db)], timeout=10
+            ).strip()
 
         path = WriterLock(self.db).path
         with path.open("w+b") as owner:

@@ -21,10 +21,18 @@ module automatic top import my_pkg::*; #(parameter D=2)
     function logic f(input tmp); return tmp; endfunction
 endmodule
 module legacy(d,q); input [7:0] d; output q; endmodule""")
-        self.assertEqual([r[1:4] for r in facts if r[0] == "port"],
-                         [("bus","clk","input"), ("top","d","input"), ("top","a","input"),
-                          ("top","q","output"), ("top","b","ref"), ("legacy","d","input"),
-                          ("legacy","q","output")])
+        self.assertEqual(
+            [r[1:4] for r in facts if r[0] == "port"],
+            [
+                ("bus", "clk", "input"),
+                ("top", "d", "input"),
+                ("top", "a", "input"),
+                ("top", "q", "output"),
+                ("top", "b", "ref"),
+                ("legacy", "d", "input"),
+                ("legacy", "q", "output"),
+            ],
+        )
         self.assertIn(("module", "", "top", "", "", 3, 6), facts)
         self.assertIn(("interface", "", "bus", "", "", 2, 2), facts)
         self.assertIn(("package", "", "my_pkg", "", "", 1, 1), facts)
@@ -42,12 +50,29 @@ generate for(genvar p=0; p<N; p++) begin : ports
 end endgenerate
 endmodule""")
         instances = [r[2:5] for r in facts if r[0] == "instance"]
-        self.assertEqual(instances, [("u","foo","ports.a #(.W(f(W,2)),.D(3))"),
-                                     ("u","bar","ports.b"), ("v","bar","ports.b")])
+        self.assertEqual(
+            instances,
+            [
+                ("u", "foo", "ports.a #(.W(f(W,2)),.D(3))"),
+                ("u", "bar", "ports.b"),
+                ("v", "bar", "ports.b"),
+            ],
+        )
         bindings = [r[3:5] for r in facts if r[0] == "bind"]
-        self.assertEqual(bindings, [("data","{x[p],y}"),("rst_n","rst_n"),("o",""),
-                                    ("s","x[p+:2]"),("*","*"),("#0","x[p]"),
-                                    ("#1",""),("#2","y"),("q","q")])
+        self.assertEqual(
+            bindings,
+            [
+                ("data", "{x[p],y}"),
+                ("rst_n", "rst_n"),
+                ("o", ""),
+                ("s", "x[p+:2]"),
+                ("*", "*"),
+                ("#0", "x[p]"),
+                ("#1", ""),
+                ("#2", "y"),
+                ("q", "q"),
+            ],
+        )
         self.assertEqual([r[2] for r in facts if r[0] == "generate"], ["ports", "a", "b"])
 
     def test_guard_and_driver(self):
@@ -71,13 +96,24 @@ initial #1 done = 0;
 always @(*) if (a <= b) z = 1;
 endmodule""")
         drivers = [r[2:4] for r in facts if r[0] == "driver"]
-        self.assertEqual(drivers, [("good","assign"), ("bad","assign"),("sum","assign"),
-                                   ("carry","assign"), ("q","always_ff"), ("q","always_ff"),
-                                   ("val","always_comb"), ("val","always_comb"),
-                                   ("done","initial"), ("z","always")])
-        self.assertIn(("guard","dut","q","if","count <= limit",7,7), facts)
-        self.assertIn(("guard","dut","q","else","!( ! rst_n )",7,7), facts)
-        self.assertIn(("guard","dut","val","case","state : IDLE , PAUSE",12,12), facts)
+        self.assertEqual(
+            drivers,
+            [
+                ("good", "assign"),
+                ("bad", "assign"),
+                ("sum", "assign"),
+                ("carry", "assign"),
+                ("q", "always_ff"),
+                ("q", "always_ff"),
+                ("val", "always_comb"),
+                ("val", "always_comb"),
+                ("done", "initial"),
+                ("z", "always"),
+            ],
+        )
+        self.assertIn(("guard", "dut", "q", "if", "count <= limit", 7, 7), facts)
+        self.assertIn(("guard", "dut", "q", "else", "!( ! rst_n )", 7, 7), facts)
+        self.assertIn(("guard", "dut", "val", "case", "state : IDLE , PAUSE", 12, 12), facts)
         self.assertNotIn("instance", {r[0] for r in facts})
 
     def test_skips_comments_macros_and_attributes(self):
@@ -111,10 +147,10 @@ foo u(
 assign next_o = `PRIMARY;
 endmodule""")
         self.assertEqual([r[2] for r in facts if r[0] == "driver"], ["real_o", "next_o"])
-        self.assertIn(("driver","m","real_o","assign","`FOO ( x )",6,6), facts)
-        self.assertIn(("bind","m","u","a","x",9,9), facts)
-        self.assertIn(("bind","m","u","b","y",11,11), facts)
-        self.assertIn(("module","","m","","",2,14), facts)
+        self.assertIn(("driver", "m", "real_o", "assign", "`FOO ( x )", 6, 6), facts)
+        self.assertIn(("bind", "m", "u", "a", "x", 9, 9), facts)
+        self.assertIn(("bind", "m", "u", "b", "y", 11, 11), facts)
+        self.assertIn(("module", "", "m", "", "", 2, 14), facts)
 
     def test_legacy_edge_and_level_sensitivity(self):
         facts = self.scan("""module d(q, clk, a, data);
@@ -126,17 +162,24 @@ always @(posedge clk or negedge a)
 always @(a or data) if (a) x = data;
 always @* y = data;
 endmodule""")
-        self.assertEqual([r[2:4] for r in facts if r[0] == "port"],
-                         [("q","output"),("clk","input"),("a","input"),("data","input")])
-        self.assertEqual([r[2:4] for r in facts if r[0] == "driver"],
-                         [("q","always"), ("q","always"), ("x","always"), ("y","always")])
-        self.assertEqual([(r[2],r[4]) for r in facts if r[3] == "event"],
-                         [("q","posedge clk or negedge a")] * 2)
+        self.assertEqual(
+            [r[2:4] for r in facts if r[0] == "port"],
+            [("q", "output"), ("clk", "input"), ("a", "input"), ("data", "input")],
+        )
+        self.assertEqual(
+            [r[2:4] for r in facts if r[0] == "driver"],
+            [("q", "always"), ("q", "always"), ("x", "always"), ("y", "always")],
+        )
+        self.assertEqual(
+            [(r[2], r[4]) for r in facts if r[3] == "event"],
+            [("q", "posedge clk or negedge a")] * 2,
+        )
 
     def test_deep_edge_block(self):
-        facts = self.scan("module d; always @(negedge clk) " + ("if (x) " * 12)
-                          + "q <= d; endmodule")
-        self.assertIn(("guard","d","q","event","negedge clk",1,1), facts)
+        facts = self.scan(
+            "module d; always @(negedge clk) " + ("if (x) " * 12) + "q <= d; endmodule"
+        )
+        self.assertIn(("guard", "d", "q", "event", "negedge clk", 1, 1), facts)
         self.assertEqual(sum(r[0] == "guard" and r[3] != "event" for r in facts), 8)
 
     def test_sva_labels_blocks_and_recovery(self):
@@ -151,9 +194,11 @@ end
 assert property (a) else $error("bad");
 assign out = should_survive;
 endmodule""")
-        self.assertIn(("instance","d","u","foo","",4,4), facts)
-        self.assertEqual([r[2:4] for r in facts if r[0] == "driver"],
-                         [("should_survive","always_comb"), ("out","assign")])
+        self.assertIn(("instance", "d", "u", "foo", "", 4, 4), facts)
+        self.assertEqual(
+            [r[2:4] for r in facts if r[0] == "driver"],
+            [("should_survive", "always_comb"), ("out", "assign")],
+        )
 
     def test_recover_next_unit_and_statement(self):
         facts = self.scan("""module d;
@@ -163,8 +208,8 @@ endmodule
 module valid;
 wire q = x;
 endmodule""")
-        self.assertIn(("driver","d","ok","assign","x",3,3), facts)
-        self.assertIn(("driver","valid","q","assign","x",6,6), facts)
+        self.assertIn(("driver", "d", "ok", "assign", "x", 3, 3), facts)
+        self.assertIn(("driver", "valid", "q", "assign", "x", 6, 6), facts)
 
     def test_legacy_call_without_lines(self):
         tokens, _ = tokenize("`define W 8\nmodule m; assign q = 0; endmodule")

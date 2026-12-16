@@ -1,4 +1,5 @@
 """Disk-backed, per-file index. Source files are never executed or changed."""
+
 import collections
 from contextlib import closing
 import hashlib
@@ -20,8 +21,20 @@ import uvm_scan
 import stream_sv
 from input_paths import lang_of, validate_input_dirs
 
-SKIP = {".git", ".svn", ".hg", ".venv", "node_modules", "__pycache__", ".hdl-kgraph",
-        "simv.daidir", "csrc", "INCA_libs", "xcelium.d", "work.lib++"}
+SKIP = {
+    ".git",
+    ".svn",
+    ".hg",
+    ".venv",
+    "node_modules",
+    "__pycache__",
+    ".hdl-kgraph",
+    "simv.daidir",
+    "csrc",
+    "INCA_libs",
+    "xcelium.d",
+    "work.lib++",
+}
 SCHEMA = "7"
 TABLES = """
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
@@ -67,25 +80,27 @@ def emit(text, lang):
         for k, s, n, t, d, i, j in results:
             yield k, s, n, t, d, lines[i], lines[j]
     for i, v in enumerate(tokens):
-        if i+1==len(tokens):
+        if i + 1 == len(tokens):
             break
         if v in ("`include", "`define", "`ifdef", "`ifndef", "`elsif"):
-            n = tokens[i+1].strip('"')
-            yield v[1:], "", n, "", "", lines[i], lines[i+1]
+            n = tokens[i + 1].strip('"')
+            yield v[1:], "", n, "", "", lines[i], lines[i + 1]
 
 
 def drop_source(db, fid):
-    db.execute("DELETE FROM repeat_sites WHERE fid=?",(fid,))
-    db.execute("DELETE FROM loc WHERE fid=?",(fid,))
-    db.execute("DELETE FROM diagnostics WHERE fid=?",(fid,))
-    db.execute("DELETE FROM wiring WHERE site IN (SELECT id FROM fact WHERE fid=? AND kind='bind')",(fid,))
-    db.execute("DELETE FROM fact WHERE fid=?",(fid,))
-    db.execute("DELETE FROM src WHERE id=?",(fid,))
+    db.execute("DELETE FROM repeat_sites WHERE fid=?", (fid,))
+    db.execute("DELETE FROM loc WHERE fid=?", (fid,))
+    db.execute("DELETE FROM diagnostics WHERE fid=?", (fid,))
+    db.execute(
+        "DELETE FROM wiring WHERE site IN (SELECT id FROM fact WHERE fid=? AND kind='bind')", (fid,)
+    )
+    db.execute("DELETE FROM fact WHERE fid=?", (fid,))
+    db.execute("DELETE FROM src WHERE id=?", (fid,))
 
 
 @lru_cache(maxsize=4096)
 def encode_controls(seq):
-    return json.dumps(seq,ensure_ascii=False,separators=(",",":"))
+    return json.dumps(seq, ensure_ascii=False, separators=(",", ":"))
 
 
 def write_facts(db, fid, source):
@@ -94,49 +109,94 @@ def write_facts(db, fid, source):
     serial = db.execute("SELECT coalesce(max(id),0) FROM fact").fetchone()[0]
     parent = None
     rows, wires, guards, groups = [], [], [], {}
+
     def flush():
-        db.executemany("INSERT INTO fact VALUES(?,?,?,?,?,?,?,?,?,?,?)",rows)
+        db.executemany("INSERT INTO fact VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
         if groups:
-            db.executemany("INSERT INTO repeat_sites VALUES(?,?,?,?,?)",
-                           ((fid,key[0],key[1],rep[0],rep[1]) for key,rep in groups.items()))
+            db.executemany(
+                "INSERT INTO repeat_sites VALUES(?,?,?,?,?)",
+                ((fid, key[0], key[1], rep[0], rep[1]) for key, rep in groups.items()),
+            )
             groups.clear()
         if wires:
-            db.executemany("INSERT INTO wiring VALUES(?,?,?)",wires)
+            db.executemany("INSERT INTO wiring VALUES(?,?,?)", wires)
             wires.clear()
         rows.clear()
-    for k,s,n,t,d,a,b in source:
-        if k=="guard":
-            guards.append((t,d))
+
+    for k, s, n, t, d, a, b in source:
+        if k == "guard":
+            guards.append((t, d))
             continue
         if guards:
-            rows[-1][-1]=encode_controls(tuple(guards))
+            rows[-1][-1] = encode_controls(tuple(guards))
             guards.clear()
-        if len(rows)>=2048:
+        if len(rows) >= 2048:
             flush()
-        serial+=1
-        if k=="instance":
-            parent=serial
-            groups.setdefault((s[:256],t[:256]),[serial,0])[1]+=1
-        if k=="bind":
-            nets = set(lex_sv.identifiers(d[:500])) if t!="*" else {"*"}
-            wires.extend((s[:256],net,serial) for net in nets)
-        rows.append([serial,fid,k,s[:256],n[:256],t[:256],d[:500],a,b,
-                     parent if k=="bind" else None,None])
+        serial += 1
+        if k == "instance":
+            parent = serial
+            groups.setdefault((s[:256], t[:256]), [serial, 0])[1] += 1
+        if k == "bind":
+            nets = set(lex_sv.identifiers(d[:500])) if t != "*" else {"*"}
+            wires.extend((s[:256], net, serial) for net in nets)
+        rows.append(
+            [
+                serial,
+                fid,
+                k,
+                s[:256],
+                n[:256],
+                t[:256],
+                d[:500],
+                a,
+                b,
+                parent if k == "bind" else None,
+                None,
+            ]
+        )
     if guards:
-        rows[-1][-1]=encode_controls(tuple(guards))
+        rows[-1][-1] = encode_controls(tuple(guards))
     flush()
 
 
 _INPUT_OPTIONS = {"-f", "-F", "-v", "-I", "-D", "-y"}
 # These simulator options take one value that is not a compiler input.
 _VALUE_OPTIONS = {
-    "-timescale", "--timescale", "-override_timescale", "-o", "-l", "-log",
-    "-logfile", "-top", "--top-module", "-s", "-work", "-L", "-Mdir", "--Mdir",
-    "-xmlibdirname", "-ntb_opts", "-uvmhome", "-access", "-j",
+    "-timescale",
+    "--timescale",
+    "-override_timescale",
+    "-o",
+    "-l",
+    "-log",
+    "-logfile",
+    "-top",
+    "--top-module",
+    "-s",
+    "-work",
+    "-L",
+    "-Mdir",
+    "--Mdir",
+    "-xmlibdirname",
+    "-ntb_opts",
+    "-uvmhome",
+    "-access",
+    "-j",
 }
 _SWITCHES = {
-    "-sverilog", "-sv", "-full64", "-64bit", "-q", "-quiet", "-v2001",
-    "-kdb", "+v2k", "-compile", "-elaborate", "-R", "+acc", "+nospecify",
+    "-sverilog",
+    "-sv",
+    "-full64",
+    "-64bit",
+    "-q",
+    "-quiet",
+    "-v2001",
+    "-kdb",
+    "+v2k",
+    "-compile",
+    "-elaborate",
+    "-R",
+    "+acc",
+    "+nospecify",
 }
 _PLUS_OPTIONS = {"+incdir+": "-I", "+define+": "-D"}
 
@@ -162,8 +222,13 @@ def _filelist_statements(raw, warn):
             if line.rstrip().endswith("+"):
                 line = line.rstrip()
         parts.append(line)
-        if (continued and line and not line[-1].isspace()
-                and line not in _INPUT_OPTIONS and line not in _VALUE_OPTIONS):
+        if (
+            continued
+            and line
+            and not line[-1].isspace()
+            and line not in _INPUT_OPTIONS
+            and line not in _VALUE_OPTIONS
+        ):
             continue
         yield start, "".join(parts), continued
         parts.clear()
@@ -190,8 +255,12 @@ def _filelist_tokens(raw, warn):
         # A spaced continuation of +incdir+a can start with +b. Keep a new
         # explicit option such as +define+FOO independent of the previous list.
         first = words[0]
-        if (prefix and first.startswith("+") and first not in _SWITCHES
-                and not first.startswith((*_PLUS_OPTIONS, "+libext+"))):
+        if (
+            prefix
+            and first.startswith("+")
+            and first not in _SWITCHES
+            and not first.startswith((*_PLUS_OPTIONS, "+libext+"))
+        ):
             words[0] = prefix + first[1:]
         if continued:
             extend = next((p for p in _PLUS_OPTIONS if words[-1].startswith(p)), None)
@@ -229,7 +298,7 @@ def _filelist_entries(raw, warn):
                 warn(number, "missing argument for " + option)
         elif word.startswith(("-I", "-D", *_PLUS_OPTIONS)):
             prefix = word[:8] if word.startswith("+") else word[:2]
-            values = [v for v in word[len(prefix):].split("+") if v]
+            values = [v for v in word[len(prefix) :].split("+") if v]
             if not values:
                 warn(number, "missing argument for " + prefix)
             for value in values:
@@ -245,7 +314,7 @@ def _filelist_entries(raw, warn):
 class Sources:
     def __init__(self, db, root, args, progress=None):
         self.db, self.root, self.args = db, root, args
-        self.progress=progress
+        self.progress = progress
         self.paths, self.inc, self.lists, self.defs = {}, [], set(), set()
         self.queue = collections.deque()
         self.issues = 0
@@ -278,7 +347,7 @@ class Sources:
         elif rel not in self.paths:
             self.paths[rel] = lang
             self.queue.append(rel)
-            if self.progress and len(self.paths)%100==0:
+            if self.progress and len(self.paths) % 100 == 0:
                 self.progress(discovered=len(self.paths))
 
     def scan(self, p, only_scripts=False):
@@ -288,10 +357,10 @@ class Sources:
         p = self.safe(p, True)
         if not p:
             return
-        for base, dirs, files in os.walk(str(p), onerror=lambda e:self.warn(e.filename, e)):
+        for base, dirs, files in os.walk(str(p), onerror=lambda e: self.warn(e.filename, e)):
             dirs[:] = sorted(d for d in dirs if d not in SKIP and d not in self.args.exclude)
             for f in sorted(files):
-                x = Path(base)/f
+                x = Path(base) / f
                 lang = lang_of(x)
                 if lang and (not only_scripts or lang != "sv"):
                     self.add(x, lang)
@@ -299,14 +368,16 @@ class Sources:
     def record(self, child, parent, ln):
         rel = contained(child, self.root)
         if rel is not None:
-            self.db.execute("INSERT INTO listing VALUES(?,?,?)",
-                            (rel.as_posix(),parent.relative_to(self.root).as_posix(),ln))
+            self.db.execute(
+                "INSERT INTO listing VALUES(?,?,?)",
+                (rel.as_posix(), parent.relative_to(self.root).as_posix(), ln),
+            )
 
     def filelist(self, p, depth=0):
         p = self.safe(p)
         if not p or p in self.lists:
             return
-        if depth > 40 or p.stat().st_size > 32*1024**2:
+        if depth > 40 or p.stat().st_size > 32 * 1024**2:
             self.warn(p, "filelist exceeds depth or size budget")
             return
         self.lists.add(p)
@@ -329,12 +400,19 @@ class Sources:
             try:
                 path = (base / os.path.expandvars(token)).resolve(strict=True)
                 path.relative_to(self.root)
-                valid = path.is_dir() if option == "-I" else path.is_file() and (nested or lang_of(path))
+                valid = (
+                    path.is_dir()
+                    if option == "-I"
+                    else path.is_file() and (nested or lang_of(path))
+                )
             except FileNotFoundError:
                 # Unknown simulator flags often have opaque operands. Retain
                 # explicit paths, variables and missing source diagnostics.
-                if option is None and not lang_of(Path(token)) and not any(
-                        char in token for char in "$%\\/"):
+                if (
+                    option is None
+                    and not lang_of(Path(token))
+                    and not any(char in token for char in "$%\\/")
+                ):
                     continue
                 valid = False
             except (OSError, ValueError, RuntimeError):
@@ -347,37 +425,39 @@ class Sources:
                 continue
             self.record(path, p, line)
             if nested:
-                self.filelist(path, depth+1)
+                self.filelist(path, depth + 1)
             else:
                 self.add(path)
 
     def includes(self, p, fid):
-        for (name,) in self.db.execute("SELECT name FROM fact WHERE fid=? AND kind='include'", (fid,)):
-            for d in [p.parent]+self.inc:
-                dest = d/name
-                if contained(dest,self.root) is not None and dest.is_file():
-                    self.add(dest,"sv")
+        for (name,) in self.db.execute(
+            "SELECT name FROM fact WHERE fid=? AND kind='include'", (fid,)
+        ):
+            for d in [p.parent] + self.inc:
+                dest = d / name
+                if contained(dest, self.root) is not None and dest.is_file():
+                    self.add(dest, "sv")
                     break
             else:
-                self.warn(p, "unresolved include: "+name)
+                self.warn(p, "unresolved include: " + name)
 
 
-LEVEL={"units":0,"map":1,"full":2}
+LEVEL = {"units": 0, "map": 1, "full": 2}
 
 
 def index(args, profile=None, focus=None, progress=None, cancelled=None):
     root = Path(args.root).resolve(strict=True)
-    if not root.is_dir() or (args.max_mib is not None and args.max_mib<1) or args.checkpoint<0:
+    if not root.is_dir() or (args.max_mib is not None and args.max_mib < 1) or args.checkpoint < 0:
         raise ValueError("Expected directory root, positive file size and nonnegative checkpoint")
     validate_input_dirs(root, args.scripts, args.incdir, args.filelist, args.source)
     dbpath = Path(args.db).resolve()
-    if dbpath.suffix not in (".db",".sqlite",".sqlite3"):
+    if dbpath.suffix not in (".db", ".sqlite", ".sqlite3"):
         raise ValueError("Choose a new .db, .sqlite or .sqlite3 file")
     dbpath.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(str(dbpath))) as db:
         if cancelled:
-            db.set_progress_handler(cancelled,10000)
-        return _build(db,dbpath,root,args,profile,focus,progress)
+            db.set_progress_handler(cancelled, 10000)
+        return _build(db, dbpath, root, args, profile, focus, progress)
 
 
 def _prepare_index(db, root, profile, focus):
@@ -386,13 +466,15 @@ def _prepare_index(db, root, profile, focus):
     if db.execute("PRAGMA user_version").fetchone()[0] != 9021:
         if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
             raise ValueError("Existing database is not an RTL Lens index")
-        db.executescript("BEGIN IMMEDIATE;\n"+TABLES+"PRAGMA user_version=9021; COMMIT;")
+        db.executescript("BEGIN IMMEDIATE;\n" + TABLES + "PRAGMA user_version=9021; COMMIT;")
     meta = dict(db.execute("SELECT * FROM meta"))
-    if meta.get("root", str(root)) != str(root) or meta.get("schema",SCHEMA) != SCHEMA:
+    if meta.get("root", str(root)) != str(root) or meta.get("schema", SCHEMA) != SCHEMA:
         raise ValueError("Root/schema differs. Use another index path.")
-    if meta and meta.get("profile")!=profile:
-        raise ValueError("This index belongs to a different project selection or mode. Choose a new database.")
-    if focus and meta.get("state")!="ready":
+    if meta and meta.get("profile") != profile:
+        raise ValueError(
+            "This index belongs to a different project selection or mode. Choose a new database."
+        )
+    if focus and meta.get("state") != "ready":
         raise ValueError("Run index_refresh before selecting files.")
     identity = [("root", str(root)), ("schema", SCHEMA)]
     if profile:
@@ -416,12 +498,16 @@ def _discover_project(src, profile):
     src.inc.extend(root / d for d in args.incdir)
     src.inc = list(dict.fromkeys(filter(None, (src.safe(d, True) for d in src.inc))))
     if profile:
-        db.execute("CREATE TABLE IF NOT EXISTS manifests(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS manifests(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)"
+        )
         db.execute("DELETE FROM manifests")
         for path in src.lists:
             stat = path.stat()
-            db.execute("INSERT INTO manifests VALUES(?,?,?)",
-                       (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size))
+            db.execute(
+                "INSERT INTO manifests VALUES(?,?,?)",
+                (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size),
+            )
 
 
 def _discover_focus(src, focus):
@@ -471,8 +557,9 @@ def _extract_file(src, fid, path, size, lang, tier):
     if lang == "sv" and (tier == "units" or size > 1024**2):
         stream = stream_sv.Blocks(path, warn, src.progress)
         write_facts(src.db, fid, stream_sv.extract(stream, tier))
-        src.db.executemany("INSERT INTO loc VALUES(?,?,?)",
-                           ((fid, line, pos) for line, pos in stream.offsets))
+        src.db.executemany(
+            "INSERT INTO loc VALUES(?,?,?)", ((fid, line, pos) for line, pos in stream.offsets)
+        )
         return stream.lines, stream.hash.hexdigest()
 
     data = path.read_bytes()
@@ -498,8 +585,10 @@ def _store_file(src, rel, stat, tier, old):
 
     if old:
         drop_source(db, old.id)
-    fid = db.execute("INSERT INTO src VALUES(NULL,?,?,?,?,0,'',?)",
-                     (rel, lang, stat.st_mtime_ns, stat.st_size, tier)).lastrowid
+    fid = db.execute(
+        "INSERT INTO src VALUES(NULL,?,?,?,?,0,'',?)",
+        (rel, lang, stat.st_mtime_ns, stat.st_size, tier),
+    ).lastrowid
     nlines, digest = _extract_file(src, fid, path, stat.st_size, lang, tier)
     check = path.stat()
     if (check.st_mtime_ns, check.st_size) != (stat.st_mtime_ns, stat.st_size):
@@ -544,9 +633,15 @@ class _IndexWork:
         cap = src.args.max_mib or (None if src.paths[rel] == "sv" else 12)
         if cap and stat.st_size > cap * 1024**2:
             raise stream_sv.InputTooLong("over file budget, skipped")
-        if (self.profile and not self.focus and not src.args.no_uvm_auto and tier != "full"
-                and (changed or src.args.verify)):
+        if (
+            self.profile
+            and not self.focus
+            and not src.args.no_uvm_auto
+            and tier != "full"
+            and (changed or src.args.verify)
+        ):
             import uvm_hint
+
             if uvm_hint.likely(path, stat.st_size):
                 tier = "full"
         if src.progress:
@@ -555,12 +650,22 @@ class _IndexWork:
 
     def _process(self, rel):
         src, db = self.src, self.src.db
-        row = db.execute("SELECT id,mtime,size,digest,lang,tier FROM src WHERE path=?", (rel,)).fetchone()
+        row = db.execute(
+            "SELECT id,mtime,size,digest,lang,tier FROM src WHERE path=?", (rel,)
+        ).fetchone()
         old = _Stored(*row) if row else None
         tier = self._tier(rel, old)
         if src.progress:
-            src.progress(file=rel, file_bytes=0, file_size=None, tier=tier,
-                         discovered=len(src.paths), indexed=self.done, reused=self.kept, issues=src.issues)
+            src.progress(
+                file=rel,
+                file_bytes=0,
+                file_size=None,
+                tier=tier,
+                discovered=len(src.paths),
+                indexed=self.done,
+                reused=self.kept,
+                issues=src.issues,
+            )
         db.execute("SAVEPOINT file_work")
         try:
             stat, tier = self._inspect(rel, old, tier)
@@ -593,8 +698,10 @@ class _IndexWork:
             if not self._process(src.queue.popleft()):
                 continue
             count = self.done + self.kept
-            if self.checkpoint and (count - self.progress_at >= self.checkpoint or
-                                    (self.profile and self.pending_bytes >= 256 * 1024**2)):
+            if self.checkpoint and (
+                count - self.progress_at >= self.checkpoint
+                or (self.profile and self.pending_bytes >= 256 * 1024**2)
+            ):
                 src.db.commit()
                 self.progress_at, self.pending_bytes = count, 0
                 src.db.execute("BEGIN")
@@ -605,7 +712,9 @@ class _IndexWork:
             if not src.progress and count % 250 == 0:
                 print(f"{count} files processed", file=sys.stderr, flush=True)
         if not self.done + self.kept:
-            raise ValueError("No source files indexed. Check root and filelist paths. Previous index retained.")
+            raise ValueError(
+                "No source files indexed. Check root and filelist paths. Previous index retained."
+            )
 
     def finish(self, identity):
         src, db = self.src, self.src.db
@@ -614,13 +723,25 @@ class _IndexWork:
             db.execute("INSERT OR REPLACE INTO meta VALUES('focused_utc',?)", (stamp,))
         else:
             for pattern in sorted(set(src.args.detail + src.args.structure) - self.matched):
-                src.warn(pattern, "selection did not match any input. Use paths relative to --root.")
-            for (stale,) in list(db.execute("SELECT id FROM src WHERE id NOT IN (SELECT id FROM touched)")):
+                src.warn(
+                    pattern, "selection did not match any input. Use paths relative to --root."
+                )
+            for (stale,) in list(
+                db.execute("SELECT id FROM src WHERE id NOT IN (SELECT id FROM touched)")
+            ):
                 drop_source(db, stale)
-            db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", identity + [
-                ("state", "ready"), ("mode", src.args.mode), ("built_utc", stamp),
-                ("lists", str(len(src.lists))), ("defines_seen", ",".join(sorted(src.defs))[:500]),
-                ("conditional_mode", "source only; all branches retained")])
+            db.executemany(
+                "INSERT OR REPLACE INTO meta VALUES(?,?)",
+                identity
+                + [
+                    ("state", "ready"),
+                    ("mode", src.args.mode),
+                    ("built_utc", stamp),
+                    ("lists", str(len(src.lists))),
+                    ("defines_seen", ",".join(sorted(src.defs))[:500]),
+                    ("conditional_mode", "source only; all branches retained"),
+                ],
+            )
         if src.progress:
             src.progress(indexed=self.done, reused=self.kept, issues=src.issues, stage="committing")
 
@@ -632,7 +753,9 @@ def _build(db, dbpath, root, args, profile, focus, progress):
     work = _IndexWork(src, profile, focus)
     with db:
         if work.checkpoint:
-            db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", identity + [("state", "building")])
+            db.executemany(
+                "INSERT OR REPLACE INTO meta VALUES(?,?)", identity + [("state", "building")]
+            )
         if focus:
             _discover_focus(src, focus)
         else:
@@ -640,6 +763,16 @@ def _build(db, dbpath, root, args, profile, focus, progress):
         work.run()
         work.finish(identity)
     if not progress:
-        print("indexed=%d reused=%d issues=%d time=%.2fs database=%.1f MiB" %
-              (work.done, work.kept, src.issues, time.monotonic()-start, dbpath.stat().st_size/1024**2))
-    return dict(indexed=work.done, reused=work.kept, issues=src.issues, committed=work.done+work.kept)
+        print(
+            "indexed=%d reused=%d issues=%d time=%.2fs database=%.1f MiB"
+            % (
+                work.done,
+                work.kept,
+                src.issues,
+                time.monotonic() - start,
+                dbpath.stat().st_size / 1024**2,
+            )
+        )
+    return dict(
+        indexed=work.done, reused=work.kept, issues=src.issues, committed=work.done + work.kept
+    )

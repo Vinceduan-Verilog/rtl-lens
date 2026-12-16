@@ -1,4 +1,5 @@
 """Conservative, unelaborated SystemVerilog source facts. Token spans are inclusive."""
+
 from bisect import bisect_right
 import re
 
@@ -8,20 +9,61 @@ _OPEN = {"(": ")", "[": "]", "{": "}", "'{": "}"}
 _CLOSE = {")", "]", "}"}
 _UNITS = {"module", "interface", "program", "package"}
 _UNIT_END = {"end" + name for name in _UNITS}
-_DIRECTIVE = {"`ifdef": 2, "`ifndef": 2, "`elsif": 2, "`else": 1, "`endif": 1,
-              "`undef": 2, "`include": 2, "`default_nettype": 2, "`define": 0,
-              "`resetall": 1, "`timescale": 0, "`pragma": 0, "`line": 0,
-              "`celldefine": 1, "`endcelldefine": 1}
+_DIRECTIVE = {
+    "`ifdef": 2,
+    "`ifndef": 2,
+    "`elsif": 2,
+    "`else": 1,
+    "`endif": 1,
+    "`undef": 2,
+    "`include": 2,
+    "`default_nettype": 2,
+    "`define": 0,
+    "`resetall": 1,
+    "`timescale": 0,
+    "`pragma": 0,
+    "`line": 0,
+    "`celldefine": 1,
+    "`endcelldefine": 1,
+}
 _PORT = {"input", "output", "inout", "ref"}
 _PROC = {"always", "always_ff", "always_comb", "always_latch", "initial", "final"}
 _LOOPS = {"for", "foreach", "while", "repeat", "if"}
 _CASE = {"case", "casez", "casex", "randcase"}
 _END = {"end", "endcase", "endgenerate", "join", "join_any", "join_none"}
-_SKIP = {"task", "function", "class", "property", "sequence", "clocking", "covergroup",
-         "specify", "checker"}
-_NOT_INSTANCE = {"typedef", "parameter", "localparam", "import", "export", "assert",
-                 "assume", "cover", "return", "bind", "modport", "let", "restrict",
-                 "virtual", "default", "extern", "new", "assign", "wait", "disable"}
+_SKIP = {
+    "task",
+    "function",
+    "class",
+    "property",
+    "sequence",
+    "clocking",
+    "covergroup",
+    "specify",
+    "checker",
+}
+_NOT_INSTANCE = {
+    "typedef",
+    "parameter",
+    "localparam",
+    "import",
+    "export",
+    "assert",
+    "assume",
+    "cover",
+    "return",
+    "bind",
+    "modport",
+    "let",
+    "restrict",
+    "virtual",
+    "default",
+    "extern",
+    "new",
+    "assign",
+    "wait",
+    "disable",
+}
 _NET = {"wire", "wand", "wor", "tri", "tri0", "tri1", "uwire", "triand", "trior"}
 _VAR = {"logic", "reg", "bit", "integer", "int", "time", "byte"}
 _ASSIGN = {"=", "<=", "+=", "-=", "*=", "/=", "|=", "&=", "^=", "%=", "<<=", ">>="}
@@ -68,8 +110,9 @@ class _Scan:
                 size = _DIRECTIVE[word]
                 if not size and lines is not None:
                     end = i + 1
-                    while end < len(tokens) and (lines[end] == lines[end - 1]
-                                                  or tokens[end - 1] == "\\"):
+                    while end < len(tokens) and (
+                        lines[end] == lines[end - 1] or tokens[end - 1] == "\\"
+                    ):
                         end += 1
                 elif not size:
                     # Without line metadata recover at a clear statement boundary.
@@ -102,7 +145,7 @@ class _Scan:
             yield left, b
 
     def expr(self, a, b):
-        return _clip(" ".join(self.t[a:min(b, a + 281)]))
+        return _clip(" ".join(self.t[a : min(b, a + 281)]))
 
     def ports(self, a, b):
         direction = ""
@@ -122,7 +165,7 @@ class _Scan:
     def bind_path(self, i, end):
         """Consume a hierarchical bind target, including constant selects."""
         t = self.t
-        if i + 1 < end and t[i:i + 2] == ["$root", "."]:
+        if i + 1 < end and t[i : i + 2] == ["$root", "."]:
             i += 2
         while i < end and _ID(t[i]):
             i += 1
@@ -147,7 +190,7 @@ class _Scan:
         if i >= end or not _ID(t[i]):
             return
         type_end = i = i + 1
-        if i + 1 < end and t[i:i + 2] == ["#", "("] and i + 1 in self.pair:
+        if i + 1 < end and t[i : i + 2] == ["#", "("] and i + 1 in self.pair:
             i = self.pair[i + 1] + 1
         while i < end and _ID(t[i]):
             i += 1
@@ -157,8 +200,8 @@ class _Scan:
                 return
             i = self.pair[i] + 1
             if i < end and t[i] == ";":
-                name = "".join(t[a + 1:min(path_end, a + 257)])
-                target = "".join(t[typ:min(type_end, typ + 256)])
+                name = "".join(t[a + 1 : min(path_end, a + 257)])
+                target = "".join(t[typ : min(type_end, typ + 256)])
                 yield "bind_directive", scope, name, target, self.expr(a, i + 1), a, i
                 return
             if i >= end or t[i] != ",":
@@ -173,7 +216,7 @@ class _Scan:
         context = ".".join(path)
         if t[i] == "#" and t[i + 1] == "(" and i + 1 in self.pair:
             i = self.pair[i + 1] + 1
-            context = (context + " " + "".join(t[a + 1:i])).strip()
+            context = (context + " " + "".join(t[a + 1 : i])).strip()
         while i < b and _ID(t[i]):
             name = t[i]
             j = i + 1
@@ -184,17 +227,17 @@ class _Scan:
             stop = self.pair[j]
             if stop >= b or (stop + 1 < b and t[stop + 1] != ","):
                 return
-            detail = _clip(context + "".join(t[i + 1:j]))
+            detail = _clip(context + "".join(t[i + 1 : j]))
             yield "instance", self.scope, name, t[a], detail, i, stop
             if self.structure:
                 i = stop + 2
                 continue
             for n, (l, r) in enumerate(self.pieces(j + 1, stop)):
-                if l < r and (t[l] == ".*" or t[l:l + 2] == [".", "*"]):
+                if l < r and (t[l] == ".*" or t[l : l + 2] == [".", "*"]):
                     port = actual = "*"
                 elif l + 1 < r and t[l] == ".":
                     port = t[l + 1]
-                    actual = port if l + 2 == r else "".join(t[l + 3:r - 1])
+                    actual = port if l + 2 == r else "".join(t[l + 3 : r - 1])
                 else:
                     port, actual = "#" + str(n), "".join(t[l:r])
                 yield "bind", self.scope, name, port, actual, l, max(l, r - 1)
@@ -230,7 +273,7 @@ class _Scan:
             yield from self.ports(a, b)
             return
         net = t[a] in _NET or t[a] in _VAR
-        if self.structure and (proc or net or t[a]=="assign"):
+        if self.structure and (proc or net or t[a] == "assign"):
             return
         if t[a] == "assign":
             proc = "assign"
@@ -279,7 +322,7 @@ class _Scan:
             elif w in ("@", "#", "##"):
                 stop = self.pair.get(a + 1, a + 1)
                 if w == "@" and stop > a + 2 and stop < b:
-                    if any(x in ("posedge", "negedge") for x in t[a + 2:stop]):
+                    if any(x in ("posedge", "negedge") for x in t[a + 2 : stop]):
                         guards = (("event", self.expr(a + 2, stop)),) + guards
                 a = stop + 1
             elif w == "(" and a + 1 < b and t[a + 1] == "*" and a in self.pair:
@@ -290,8 +333,13 @@ class _Scan:
             elif w.startswith("`") and a + 1 in self.pair and t[a + 1] == "(":
                 # A standalone macro call may not have its own semicolon.
                 a = self.pair[a + 1] + 1
-            elif (w not in {"begin", "fork"} and w not in _END and
-                  a + 1 < b and t[a + 1] == ":" and _ID(w)):
+            elif (
+                w not in {"begin", "fork"}
+                and w not in _END
+                and a + 1 < b
+                and t[a + 1] == ":"
+                and _ID(w)
+            ):
                 a += 2
             else:
                 break
@@ -337,7 +385,7 @@ class _Scan:
                     i += 1
                 if i >= b:
                     return b
-                if not proc and i + 2 < b and t[i:i + 2] == ["begin", ":"]:
+                if not proc and i + 2 < b and t[i : i + 2] == ["begin", ":"]:
                     yield "generate", self.scope, t[i + 2], branch, test, a, i + 2
                 ctx = _guard(guards, branch, test)
                 i = yield from self.stmt(i, b, proc, ctx, path, depth + 1)
@@ -359,8 +407,7 @@ class _Scan:
                     if t[i] == "default" and i + 1 < b and t[i + 1] != ":":
                         i += 1
                     else:
-                        i = next((k for k in self.top(i, b)
-                                  if t[k] in {":", ";", "endcase"}), b)
+                        i = next((k for k in self.top(i, b) if t[k] in {":", ";", "endcase"}), b)
                         if i >= b or t[i] == "endcase":
                             break
                         i += 1

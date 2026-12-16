@@ -1,4 +1,5 @@
 """Exercise symptom-first debugging through the real managed stdio server."""
+
 import json
 from pathlib import Path
 import shutil
@@ -24,8 +25,17 @@ class DebugWorkflow(unittest.TestCase):
     def start(self):
         log = tempfile.TemporaryFile(dir=str(self.base))
         self.addCleanup(log.close)
-        command = [sys.executable, "-I", "-B", str(TOOLS / "lens.py"), "serve",
-                   "--root", str(self.root), "--db", str(self.base / "debug.db")]
+        command = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(TOOLS / "lens.py"),
+            "serve",
+            "--root",
+            str(self.root),
+            "--db",
+            str(self.base / "debug.db"),
+        ]
         self.c = Stdio(command, log)
         self.addCleanup(self.c.close)
         self.c.initialize()
@@ -35,8 +45,9 @@ class DebugWorkflow(unittest.TestCase):
         self.c.build("index_refresh", 30)
 
     def diagnose(self, symptom, **kwargs):
-        result = self.c.rpc("tools/call", {"name": "debug_start",
-                            "arguments": dict(symptom=symptom, **kwargs)})
+        result = self.c.rpc(
+            "tools/call", {"name": "debug_start", "arguments": dict(symptom=symptom, **kwargs)}
+        )
         self.assertFalse(result.get("isError"), result)
         text = result["content"][0]["text"]
         self.assertLessEqual(len(text.encode("utf-8")), 14500)
@@ -54,8 +65,9 @@ class DebugWorkflow(unittest.TestCase):
         first = self.diagnose(STALL)
         self.assertTrue(first["checks"])
         targets = {v["file"]: v for v in first["focus_candidates"] if v["tier"] == "full"}
-        ready = [s for s in first["signals"] if "ready" in s["signal"].lower()
-                 and s["file"] in targets]
+        ready = [
+            s for s in first["signals"] if "ready" in s["signal"].lower() and s["file"] in targets
+        ]
         self.assertTrue(ready, first)
         candidate = ready[0]
         self.assertTrue(candidate["reason"])
@@ -70,22 +82,45 @@ class DebugWorkflow(unittest.TestCase):
         self.assertEqual(tier(self.c, candidate["module"]), "full")
         second = self.diagnose(STALL)
         self.assertNotIn(target["file"], [v["file"] for v in second["focus_candidates"]])
-        promoted = [v for v in second["signals"] if v["file"] == target["file"]
-                    and "ready" in v["signal"].lower()]
+        promoted = [
+            v
+            for v in second["signals"]
+            if v["file"] == target["file"] and "ready" in v["signal"].lower()
+        ]
         self.assertTrue(promoted, second)
         # An external input has local consumers, not an internal upstream driver.
         selected = next((s for s in promoted if s["signal"] == "in_ready"), promoted[0])
-        trace = self.c.call("signal", module=selected["module"], signal=selected["signal"],
-                            readers=selected["signal"] == "out_ready", depth=3)
-        hits = [s for s in trace["steps"] if s["file"] == selected["file"]
-                and s["kind"] in ("driver", "bind")]
+        trace = self.c.call(
+            "signal",
+            module=selected["module"],
+            signal=selected["signal"],
+            readers=selected["signal"] == "out_ready",
+            depth=3,
+        )
+        hits = [
+            s
+            for s in trace["steps"]
+            if s["file"] == selected["file"] and s["kind"] in ("driver", "bind")
+        ]
         self.assertTrue(hits, trace)
         if selected["module"] == "byte_stage":
-            self.assertTrue(any(r["name"] == "in_ready" and "full_q" in r["detail"]
-                                and "out_ready" in r["detail"] for r in hits), hits)
+            self.assertTrue(
+                any(
+                    r["name"] == "in_ready"
+                    and "full_q" in r["detail"]
+                    and "out_ready" in r["detail"]
+                    for r in hits
+                ),
+                hits,
+            )
         else:
-            self.assertTrue(any(r["name"] in ("u_first", "u_second")
-                                and r["detail"] == selected["signal"] for r in hits), hits)
+            self.assertTrue(
+                any(
+                    r["name"] in ("u_first", "u_second") and r["detail"] == selected["signal"]
+                    for r in hits
+                ),
+                hits,
+            )
 
     def test_uvm_log_finds_macro_without_signal_or_source_location(self):
         source = """package probe_pkg;
@@ -113,14 +148,20 @@ endpackage
 
     def test_no_match_and_argument_validation(self):
         (self.root / "tiny.v").write_bytes(
-            b"module tiny(input a, output b);\nassign b = ~a;\nendmodule\n")
+            b"module tiny(input a, output b);\nassign b = ~a;\nendmodule\n"
+        )
         self.start()
         result = self.diagnose("观察到 QZX_WITNESS_85F1")
         self.assertFalse(result["signals"], result)
         self.assertFalse(result["evidence"], result)
-        for args in ({}, {"symptom": ""}, {"symptom": STALL, "signal": "x"},
-                     {"symptom": STALL, "unexpected": "hidden"},
-                     {"symptom": STALL, "limit": True}, {"symptom": STALL, "limit": 0}):
+        for args in (
+            {},
+            {"symptom": ""},
+            {"symptom": STALL, "signal": "x"},
+            {"symptom": STALL, "unexpected": "hidden"},
+            {"symptom": STALL, "limit": True},
+            {"symptom": STALL, "limit": 0},
+        ):
             with self.subTest(args=args):
                 rejected = self.c.rpc("tools/call", {"name": "debug_start", "arguments": args})
                 self.assertTrue(rejected.get("isError"), rejected)

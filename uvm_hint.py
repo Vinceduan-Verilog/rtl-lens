@@ -4,6 +4,7 @@ Only the first 64 KiB of eligible files are inspected. An unexpanded macro,
 late declaration, or larger file may require an explicit full scan. No path
 names or include targets are resolved and conditional branches stay visible.
 """
+
 from pathlib import Path
 import re
 
@@ -15,13 +16,24 @@ _LIMITS = {ext: SV_MAX_BYTES for ext in (".sv", ".svh", ".svi", ".vh")}
 _LIMITS[".v"] = V_MAX_BYTES
 
 # Reject uninteresting prefixes before the lexical pass on common RTL.
-_MARKERS = (b"class", b"uvm_", b"UVM_", b"connect", b"run_test", b"config_db",
-            b"type_id", b"_phase", b"start_item", b"finish_item", b"covergroup",
-            b"clocking", b"virtual")
+_MARKERS = (
+    b"class",
+    b"uvm_",
+    b"UVM_",
+    b"connect",
+    b"run_test",
+    b"config_db",
+    b"type_id",
+    b"_phase",
+    b"start_item",
+    b"finish_item",
+    b"covergroup",
+    b"clocking",
+    b"virtual",
+)
 
 # Treat clipped quotes and block comments as extending to the end of the sample.
-_MASK = re.compile(
-    rb'//[^\r\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z)|\\\S*', re.S)
+_MASK = re.compile(rb'//[^\r\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z)|\\\S*', re.S)
 _UVM_HEADER = re.compile(rb'"(?:[^"\r\n]*[/\\])?uvm_[a-z0-9_]+\.(?:svh?|vh?)"', re.I)
 _HINT = re.compile(
     rb"(?<![\w$])(?:"
@@ -33,7 +45,8 @@ _HINT = re.compile(
     rb")"
     rb"|[\w$\]\)]\s*\.\s*connect\s*\("
     rb"|::\s*type_id\s*::\s*(?:create|set_type_override|set_inst_override)\s*\("
-    rb"|\x60include\s+\x01")
+    rb"|\x60include\s+\x01"
+)
 
 
 def _mask(match):

@@ -1,4 +1,5 @@
 """Validate explicit project paths without importing the indexer or opening its DB."""
+
 from pathlib import Path
 
 
@@ -33,9 +34,19 @@ def _check(root, values, option, expected, accepts):
 def validate_input_dirs(root, scripts, incdir, filelist=(), source=()):
     """Check CLI selections only. Unresolved entries inside manifests are diagnostics."""
     root = Path(root).resolve(strict=True)
-    _check(root, scripts, "--scripts", "a directory or Ruby/Perl script",
-           lambda p: p.is_dir() or (p.is_file() and lang_of(p) in ("ruby", "perl")))
+    _check(
+        root,
+        scripts,
+        "--scripts",
+        "a directory or Ruby/Perl script",
+        lambda p: p.is_dir() or (p.is_file() and lang_of(p) in ("ruby", "perl")),
+    )
     _check(root, incdir, "-I/--incdir", "a directory", Path.is_dir)
     _check(root, filelist, "-f/--filelist", "a file", Path.is_file)
-    _check(root, source, "--source", "a directory or supported source file",
-           lambda p: p.is_dir() or (p.is_file() and lang_of(p)))
+    _check(
+        root,
+        source,
+        "--source",
+        "a directory or supported source file",
+        lambda p: p.is_dir() or (p.is_file() and lang_of(p)),
+    )

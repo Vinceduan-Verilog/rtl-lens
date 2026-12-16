@@ -1,4 +1,5 @@
 """Bounded source anchors for numeric observations in a symptom report."""
+
 import os
 import re
 from collections import Counter
@@ -8,120 +9,143 @@ from source_search import _path_stat, _check
 MAX_FILES = 48
 PREFIX = 192 * 1024
 SCAN_BYTES = 2 * 1024**2
-NUMBER = re.compile(r"(?<![a-zA-Z0-9_$])(?:0[xX]|(?:\d{1,4})?'[sS]?[hH])([a-fA-F0-9][a-fA-F0-9_]{0,31})(?![a-zA-Z0-9_$])")
+NUMBER = re.compile(
+    r"(?<![a-zA-Z0-9_$])(?:0[xX]|(?:\d{1,4})?'[sS]?[hH])([a-fA-F0-9][a-fA-F0-9_]{0,31})(?![a-zA-Z0-9_$])"
+)
 # Match an entire literal, never the low bits of a different address.
-LITERAL = re.compile(rb"(?<![a-zA-Z0-9_$])(?:0[xX]|(?:\d{1,4})?'[sS]?[hH])([a-fA-F0-9][a-fA-F0-9_]{0,31})(?![a-zA-Z0-9_$])")
+LITERAL = re.compile(
+    rb"(?<![a-zA-Z0-9_$])(?:0[xX]|(?:\d{1,4})?'[sS]?[hH])([a-fA-F0-9][a-fA-F0-9_]{0,31})(?![a-zA-Z0-9_$])"
+)
 DECIMAL = re.compile(r"(?<![a-zA-Z0-9_$'])\d{3,10}(?![a-zA-Z0-9_$'])")
 BASENAME = re.compile(r"[a-z][a-z0-9]*")
-COMMON = set("module sv svh rtl tb uvm io top mode cfg test dut data bit byte bytes read write bus width status count".split())
+COMMON = set(
+    "module sv svh rtl tb uvm io top mode cfg test dut data bit byte bytes read write bus width status count".split()
+)
 
 
 def values(symptom):
-    nums=[]
+    nums = []
     for hit in NUMBER.finditer(symptom):
-        n=int(hit[1].replace("_",""),16)
-        if n>=256 and n not in nums:
+        n = int(hit[1].replace("_", ""), 16)
+        if n >= 256 and n not in nums:
             nums.append(n)
-        if len(nums)==6:
+        if len(nums) == 6:
             break
     return nums
 
 
-def _read(reader,row,n):
-    path=reader.root/row["path"]
-    before=_path_stat(path,reader.root)
-    _check(before,row)
+def _read(reader, row, n):
+    path = reader.root / row["path"]
+    before = _path_stat(path, reader.root)
+    _check(before, row)
     with path.open("rb") as f:
-        _check(os.fstat(f.fileno()),row,before)
-        data=f.read(n)
-        _check(os.fstat(f.fileno()),row,before)
-    _check(_path_stat(path,reader.root),row,before)
-    if len(data)<row["size"]:
-        data=data[:data.rfind(b"\n")+1]
+        _check(os.fstat(f.fileno()), row, before)
+        data = f.read(n)
+        _check(os.fstat(f.fileno()), row, before)
+    _check(_path_stat(path, reader.root), row, before)
+    if len(data) < row["size"]:
+        data = data[: data.rfind(b"\n") + 1]
     return data
 
 
-def anchors(reader,symptom,hints,file,coverage):
+def anchors(reader, symptom, hints, file, coverage):
     """Prefer exact numeric clues, then test stimuli near the selected literals."""
-    nums=values(symptom)
-    decimal=list(dict.fromkeys(DECIMAL.findall(symptom)))[:5]
+    nums = values(symptom)
+    decimal = list(dict.fromkeys(DECIMAL.findall(symptom)))[:5]
     if not nums and not decimal:
         return []
-    dec=re.compile(rb"(?<![a-zA-Z0-9_$'])(" + b"|".join(s.encode() for s in decimal) +
-                   rb")(?![a-zA-Z0-9_$'])") if decimal else None
-    tags={h.lower() for h in hints if len(h)>1}-COMMON
+    dec = (
+        re.compile(
+            rb"(?<![a-zA-Z0-9_$'])("
+            + b"|".join(s.encode() for s in decimal)
+            + rb")(?![a-zA-Z0-9_$'])"
+        )
+        if decimal
+        else None
+    )
+    tags = {h.lower() for h in hints if len(h) > 1} - COMMON
+
     def priority(r):
-        path=r["path"].lower()
-        fields=set(BASENAME.findall(path))-COMMON
-        return (-len(fields & tags), r["size"]>PREFIX, path)
-    query="SELECT path,mtime,size FROM src WHERE lang='sv'"
+        path = r["path"].lower()
+        fields = set(BASENAME.findall(path)) - COMMON
+        return (-len(fields & tags), r["size"] > PREFIX, path)
+
+    query = "SELECT path,mtime,size FROM src WHERE lang='sv'"
     if file:
-        query+=" AND path=?"
-    rows=reader.db.execute(query+" ORDER BY path LIMIT 4096",(file,) if file else ()).fetchall()
-    hits=[]
-    spent=0
-    freq=Counter()
-    files=0
-    for row in sorted(rows,key=priority)[:MAX_FILES]:
-        n=min(PREFIX,row["size"],SCAN_BYTES-spent)
-        if n<=0:
-            if spent>=SCAN_BYTES:
+        query += " AND path=?"
+    rows = reader.db.execute(
+        query + " ORDER BY path LIMIT 4096", (file,) if file else ()
+    ).fetchall()
+    hits = []
+    spent = 0
+    freq = Counter()
+    files = 0
+    for row in sorted(rows, key=priority)[:MAX_FILES]:
+        n = min(PREFIX, row["size"], SCAN_BYTES - spent)
+        if n <= 0:
+            if spent >= SCAN_BYTES:
                 break
             continue
-        spent+=n
+        spent += n
         try:
-            raw=_read(reader,row,n)
-        except (OSError,ValueError):
-            coverage["skipped"]+=1
-            coverage["needs_refresh"]=True
+            raw = _read(reader, row, n)
+        except (OSError, ValueError):
+            coverage["skipped"] += 1
+            coverage["needs_refresh"] = True
             continue
-        files+=1
-        candidates={}
-        for pat in (LITERAL if nums else None,dec):
+        files += 1
+        candidates = {}
+        for pat in (LITERAL if nums else None, dec):
             if pat is None:
                 continue
             for m in pat.finditer(raw):
                 if pat is LITERAL:
-                    val=int(m[1].replace(b"_",b""),16)
+                    val = int(m[1].replace(b"_", b""), 16)
                     if val not in nums:
                         continue
-                    tag=hex(val)
+                    tag = hex(val)
                 else:
-                    tag=m[1].decode()
-                if len(candidates)>=40:
+                    tag = m[1].decode()
+                if len(candidates) >= 40:
                     break
-                offset=raw.rfind(b"\n",0,m.start())+1
-                candidates.setdefault(offset,{}).setdefault(tag,m.start())
-        for offset,tokens in candidates.items():
-            pos=next(iter(tokens.values()))
-            line=raw.count(b"\n",0,offset)+1
-            end=raw.find(b"\n",pos)
-            if end<0:
-                end=len(raw)
-            sample=raw[max(offset,pos-98):min(end,pos+136)].decode("utf-8","replace").strip()
+                offset = raw.rfind(b"\n", 0, m.start()) + 1
+                candidates.setdefault(offset, {}).setdefault(tag, m.start())
+        for offset, tokens in candidates.items():
+            pos = next(iter(tokens.values()))
+            line = raw.count(b"\n", 0, offset) + 1
+            end = raw.find(b"\n", pos)
+            if end < 0:
+                end = len(raw)
+            sample = (
+                raw[max(offset, pos - 98) : min(end, pos + 136)].decode("utf-8", "replace").strip()
+            )
             if sample.startswith("//"):
                 continue
             freq.update(tokens.keys())
-            hits.append((row["path"],line,sample,tuple(tokens),-priority(row)[0]))
-    coverage["bytes_read"]+=spent
-    coverage["literal_prefixes"]=files
+            hits.append((row["path"], line, sample, tuple(tokens), -priority(row)[0]))
+    coverage["bytes_read"] += spent
+    coverage["literal_prefixes"] = files
     if not hits:
         return []
+
     def score(hit):
-        path,_,text,tokens,related=hit
-        weight=sum((30 if t.startswith("0x") else 10)/freq[t]**.5 for t in tokens)
+        path, _, text, tokens, related = hit
+        weight = sum((30 if t.startswith("0x") else 10) / freq[t] ** 0.5 for t in tokens)
         if nums and hex(nums[0]) in tokens:
-            weight+=14
-        if re.search(r"\b(?:localparam|parameter|define|assign)\b",text):
-            weight+=4
-        return weight+min(related,3)*5
-    out=[]
-    counts=Counter()
-    for path,line,text,tokens,_ in sorted(hits,key=score,reverse=True):
-        if counts[path]>=2:
+            weight += 14
+        if re.search(r"\b(?:localparam|parameter|define|assign)\b", text):
+            weight += 4
+        return weight + min(related, 3) * 5
+
+    out = []
+    counts = Counter()
+    for path, line, text, tokens, _ in sorted(hits, key=score, reverse=True):
+        if counts[path] >= 2:
             continue
-        counts[path]+=1
-        out.append(dict(kind="literal",file=path,line=line,matched=list(tokens)[:6],detail=text[:220]))
-        if len(out)==6:
+        counts[path] += 1
+        out.append(
+            dict(kind="literal", file=path, line=line, matched=list(tokens)[:6], detail=text[:220])
+        )
+        if len(out) == 6:
             break
     return out

@@ -1,4 +1,5 @@
 """Verify centered, byte-bounded snippets without relying on a simulator."""
+
 from contextlib import closing
 import json
 import os
@@ -24,10 +25,15 @@ class SnippetWindow(unittest.TestCase):
         db = root / "test.db"
         with closing(sqlite3.connect(str(db))) as conn:
             conn.executescript(catalog.TABLES + "PRAGMA user_version=9021;")
-            conn.executemany("INSERT INTO meta VALUES (?,?)", [
-                ("root", str(root)), ("schema", catalog.SCHEMA), ("state", "ready")])
-            conn.execute("INSERT INTO src(id,path,lang,mtime,size,lines,tier) "
-                         "VALUES(1,'window.v','sv',?,?,?,'units')", (st.st_mtime_ns, len(data), count))
+            conn.executemany(
+                "INSERT INTO meta VALUES (?,?)",
+                [("root", str(root)), ("schema", catalog.SCHEMA), ("state", "ready")],
+            )
+            conn.execute(
+                "INSERT INTO src(id,path,lang,mtime,size,lines,tier) "
+                "VALUES(1,'window.v','sv',?,?,?,'units')",
+                (st.st_mtime_ns, len(data), count),
+            )
             conn.executemany("INSERT INTO loc VALUES(1,?,?)", offsets)
             conn.commit()
         self.r = Reader(db)
@@ -38,7 +44,7 @@ class SnippetWindow(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(out, ensure_ascii=False).encode("utf-8")), 11000)
         if out["text"]:
             numbers = [int(item.split("  ", 1)[0]) for item in out["text"].split("\n")]
-            self.assertEqual(numbers, list(range(out["start_line"], out["end_line"]+1)))
+            self.assertEqual(numbers, list(range(out["start_line"], out["end_line"] + 1)))
             self.assertIn(line, numbers)
         return out
 
@@ -56,7 +62,7 @@ class SnippetWindow(unittest.TestCase):
     def test_encoded_budget_balances_contiguous_rows(self):
         for token in ("逻辑", "🟦", 'A"\\', "x\t"):
             with self.subTest(token=token):
-                data = ((token*180 + ";\n") * 1100).encode("utf-8")
+                data = ((token * 180 + ";\n") * 1100).encode("utf-8")
                 self.index(data)
                 out = self.query(540, 512)
                 self.assertTrue(out["truncated"])
@@ -68,12 +74,12 @@ class SnippetWindow(unittest.TestCase):
                 self.assertEqual(self.query(1100, 512)["end_line"], 1100)
 
     def test_long_physical_line_and_sparse_skip(self):
-        huge = ("🟦"*800000 + "\r\n").encode("utf-8")
+        huge = ("🟦" * 800000 + "\r\n").encode("utf-8")
         data = b"first\n" + huge + b"third\nfourth"
-        for positions in ((), ((1,0), (3,len(huge)+6))):
+        for positions in ((), ((1, 0), (3, len(huge) + 6))):
             self.index(data, positions)
             out = self.query(2, 2)
-            self.assertEqual(out["text"], "1  first\n2  " + "🟦"*400 + "\n3  third\n4  fourth")
+            self.assertEqual(out["text"], "1  first\n2  " + "🟦" * 400 + "\n3  third\n4  fourth")
             self.assertTrue(out["truncated"])
             self.assertEqual(out["clipped_lines"], 1)
             self.assertEqual(self.query(4, 1)["text"], "3  third\n4  fourth")

@@ -27,14 +27,14 @@ class HintTests(unittest.TestCase):
             "uvm_phase phase;",
             "import uvm_pkg::*;",
             "\x60uvm_do_on(tx, seqr)",
-            "\x60include \"uvm_macros.svh\"",
-            "\x60include /* OK */ \"vendor/uvm_macros.svh\"",
-            "\x60include \"vendor\\uvm_macros.svh\"",
+            '\x60include "uvm_macros.svh"',
+            '\x60include /* OK */ "vendor/uvm_macros.svh"',
+            '\x60include "vendor\\uvm_macros.svh"',
             "p[i].mon.ap /* gap */ . connect (sb.in);",
-            "obj = T # (A,B) :: type_id :: create(\"x\");",
-            "config_db #(int)::set(this, \"\", \"x\", value);",
+            'obj = T # (A,B) :: type_id :: create("x");',
+            'config_db #(int)::set(this, "", "x", value);',
             "function void env#(T)::build_phase(input P p);",
-            "initial run_test (\"t\");",
+            'initial run_test ("t");',
             "start_item(req);",
             "covergroup counts; endgroup",
             "interface pins; clocking cb @(posedge clk); endclocking endinterface",
@@ -44,20 +44,20 @@ class HintTests(unittest.TestCase):
 
     def test_false_positive_guards(self):
         for source in (
-            'module m; // import uvm_pkg::*;\r\nendmodule',
-            '/* class A;\n`uvm_info\n ap.connect(x) */ module m; endmodule',
-            '/* unterminated class Foo extends uvm_env;',
+            "module m; // import uvm_pkg::*;\r\nendmodule",
+            "/* class A;\n`uvm_info\n ap.connect(x) */ module m; endmodule",
+            "/* unterminated class Foo extends uvm_env;",
             '"unfinished class Foo extends uvm_env;\\',
             'initial $display("a \\"class Fake\\" uvm_pkg::*");',
             'initial $display("uvm_macros.svh");',
             'string header = "\x60include \\"uvm_macros.svh\\"";',
-            'u i(.connect(data), .run_test(go), .write(w));',
-            'module my_uvm_wrapper(input logic class_valid); endmodule',
-            'interface plain_if; logic ready; endinterface',
-            'module m; wire \\class.uvm_reset ; endmodule',
-            'module m; logic signed class_count; endmodule',
-            b'uvm_error\x00binary',
-            b'',
+            "u i(.connect(data), .run_test(go), .write(w));",
+            "module my_uvm_wrapper(input logic class_valid); endmodule",
+            "interface plain_if; logic ready; endinterface",
+            "module m; wire \\class.uvm_reset ; endmodule",
+            "module m; logic signed class_count; endmodule",
+            b"uvm_error\x00binary",
+            b"",
         ):
             with self.subTest(source=source):
                 self.assertFalse(self.probe(source))
@@ -65,7 +65,9 @@ class HintTests(unittest.TestCase):
     def test_extension_and_encoding(self):
         for ext in (".sv", ".SVH", ".svi", ".vh", ".V"):
             with self.subTest(ext=ext):
-                self.assertTrue(self.probe(b"\xef\xbb\xbf// \xff\r\nclass Test;", "mixed case" + ext))
+                self.assertTrue(
+                    self.probe(b"\xef\xbb\xbf// \xff\r\nclass Test;", "mixed case" + ext)
+                )
         self.assertFalse(self.probe("class Test;", "ignored.rb"))
         self.assertFalse(likely(self.root / "missing.sv", 16))
 
@@ -73,7 +75,7 @@ class HintTests(unittest.TestCase):
         marker = b"class Example;"
         self.assertTrue(self.probe(marker + b" " * HEAD_BYTES))
         self.assertFalse(self.probe(b" " * HEAD_BYTES + marker))
-        self.assertFalse(self.probe(b"/*" + b" " * (HEAD_BYTES-30) + marker + b" " * 100 + b"*/"))
+        self.assertFalse(self.probe(b"/*" + b" " * (HEAD_BYTES - 30) + marker + b" " * 100 + b"*/"))
 
     def test_read_cap_and_size_limits(self):
         class Probe(io.BytesIO):
@@ -86,7 +88,7 @@ class HintTests(unittest.TestCase):
         with patch.object(Path, "open", side_effect=lambda *a, **kw: Probe(b"uvm_pkg::x")) as op:
             for ext, limit in ((".v", V_MAX_BYTES), (".sv", SV_MAX_BYTES)):
                 path = self.root / ("large" + ext)
-                self.assertFalse(likely(path, limit+1))
+                self.assertFalse(likely(path, limit + 1))
                 self.assertFalse(likely(path, 0))
                 op.assert_not_called()
                 self.assertTrue(likely(path, limit))

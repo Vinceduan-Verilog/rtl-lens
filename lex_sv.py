@@ -1,4 +1,5 @@
 """Line-preserving lexical tokens. No preprocessing and no code execution."""
+
 import re
 
 # Expressions in facts can contain spaces inserted by token rendering.
@@ -17,7 +18,8 @@ _expr_word = re.compile(
     # Members, scoped names and cast types are not local base signals.
     r"|(?:\.|::)\s*[a-zA-Z_][a-zA-Z0-9_$]*"
     r"|(?<![a-zA-Z0-9_$'\x60])(?P<name>[a-zA-Z_][a-zA-Z0-9_$]*)"
-    r"(?![a-zA-Z0-9_$]|\s*::|\s*'\s*[(\{])", re.DOTALL
+    r"(?![a-zA-Z0-9_$]|\s*::|\s*'\s*[(\{])",
+    re.DOTALL,
 )
 _UNKNOWN = re.compile(r"[xXzZ?]")
 
@@ -31,15 +33,18 @@ def identifiers(expr):
 
 def has_xz_literal(expr):
     """Check numeric digits only. A question mark in a based value denotes Z."""
-    return "'" in expr and any(m["literal"] and _UNKNOWN.search(m["literal"])
-                               for m in _expr_word.finditer(expr))
+    return "'" in expr and any(
+        m["literal"] and _UNKNOWN.search(m["literal"]) for m in _expr_word.finditer(expr)
+    )
+
 
 _token = re.compile(
     r'\s+|//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*"'
-    r'|\\[^\s]+|[\x60$A-Za-z_][A-Za-z0-9_$]*'
+    r"|\\[^\s]+|[\x60$A-Za-z_][A-Za-z0-9_$]*"
     r"|(?:[0-9][0-9_]*'[sS]?[bBoOhHdD][a-fA-F0-9xXzZ_?]+|'[01xXzZ]|'[sS]?[bBoOhHdD][a-fA-F0-9xXzZ_?]+|[0-9][0-9_]*)"
-    r'|<<<|>>>|===|!==|::|<=|>=|==|!=|\+\+|--|&&|\|\||<<|>>|->|\+=|-=|\*=|/=|%=|\^=|&=|\|=|\+:|-:|.',
-    re.DOTALL)
+    r"|<<<|>>>|===|!==|::|<=|>=|==|!=|\+\+|--|&&|\|\||<<|>>|->|\+=|-=|\*=|/=|%=|\^=|&=|\|=|\+:|-:|.",
+    re.DOTALL,
+)
 
 
 def tokenize(text):
