@@ -496,6 +496,10 @@ class Reader:
             from debug_start import investigate
 
             result = investigate(self, **kwargs)
+        elif tool == "cycle_trace":
+            from cycles import trace
+
+            result = trace(self, **kwargs)
         elif tool == "search_file":
             from source_search import search
 
@@ -520,9 +524,24 @@ class Reader:
             }[tool](**kwargs)
         from freshness import evidence
 
+        if tool in ("snippet", "debug_start"):
+            from cycles import hint
+
+            try:
+                candidate = hint(self, tool, kwargs, result)
+            except (OSError, ValueError):
+                # A secondary source check cannot invalidate the primary excerpt.
+                candidate = None
+            if candidate:
+                field = "cycle_context" if candidate.get("outside_excerpt") else "cycle_hint"
+                result[field] = candidate
         result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
         if result["freshness"]["status"] == "stale":
             result.pop("width_hint", None)
+            result.pop("cycle_hint", None)
+            result.pop("cycle_context", None)
+            if tool == "cycle_trace":
+                result.update(steps=[], checks=[], status="stale")
             result["next"] = (
                 "Source metadata changed. Rebuild or refresh the index before relying on this answer."
             )

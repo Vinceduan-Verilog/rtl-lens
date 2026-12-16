@@ -1,8 +1,8 @@
-# RTL Lens 0.10.0 使用指南
+# RTL Lens 0.11.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
-在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 15 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 16 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 ## Linux 快速开始
 
@@ -170,7 +170,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 
 ## 托管工具速查
 
-下面这 6 项只在服务启动带 `--root` 时出现。另有 9 项通用查询。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
+下面这 6 项只在服务启动带 `--root` 时出现。另有 10 项通用查询。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
@@ -183,7 +183,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 
 ## 可选的手动建库和只读模式
 
-已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 9 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
+已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 10 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
 
 ### 手动验证样例
 
@@ -285,12 +285,26 @@ claude mcp get rtl-lens-ro
 
 每行一个 UTF-8 JSON 消息，正文最多 1 MiB。无效请求或超限返回 `-32600`，无法解析的 JSON 返回 `-32700`。超长行会读到行尾，下一条请求可以继续。详见 [JSON-RPC 错误码](https://www.jsonrpc.org/specification#error_object)。初始化必须单独发送。仅当已经协商 [MCP 2025-03-26](https://modelcontextprotocol.io/specification/2025-03-26/basic) 时接受非空请求数组，通知不产生回复。[2025-06-18 起移除了批处理](https://modelcontextprotocol.io/specification/2025-06-18/changelog)。
 
-## 9 个通用查询工具
+## 跨周期追踪
+
+遇到“第一次正常，连续传输才出错”这类问题，先区分三个时刻。源端何时把条目送入寄存器，队列指针何时推进，下游何时真正接收。反压期间，这三件事可能分属不同的周期。
+
+不知道信号名时直接用 `debug_start`。它会在靠前的至多 4 个 `full` 模块里寻找条件相同、下标不同的位图更新。没有限定文件或模块时，还会尝试核对首个候选在同一父模块下有具名端口连线的一个相邻模块。`via_binding` 给出涉及的端口连线，需结合实例核对。被采样的模块可能与故障无关。
+
+例如，组合逻辑从忙位图取反得到空闲位图，接收末拍时把当前队首的对应位置 1。时序逻辑却在同一条件下清除暂存编号对应的忙位。`cycle_hint` 会标出组合写入、时序写入、使能条件和能找到的捕获或推进操作。先问两个编号在该沿前是否相同，再问被提前放行的槽是否仍有未消费的数据。如果两者总相同，或另有仲裁禁止重用，单凭下标差异无法认定故障。
+
+- `snippet.cycle_hint` 只引用返回窗口中的行。相关证据超出窗口时，单列为 `cycle_context`，按 `outside_excerpt` 中的行号补看源码。截断或过期时可能没有提示。`--debug-budget 0` 只关闭进度提醒，保留静态线索。
+- 知道信号名后，调用 `cycle_trace(module="byte_stage", signal="full_q", depth=4, limit=12)`。使用基础标识符，模块需有唯一的 `full` 定义。`depth` 允许 1 至 8，按驱动路径计数，组合赋值也占深度。`limit` 允许 1 至 24。跨模块先用 `signal` 查连线，再从相关模块单独追踪。
+- 在 [byte_stage](example/rtl/byte_stage.sv#L15-L25) 中，检查 `full_q <= in_valid` 的复位和 `in_ready` 条件。`NBA E0- -> E0+` 表示非阻塞赋值在当地采样沿读旧值，随后更新目标。上游的 `E-1` 表示需要核对前一个沿。遇到使能关闭，寄存器可能保持更久。`clock_change` 或 `unaligned` 表示无法继续对齐时钟。实际传输时刻仍要看复位、握手和停顿。
+- 顺着 `steps` 核对右值、读下标、写下标与控制条件。`checks` 最多给出两项下标核对建议。先看 `status`、`stops` 和 `coverage.partial`。单次显式查询最多查 48 个名称，每个名称最多取 24 条写入，最多读 24 页源码，每页 128 行。大模块、反馈、复杂宏、generate 和不完整的过程块都可能缺少路径。`no_local_driver` 只表示没有找到本地驱动。
+
+## 10 个通用查询工具
 
 命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
+| cycle_trace | `{"module":"byte_stage","signal":"full_q","depth":4,"limit":12}` | 在单个 full 模块内检查跨时钟沿的数据、下标、使能和反馈 |
 | debug_start | `{"symptom":"下游反压后卡死"}` | 从症状、日志、断言定位候选信号和相关验证代码，选填 terms、module、file、limit 和显式字节范围 |
 | overview | `{}` | 按语言统计文件、行数，列出问题样例 |
 | find | `{"kind":"instance","scope":"stream_top"}` | 按精确名称、名称星号通配、作用域或文件定位。还可用 module、port、bind、generate、guard、define、include 等 |
@@ -338,11 +352,12 @@ python3 -I -B lens.py query --db "$DB" overview top=stream_top depth=3 format=ma
 python3 -I -B lens.py query --db "$DB" find kind=port 'name=*ready*'
 python3 -I -B lens.py query --db "$DB" search_file '{"text":["mid_ready","out_ready"],"contains":"rtl/"}'
 python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready depth=7 --json
+python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full_q
 ```
 
 `--client` 支持 [claude](https://code.claude.com/docs/en/mcp)、[codex](https://developers.openai.com/codex/mcp/)、[cursor](https://cursor.com/docs/context/mcp)、[gemini](https://geminicli.com/docs/tools/mcp-server/) 和 `all`。输出使用当前解释器和脚本的绝对路径。配置只包含库路径及可选的根目录。使用清单、脚本目录或升档规则时，在客户端的 `args` 里追加与注册相同的参数，再核对 `index_status.selection`。需要 Claude Code 一键注册时继续用 `register_claude.py`。
 
-`query` 不启动模型，支持 9 个只读服务工具及 `project_files`、`search_file`。参数可用单个 JSON 对象，也可用多个 `key=value`。布尔值写 `true`、`false`，普通字符串按字面保留。`--json` 输出单行 JSON，默认格式化。导出 Markdown 树时去掉 `--json`，重定向前请确认目标文件可覆盖。过期时保留 JSON 告警。
+`query` 不启动模型，支持 10 个只读服务工具及 `project_files`、`search_file`。参数可用单个 JSON 对象，也可用多个 `key=value`。布尔值写 `true`、`false`，普通字符串按字面保留。`--json` 输出单行 JSON，默认格式化。导出 Markdown 树时去掉 `--json`，重定向前请确认目标文件可覆盖。过期时保留 JSON 告警。
 
 ### 先看覆盖范围
 
@@ -373,4 +388,4 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready 
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.10.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.11.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

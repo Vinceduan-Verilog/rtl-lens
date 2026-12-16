@@ -257,7 +257,8 @@ class Integration(unittest.TestCase):
         )
         replies = [json.loads(s)["result"] for s in result.splitlines()]
         self.assertEqual(replies[0]["protocolVersion"], "2025-06-18")
-        self.assertEqual(len(replies[1]["tools"]), 9)
+        self.assertEqual(len(replies[1]["tools"]), 10)
+        self.assertIn("cycle_trace", {tool["name"] for tool in replies[1]["tools"]})
         self.assertIn("debug_start", {t["name"] for t in replies[1]["tools"]})
         self.assertIn("emit_stage.rb", replies[2]["content"][0]["text"])
         self.assertTrue(replies[3]["isError"])

@@ -14,7 +14,7 @@ Claude 负责提出假设、选择搜索词、追踪上下游，再用代码或�
 
 1. **查入口。** Claude 检查 `index_status` 和 `overview`，必要时先建库。调用 `debug_start` 时可以只给 `{"symptom":"下游反压时接收端偶尔少一拍数据"}`。如果工程使用 `push`、`pop` 或 `credit`，Claude 可以从源码推断并加入 `terms`，用新的线索重试。
 2. **对准采样点。** 查看 `signals` 中的端口、寄存器和赋值。对于样例，先用 `snippet` 查看 [两个流水级的实际端口连接](example/rtl/stream_top.sv#L15-L25)。在需要跨模块追踪时，依次对 `stream_top.sv` 和 `byte_stage.sv` 的实际相对路径调用 `index_focus`，深度选 `full`。每个任务结束后再查。
-3. **核对赋值和使能。** 在[状态更新](example/rtl/byte_stage.sv#L19-L25)与[数据写入](example/rtl/byte_stage.sv#L27-L31)处检查时钟和条件。`signal` 可以从选中的寄存器查驱动，设置 `readers=true` 查谁使用了它。上游追踪遇到时序边界会停止，必要时再从右值或使能信号发起下一次查询。
+3. **核对赋值和使能。** 在[状态更新](example/rtl/byte_stage.sv#L19-L25)与[数据写入](example/rtl/byte_stage.sv#L27-L31)处检查时钟和条件。`signal` 可以从选中的寄存器查驱动，设置 `readers=true` 查谁使用了它。上游追踪遇到时序边界会停止。接着查 `cycle_trace(module="byte_stage", signal="full_q")`，检查更新条件和使能反馈。若 `debug_start` 返回了 `cycle_hint`，先核对它引用的组合下标与时序下标在同一沿前是否可能不同。详见[跨周期追踪](GUIDE.md#跨周期追踪)。
 4. **独立核对验证环境。** 使用 `uvm` 的 `connect` 和 `send` 查询，再检查 [monitor 写出](example/tb/stream_pkg.sv#L21-L24)与 [scoreboard 连接](example/tb/stream_pkg.sv#L59-L61)。样例只展示静态关系，没有真实总线采样逻辑，不能证明 monitor 在某拍是否漏采。
 
 ## 哪个周期能区分两种 RTL 实现？

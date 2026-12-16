@@ -51,7 +51,7 @@ def main():
         try:
             init = c.initialize()
             print("MCP", init, flush=True)
-            if init["tools"] != 15 or c.call("index_status")["state"] != "empty":
+            if init["tools"] != 16 or c.call("index_status")["state"] != "empty":
                 raise RuntimeError("Unexpected tools or initial state")
             c.build("index_refresh", 60)
             diag = c.call("debug_start", symptom="Downstream backpressure stalls the pipeline")

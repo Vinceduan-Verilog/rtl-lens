@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.11.0
+
+- Start with a symptom. `debug_start` can flag a mismatch between the index advertised as free and the one released at the clock edge. Verify the conditions, index history and cited lines in `cycle_hint`.
+- For a known register, try `cycle_trace(module="byte_stage", signal="full_q")` on a `full` index. Examine data, selectors and enables across local edges. Relative edges are hypotheses. Stalls, resets and unrelated clocks require waveform checks.
+- Reuse schema 7 indexes from 0.7.0 through 0.10.0. Restart the server and add `cycle_trace` to any explicit client tool list. See the [guide](GUIDE.md#跨周期追踪) and [tests](VALIDATION.md).
+
 ## Version 0.10.0
 
 - `debug_start` ranks sampled packing operations, address steps and conditional mask clears against symptoms such as zeroed bytes, block misalignment and stalled queues.
@@ -132,7 +138,7 @@ Filelist entries are relative to the project root by default. Pass `--paths list
 | Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
 | Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
 
-Managed mode exposes **15 tools**. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+Managed mode exposes **16 tools**. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
 
 - **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.
@@ -142,7 +148,7 @@ In one 0.9.0 run, a synthetic top with 3.5 million lines and one million explici
 
 ## Read-only mode
 
-For a fixed snapshot, build a separate database and expose nine query tools. The manual `index` command defaults to full detail. Select `--mode units` explicitly on large designs.
+For a fixed snapshot, build a separate database and expose ten query tools. The manual `index` command defaults to full detail. Select `--mode units` explicitly on large designs.
 
 ```bash
 cd "$TOOL/example"

@@ -76,7 +76,8 @@ class Workflows(unittest.TestCase):
                 {"tools", "resources", "prompts"}.issubset(init["result"]["capabilities"])
             )
             tools = {s["name"]: s for s in listing["result"]["tools"]}
-            self.assertEqual(len(tools), 9)
+            self.assertEqual(len(tools), 10)
+            self.assertEqual("outputSchema" in tools["cycle_trace"], modern)
             self.assertEqual("outputSchema" in tools["signal"], modern)
             for spec in tools.values():
                 self.assertEqual("title" in spec, modern)

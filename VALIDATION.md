@@ -1,6 +1,37 @@
-# RTL Lens 0.10.0 测试与复现
+# RTL Lens 0.11.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.11.0 跨周期状态追踪
+
+2026-12-16 在 Windows x86-64、Python 3.12.10 上运行 `python -I -B selftest.py --all`，325 项中 321 项通过，4 项 Linux 专项跳过。[Ubuntu CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) 单独检查这些路径。自检通过 stdio 核对 16 个托管工具。已有 schema 7 数据库无需重建。
+
+### 如何检查一次追踪
+
+在仓库根目录运行以下命令。测试使用临时目录和合成 RTL。
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_cycle*.py' -v
+python3 -I -B selftest.py --all
+```
+
+- [单模块追踪](tests/test_cycle_walk.py) 检查非阻塞赋值、使能反馈、不同的时钟和有界输出。
+- [下标比较](tests/test_cycle_compare.py) 检查捕获、指针推进和释放，排除互斥分支、不同的时钟以及同一行上的无关赋值。
+- [查询集成](tests/test_cycles.py) 检查模块范围、文件变化、窗口外证据和索引深度。先确认 `cycle_hint` 的相关行可见，再检查 `cycle_context.outside_excerpt` 能否引导补查。
+
+另用预先固定的 11 个合成文件、14 个模块做本地回放。显式查询在 4 个目标样例中全部给出线索，在 5 个对照中均未提示。只看证据完整落入摘录的样例，`snippet` 在 3 个目标中全部提示，5 个对照均未提示。窗口不完整的一个目标单独核对窗口外行号。这些样例用于开发迭代，数字只衡量静态证据返回情况。模型能否定位故障需要另测。
+
+### 百万条无关驱动
+
+Windows 上将 stdio 服务限定在一个逻辑处理器。单文件、单模块 1,000,153 行，包含 100 万条无关驱动。一次 `full` 建库 36.50 秒，数据库约 117 MiB，服务累计峰值工作集 64.56 MiB。在同一进程内依次查询，未清缓存。
+
+| 请求 | 单次耗时 | JSON-RPC 响应字节 |
+|---|---:|---:|
+| 追踪目标位图 | 112.83 ms | 5,290 |
+| 默认窗口摘录 | 51.00 ms | 2,505 |
+| 追踪无本地驱动的名称 | 16.20 ms | 1,874 |
+
+第一项读取两页源码，返回三个相对采样沿及下标差异，并标注 `coverage.partial=true`。第二项指出需另查的窗口外行号。第三项返回 `no_local_driver`。以上为单次合成负载测量，不含模型推理时间。尚未覆盖真实的多十亿行工程。
 
 ## 0.10.0 检索与位宽提示
 
