@@ -1,6 +1,57 @@
-# RTL Lens 0.7.0 测试与复现
+# RTL Lens 0.8.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.8.0 回归
+
+2026-12-16 在 Windows x86-64、Python 3.12.10、SQLite 3.49.1 上执行 `python -I -B selftest.py --all`。共 228 项，224 项通过，4 项 Linux 专项跳过。[Ubuntu 24.04 CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) 另行执行全部测试、复跑 Linux 专项并要求无跳过，还会通过 stdio 验证 1 万例化的托管索引。
+
+新增回归核对同类型实例间的路径隔离、上下游方向、寄存器停止条件、复杂端口和预算中断、多窗口合并、越界与截断、搜索分页、任务采样、数字干扰、局部写入点和字节范围的边界。下方[公开 RTL 回归](#公开-rtl-回归)的两个宏配置与三项追线核对均已复跑，结果一致。
+
+### 症状检索
+
+两个脚本仅用标准库。准备下方固定提交的原始 LF 格式 `picorv32.v` 和 0.7.0 源码目录。在 0.8.0 仓库根目录运行，每份输入都校验 SHA-256。只在可信的本地版本之间切换 `--lens`，它指定将启动的服务器代码。
+
+```bash
+PICO=/path/to/picorv32.v
+OLD=/path/to/rtl-lens-0.7.0
+for script in dev/retrieval.py dev/holdout.py; do
+  python3 -I -B "$script" "$PICO" --lens "$OLD"
+  python3 -I -B "$script" "$PICO"
+done
+```
+
+每题从 `full` 索引出发，通过真实 stdio 只调用一次 `debug_start(symptom=题面)`。题面为假设现象。没有模型、仿真、工具追问或额外关键词。每格为 0.7.0 → 0.8.0 命中题数，各组均为 8 题。
+
+| 题组与命中判据 | 前 1 | 前 3 | 前 8 |
+|---|---:|---:|---:|
+| [开发题](dev/retrieval.py)的模块或 UVM 方法范围 | 5 → 8 | 5 → 8 | 6 → 8 |
+| 开发题的候选信号或指定 UVM 语句 | 3 → 7 | 3 → 8 | 5 → 8 |
+| [预留题](dev/holdout.py)的文件和模块 | 5 → 6 | 6 → 7 | 6 → 7 |
+| 预留题再要求精确信号 | 1 → 1 | 1 → 1 | 2 → 2 |
+| 预留题再要求语句起始行 | 1 → 1 | 1 → 1 | 2 → 2 |
+
+开发题参与了排序迭代，含示例工程和 PicoRV32 各 4 题。预留题在查看新版结果前先固定题面、判据和旧版基线，等生产代码提交 `27e6e45` 后评测。预留的是问题，设计仍来自相同的两个工程。预留题中只有两个示例题命中具体信号。其余 6 道 PicoRV32 题两版都未在前 8 项命中确切目标。新增的模块命中是迭代乘法器，候选集中在等待和计数，遗漏了高低半选择。后续两个脚本都作为公开回归。这些小样本只能衡量首轮候选质量，无法推断模型的根因定位准确率。
+
+### 大文件复测
+
+同机单次合成测试，命令为 `python -I -B mcp_bench.py --instances 1000000 --files 1023`。共 1,025 个文件，单个顶层 59.13 MiB、3,500,003 行、1,000,000 处例化。工作集是服务进程累计峰值，主库不含日志和临时文件。
+
+| 操作 | 用时 | 工作集峰值 | 主库 |
+|---|---:|---:|---:|
+| 首建 units | 5.602 s | 21.39 MiB | 0.43 MiB |
+| 顶层升到 map | 25.604 s | 67.89 MiB | 163.59 MiB |
+| 顶层升到 full | 53.846 s | 67.89 MiB | 561.13 MiB |
+| 叶模块升到 full | 0.016 s | 67.89 MiB | 561.13 MiB |
+| 刷新并复用全部文件 | 0.525 s | 67.89 MiB | 561.13 MiB |
+
+两页查到末端实例 72.38 ms，按类型汇总 3.59 ms，核对最后一个实例的两条连接 5.18 ms。与下方 0.7.0 单次记录相比，末端检索略快，建库和升档耗时较长。缓存、磁盘与并发负载未隔离。其余文件很小，不能据此推算上千个不同的百万行文件或内网共享盘的表现。
+
+### 设计参考
+
+- [naja-scope 的逻辑锥遍历](https://github.com/keplertech/naja-scope/blob/2c8717b01f735d3ffafddec4096f74baee0c9de6/src/naja_scope/cone.py#L217) 提示在实例路径与时序边界处明确停止条件。这里基于源码索引，保留 `stops` 和 `needs_full`。
+- [Serena 的搜索上下文](https://github.com/oraios/serena/blob/15c49a362957deeb31adacabe482ec1e32b1667c/src/serena/tools/file_tools.py#L315-L335) 和 [TraceWeave 的证据输出](https://github.com/gokeshenzhen/TraceWeave/blob/2b3d133da7a73a331003eaea8710f62d8bf9abc6/src/evidence_output.py#L26-L69) 启发了搜索附近行、合并重复片段和显式报告缺口。
+- [pyslang-mcp 的 Skill](https://github.com/ariklapid/pyslang-mcp/blob/3effff5b547bd9424bab138f0a17a84eb89f0568/skills/pyslang-verilog-context/SKILL.md#L48-L79)、[AXI 检查 Skill](https://github.com/RuihongY/axi-compliance-skill/blob/d87d067cbeacee0ef72f20a57572dcaab0631b01/axi4-full-compliance/SKILL.md#L18-L36) 和 [wavepeek 的 Skill](https://github.com/kleverhq/wavepeek/blob/cf0b5acb3d0947be74d5b43b9f0cf3d9fa2f786c/skills/wavepeek/SKILL.md#L12-L31) 提供了按问题取证、核对实际握手及缩小波形窗口的思路。参见[本项目工作流](skills/rtl-lens/SKILL.md)。以上工具均无需安装。
 
 ## 0.7.0 回归与性能
 

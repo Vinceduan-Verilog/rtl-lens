@@ -8,7 +8,14 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
-## 0.7.0 新增
+## 0.8.0 新增
+
+- 只描述现象时，`debug_start` 把候选测试任务、检查行、UVM 连接和 RTL 更新点放在一起。遇到错误地址等延迟上报的值，可沿 `rhs_update` 先核对当初保存了什么。提供起始地址、长度和每拍字节数后，还能核算 4 KiB 边界。
+- 已知两个端点时，`signal` 可以一次查一条跨实例组合路径。对示例工程调用 `signal(module="stream_top", signal="in_ready", to_signal="out_ready", depth=8, limit=40)`，六步经过 `u_first` 和 `u_second`。路径只表示源码上的依赖。
+- `search_file` 支持随命中返回邻近行。`snippet` 一次可查看同一文件的六处位置，重叠区域只返回一次。配套 [Skill](skills/rtl-lens/SKILL.md) 提醒 Claude 对照握手、ID 与状态更新时刻。
+- 从 0.7.0 升级可直接复用原库和分档设置，更新工具路径后重启 MCP 服务即可。托管模式仍提供 15 个工具。参见[调用示例](GUIDE.md#用几个检查点验证假设)和[两组检索结果与局限](VALIDATION.md#症状检索)。
+
+## 0.7.0 功能回顾
 
 - 在命令行用 `doctor` 检查环境，生成 Claude Code、Codex、Cursor 或 Gemini CLI 的 stdio 配置。用 `query` 在不启动模型的情况下查看同一份结果。
 - `overview` 显示覆盖范围与无法解析的实例。也可以按模块看端口、参数、例化和时钟事件，按文件看大纲，按顶层导出 Markdown 树。
@@ -33,7 +40,7 @@ Claude 可以先调用 `debug_start`，唯一必填项是 `symptom`。工具查�
 
 > 读寄存器 0x23A0 时，预期值和实际值只差一位。请先找地址定义和读回检查，解释差异属于哪个字段，然后查这个字段在哪里更新。区分源码能证明的行为和需要波形确认的时序。
 
-`debug_start` 能把十六进制地址与源码中不同位宽、带前导零或下划线的同值常量关联起来。它还会寻找测试参数中的十进制数。数字相同可能只是巧合，先检查命中的场景。若需要扩大搜索，可让 Claude 用 `search_file` 省略 `file`，在已索引的 HDL 文件间分页查找字面串。`snippet` 允许请求前后各 512 行，按字节预算保留以目标行为中心的连续片段。
+`debug_start` 能把十六进制地址与源码中不同位宽、带前导零或下划线的同值常量关联起来。它还会寻找测试参数中的十进制数。数字相同可能只是巧合，先检查命中的场景。若需要扩大搜索，可让 Claude 用 `search_file` 省略 `file`，在已索引的 HDL 文件间分页查找字面串。单点 `snippet` 允许请求前后各 512 行，按字节预算保留以目标行为中心的连续片段。
 
 `find(kind="module", name="*")` 可列出模块。`search_file` 会对较大的请求自动分页，单页最多 40 条。请勿将真实工程、缓存库或会话记录放进公开仓库。
 
@@ -76,7 +83,7 @@ umask 077
 TOOL="$PWD"
 cd "$TOOL/example"
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example-v07.db" \
+  --db "$HOME/.cache/rtl-lens/example-v08.db" \
   -f design.f --scripts scripts
 claude mcp get rtl-lens
 claude
@@ -93,7 +100,7 @@ claude
 ```bash
 cd /path/to/soc
 python3 -I -B "$TOOL/register_claude.py" \
-  --db "/local_scratch/$USER/rtl-lens/soc-v07.db" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v08.db" \
   -f sim/soc.f --source uvm --scripts generators
 ```
 
@@ -111,7 +118,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 
 托管模式提供 **15 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
-0.7.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时74.55 ms。顶层从 `map` 升到 `full` 用时 52.64 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
+0.8.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 72.38 ms。顶层从 `map` 升到 `full` 用时 53.85 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 
 ## 使用边界
 

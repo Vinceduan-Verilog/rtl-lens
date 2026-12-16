@@ -1,4 +1,4 @@
-# RTL Lens 0.7.0 使用指南
+# RTL Lens 0.8.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -6,11 +6,13 @@
 
 ## Linux 快速开始
 
+从 0.7.0 升级时保留原数据库，确认客户端指向新代码后重启服务。以下版本化的文件名用于新建示例库，复用时保留旧路径。
+
 从 0.6.0 迁移时，格式 7 的库仍可查询。完整刷新一次可记录覆盖范围和未解析实例。已复用的旧文件缺少新增参数和过程事实，模块卡片会明确标注。需要全部新事实时换路径按所需档位建库，手动模式也可使用 `--rebuild`。
 
 需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。
 
-**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 起使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v07`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
+**从 0.5.1 或更早版本升级时，请更换 `--db` 路径。** 0.6.0 起使用格式 7，旧库里可能有常量产生的假连线和虚接口产生的重复定义。托管模式和手动模式都会拒绝旧格式，`--rebuild` 也不能跨格式升级。保留旧库可用于回退。已有同名服务时，给下面的注册命令加 `--name rtl-lens-v08`，重连后指定新服务执行 `index_refresh`。旧库的升档选择不会自动迁移，必要时用 `--detail` 或 `index_focus` 补回。
 
 ### 1. 自检
 
@@ -28,7 +30,7 @@ python3 -I -B "$TOOL/selftest.py" --all
 
 ```bash
 cd /path/to/soc
-DB="/local_scratch/$USER/rtl-lens/soc-v07.db"
+DB="/local_scratch/$USER/rtl-lens/soc-v08.db"
 python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
   -f sim/soc.f --source uvm --scripts generators
 claude mcp get rtl-lens
@@ -57,6 +59,44 @@ claude
 - Claude 可以自行从协议、报错或代码中提取项目用语，传入 `terms`，如 `"grant token fifo"`。也可以用 `module` 指定模块名，或用 `file` 指定已索引 HDL 的准确相对路径，`limit` 取 1 到 12，默认 8。工具本身只读源码和索引。返回的 `signals` 是带理由的候选，`evidence` 给出验证环境或报错位置，`checks` 是待验证的排查建议。
 - 为避免每次都全库扫描，默认考察最多 4096 个声明，补充精确名称查找，再选最多 24 个模块或接口。`units` 的预览只分析每个声明开头最多 8 KiB、1400 个词法单元。读取源码的总预算约 4 MiB，含从稀疏偏移定位所需的数据。`map` 和 `full` 只读取有限的索引样本。大量同名实例、文件中部的信号或非典型命名可能漏掉。查看 `coverage`，按文件和实际词汇缩小范围后重试。
 - 先复核 `snippet`，根据 `focus_candidates` 给相关文件补齐 `full`，再执行 `signal` 或 `uvm`。只读模式不会提供建库工具。返回空列表仅表示本次采样没有找到线索。需要更多证据时，优先提供首次失败时刻、期望与实际结果、最小复现条件或一小段日志。
+
+## 用几个检查点验证假设
+
+### 把现象与采样时刻分开
+
+先把原始现象传给 `symptom`，把推测的术语放进 `terms`。例如某次写回的值不对，先看哪个检查点比较了它，再查值在哪里保存、什么时候读出。按同一事务的 ID 对齐请求和响应。分别记录入队、仲裁选中、握手接受、状态写入及检查器采样的时刻。无法从静态源码判断先后时，请求覆盖这些时刻的最小波形窗口。
+
+- `evidence` 中的 `test_task` 指向可能复现场景的任务。`checker_lines` 最多抽取首、中、末三个断言或报错位置。核对实际 test、配置和调用路径。`categories` 出现 `uvm_connection` 时，优先看 `evidence` 里的 `connect` 静态连接候选。
+- 任务与数字共用下节的文件前缀预算。每个文件至多考虑 256 个简单的 task 声明或结束标记。任务名、辨识度高的常量以及邻近成组的小整数影响排序。注释和字符串会被屏蔽。文件中部、作用域限定的任务或宏展开可能漏掉。指定 `module` 时跳过文件级采样。
+- 在唯一的 `full` 定义下，前三个信号中的事件控制赋值可补充最多三个局部右值写入点 `rhs_update`。从 `used_at` 回到使用处。简单三目表达式会标记数据分支与选择条件。复核数组下标、使能条件和有效周期。同名引用可能有多个写入者。
+- 对明确的字节地址，可调用 `debug_start(symptom="跨页后尾部数据错误", address="0x2ffd", length_bytes=4, beat_bytes=32)`。`address_check` 显示起点在拍内偏移 29 字节，距下一页 3 字节。长度 4 的末字节在 `0x3000`，长度 3 的末字节在 `0x2fff`。地址传无符号 64 位十进制或 0x 字符串。可选正整数长度和 1 到 128 之间的 2 的幂拍宽都以字节计。只写在描述里的数字不会触发区间核算。拆分、窄传输、字节使能和实际拍序需要独立证据。
+
+### 从一个端点追到另一个端点
+
+下面的例子使用随包工程和手动 `full` 索引。命令行和 MCP 使用同一组参数。
+
+```bash
+DB="$HOME/rtl-lens-example-v08.db"
+python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
+python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready to_signal=out_ready depth=8 limit=40 --json
+python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready to_signal=in_ready readers=true depth=8 limit=40 --json
+```
+
+两次查询都应找到六步。默认追驱动，`readers=true` 沿读者方向。`to_signal` 指定目标基名，省略 `to_module` 时要求同一模块实例。填不同模块名时允许匹配任意连通实例。用 `wave_root`、`start_path` 和 `end_path` 确认相对层级。普通 `signal` 省略目标参数，仍按原规则返回上游或下游列表。
+
+带目标时按广度优先找一条组合候选路径。`depth` 默认 3、最大 10，`limit` 默认 22、最大 40。它约束检查的候选数量，分支多时可能早于深度上限停止。检查 `status` 和 `stops`。
+
+| 状态 | 下一步 |
+|---|---|
+| `found` | 按 `steps` 复查每一步的端口或表达式。其他分支仍可能受限。 |
+| `interrupted` | 查看时钟或存储边界、查询预算和输出限制。遇寄存器时在其两侧分别追踪。 |
+| `unknown` | 核对重名定义、复杂连接和 `needs_full`。只升级相关文件。 |
+| `no_path` | 在已检查的静态连接中未找到路径。核对宏、生成条件、位选择和实际层级。 |
+
+### 一次核对多处源码
+
+- `search_file(text=["mid_ready","out_ready"], contains="rtl/", context=2)` 在托管模式下搜索多个文件。`context` 默认 0，最多 6。上下文取自同一读取块，`items[].context_gaps` 标明超出块边界、裁剪、重复或预算不足。分页时沿用搜索条件。
+- `snippet(file="rtl/stream_top.sv", line=15, also=[22,24], context=2)` 合并同一文件的重叠区间。`also` 接收 1 到 5 个额外行号，此时 `context` 最大 24。检查 `ranges`、`missing_lines`、`clipped_anchors`、`omitted_lines` 和 `truncated`。超出预算时优先保留目标行。正文中的分隔标题表示不连续的片段。
 
 ## 从数字线索检索源码
 
@@ -114,7 +154,7 @@ python3 -B -m unittest discover -s tests
 "$PY" -B "$TOOL" query --db "$DEMO" origin '{"module":"byte_stage"}'
 ```
 
-预期 113 个测试通过。测试故意构造了删除文件、文件超限、越界路径和 shell 表达式，相关 warning 是预期行为。样例应有 5 个源文件。检查下面三项。
+测试应以 `OK` 结束。Linux 专项在 Windows 上会跳过。测试故意构造了删除文件、文件超限、越界路径和 shell 表达式，相关 warning 是预期行为。样例应有 5 个源文件。检查下面三项。
 
 - 上游查询从顶层经 `u_first` 追到 `mid_ready`，再经过 `u_second` 到 `out_ready`。两个实例共用一个模块定义。
 - `stream_env` 中的 `mon.ap` 指向 `sb.observed`。可按 `name="channel_id"` 同时找设置和读取的位置。
@@ -134,7 +174,7 @@ Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。uni
 
 ```bash
 ROOT=/absolute/path/to/repo
-DB="/local_scratch/$USER/rtl-lens/chip-manual-v07.db"
+DB="/local_scratch/$USER/rtl-lens/chip-manual-v08.db"
 mkdir -p "$(dirname "$DB")"
 "$PY" -B "$(dirname "$TOOL")/inventory.py" --root "$ROOT" --disk "$(dirname "$DB")" --top 10
 cd "$ROOT"
@@ -202,15 +242,15 @@ claude mcp get rtl-lens-ro
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
-| debug_start | `{"symptom":"下游反压后卡死"}` | 从症状、日志、断言定位候选信号和相关验证代码，选填 terms、module、file、limit |
+| debug_start | `{"symptom":"下游反压后卡死"}` | 从症状、日志、断言定位候选信号和相关验证代码，选填 terms、module、file、limit 和显式字节范围 |
 | overview | `{}` | 按语言统计文件、行数，列出问题样例 |
 | find | `{"kind":"instance","scope":"stream_top"}` | 按精确名称、名称星号通配、作用域或文件定位。还可用 module、port、bind、generate、guard、define、include 等 |
 | hierarchy | `{"module":"byte_stage","parents":true,"grouped":true}` | 查父级例化。省略 parents 从上往下。grouped 按类型汇总，source_sites 表示 generate 展开前的源码出现次数 |
-| signal | `{"module":"byte_stage","signal":"in_valid","readers":true}` | 查读者。省略 readers 追上游。用本地信号基名，depth 默认 3，最多 10 |
+| signal | `{"module":"byte_stage","signal":"in_valid","readers":true}` | 查读者。省略 readers 追上游。用本地信号基名，depth 默认 3，最多 10。加 to_signal 可查端点路径 |
 | uvm | `{"name":"channel_id"}` | 查 UVM 候选。kind 支持 report、assertion、class、method、create、connect、config_get、config_set、override、start、send、receive、run_test 等 |
 | scripts | `{"kind":"script_file","contains":".sv"}` | 查文件读写、模板、脚本依赖 script_dep、跨脚本调用线索 script_call 和定义 script_def |
 | origin | `{"module":"byte_stage"}` | 从定义文件回查文件清单和同名文件脚本操作 |
-| snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":60}` | `context` 取 0 到 512，默认 3。按 UTF-8 JSON 预算围绕目标行收缩，每行最多 400 字符。查看 `start_line`、`end_line`、`truncated` 和 `clipped_lines` 判断实际范围 |
+| snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":60}` | 单点 `context` 取 0 到 512，默认 3。按 UTF-8 JSON 预算围绕目标行收缩，每行最多 400 字符。查看 `start_line`、`end_line`、`truncated` 和 `clipped_lines` 判断实际范围 |
 
 find、uvm、scripts 支持精确 `name`、任意位置的星号通配（问号与方括号保留字面含义）、精确 `scope`、`kind`、路径子串 `file`、大小写敏感的字面子串 `contains` 和 `limit/offset`。优先用名字或范围，避免全库模糊匹配。单次结果约限 14.5 KB，分页优先看 next_offset。由 Claude 负责综合分析。这些工具只返回静态证据。
 
@@ -239,7 +279,7 @@ Ruby / Perl 脚本只做静态扫描。跨行语句上限为 24 行或 16,384 �
 在仓库根目录试用下列命令。仅 `index` 创建示例索引，`doctor` 不创建文件或注册服务。它检查 Python、SQLite、目录权限提示和平台锁接口是否可用。共享盘上的锁和真实写权限需要在目标环境验证。`--root` 会生成可建库的托管启动配置。省略它时输出预建库的只读服务配置。
 
 ```bash
-DB="$HOME/rtl-lens-example-v07.db"
+DB="$HOME/rtl-lens-example-v08.db"
 python3 -I -B lens.py doctor --db "$DB" --client all
 python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
 python3 -I -B lens.py query --db "$DB" overview --json
@@ -264,7 +304,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready 
 | `domains` 与 `interfaces` | 模块卡片分别按名称取前 256 个驱动、端口，展示最多 6 个边沿事件表达式或方向相反的 valid/ready 对。复位和时钟角色、跨域正确性、完整总线协议均未验证。 |
 | `overview(file="...")` | 精确相对路径，按源行分页列定义。类、方法、脚本的范围可能只含声明头。 |
 | `overview(top="...")` | Markdown 按类型汇总文本层次。默认 2 层、20 条边，最多 10 层、40 条边。遇到缺失、歧义、复用、浅档位或长度限制时标注。 |
-| `signal` | `status` 可取 `missing_module`、`ambiguous_module`、`needs_full`、`unknown_direction`、`constant`、`port_only`、`no_drivers`、`no_readers` 或 `ok`。状态描述查询起点，缺少结果不代表电路中没有连接。`basis` 包含定义唯一性和跨端口方向依据。`constant` 只认单一直接字面量，不做常量传播。 |
+| 不带目标的 `signal` | `status` 可取 `missing_module`、`ambiguous_module`、`needs_full`、`unknown_direction`、`constant`、`port_only`、`no_drivers`、`no_readers` 或 `ok`。状态描述查询起点，缺少结果不代表电路中没有连接。`basis` 包含定义唯一性和跨端口方向依据。`constant` 只认单一直接字面量，不做常量传播。 |
 | `wave_path` | 在 `wave_root` 类型对应的实例下面拼接候选相对路径。给出的路径指向赋值左值或子模块正式端口。遇到已识别的歧义、数组或 generate 时可能省略。先用实际波形层次核对。 |
 | `uvm(test="my_test",view="topology")` | 从唯一的测试类沿继承链查到 uvm_test，最多 8 层。沿字面实例名、父对象为 this 的明确 create 站点展开，保留其他未知候选。 |
 | `uvm(test="my_test",view="effective_type")` | 只考虑指定测试和基类的 override 记录，最多返回 16 处覆盖依据。结果含请求类型与候选，不能决定阶段顺序、条件是否成立或实例路径优先级。两种 test 视图都只能再传 `limit`。 |
@@ -284,4 +324,4 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=in_ready 
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.7.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.8.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
