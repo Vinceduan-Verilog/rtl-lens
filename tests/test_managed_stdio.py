@@ -16,6 +16,30 @@ TOOLS = Path(__file__).resolve().parents[1]
 
 
 class ManagedStdio(unittest.TestCase):
+    def test_agent_page_hints(self):
+        source=self.root/"rtl"/"byte_stage.sv"
+        with source.open("a",encoding="utf-8") as f:
+            f.write("\n"+"// sample_word\n"*49)
+        with self.session() as client:
+            client.build("index_refresh",30)
+            mods=client.call("find",kind="module",name="*")
+            self.assertEqual(mods,client.call("find",kind="module"))
+            self.assertTrue(mods["items"])
+            self.assertEqual(client.call("find",name="*"),client.call("find"))
+            for n in (60,512):
+                page=client.call("search_file",text="sample_word",limit=n)
+                self.assertEqual(page.pop("page_limit"),40)
+                self.assertEqual(page,client.call("search_file",text="sample_word",limit=40))
+                self.assertEqual(len(page["items"]),40)
+                last=client.call("search_file",text="sample_word",limit=n,
+                                 offset=page["next_offset"],line=page["next_line"])
+                self.assertEqual(len(last["items"]),9)
+                self.assertEqual(last["items"][0]["line"],page["items"][-1]["line"]+1)
+                self.assertEqual(last["stop"],"eof")
+            for n in (-1,0,513,True):
+                resp=client.rpc("tools/call",{"name":"search_file","arguments":{"text":"wire","limit":n}})
+                self.assertTrue(resp.get("isError"))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

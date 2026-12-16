@@ -421,6 +421,8 @@ def investigate(reader,symptom,module="",file="",terms="",limit=8):
         checks.insert(0,"Literal matches are sampled leads. Verify the transaction in the test and trace its active mode before choosing a block. Check widths, units and aliases.")
     if re.search(r"字节|bytes?\b|偏移|offset|跨页",symptom,re.I):
         checks.append("Reconstruct transfers from the actual bus width, page split, alignment and enabled lanes. Track bytes accepted versus retained on each handshake. Do not assume every beat is full.")
+    if "register" in categories:
+        checks.insert(0,"Before changing a shared flag, run signal(module,signal,readers=true,depth=1). Compare its other consumers with the reporting logic. Check coincident events and independently visible outputs. A fix for one field can break another.")
     checks.append("Test a competing explanation, such as a monitor sampling error, using the same transaction and cycle. Record the observation that would rule it out.")
     result=dict(categories=categories,signals=signals,evidence=sites[:limit],
                 focus_candidates=[options[k] for k in focus],checks=checks,coverage=coverage)

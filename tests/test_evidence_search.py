@@ -44,6 +44,7 @@ class EvidenceSearch(unittest.TestCase):
                    "stim.svh":"check(32'h00000abc, 513);\n// 0xabc\n"})
         out=invoke(self.r,"debug_start",dict(symptom="寄存器 0xAbC 读值错误。"))
         self.assertIn("register",out["categories"])
+        self.assertIn("readers=true",out["checks"][0])
         self.assertEqual({(s["file"],s["line"]) for s in out["evidence"]},
                          {("csr.sv",1),("stim.svh",1)})
         self.assertLessEqual(out["coverage"]["bytes_read"],2*1024**2)

@@ -1,4 +1,4 @@
-# RTL Lens 0.5.0 使用指南
+# RTL Lens 0.5.1 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -60,6 +60,10 @@ claude
 2. 数字线索最多从路径排序的前 4096 个 HDL 文件里选 48 个，按路径词汇相关性优先，每个最多读开头 192 KiB，总计最多 2 MiB，计入整个排查的源码预算。`coverage.literal_prefixes` 给出成功检查的前缀数。该阶段对 `full` 和 `map` 也会读取源码。`coverage.bytes_read` 包含预留给过期文件的字节。
 3. 需要继续查找时，托管服务支持 `search_file({"text":"packet boundary","contains":"tb/"})`。省略 `file` 时可用 `contains` 限制相对路径，每页最多 128 份 HDL 文件、32 MiB。它做区分大小写的字面搜索，不会自动转换数字进制。保持 `text`、`contains` 和 `whole_word` 不变，把 `next_offset` 和 `next_line` 分别作为下一次的 `offset` 和 `line`，直到 `stop=eof`。`skipped` 记录无法读取的文件位置，建议刷新索引后复核。搜索时索引如有变化，应从首页重新开始。
 4. 找到测试激励后，请 Claude 先确认实际选择的运行模式，再比较有效数据、接受条件与更新条件。遇到非对齐或跨页传输，先核对首拍、末拍和分段处的有效字节，对未经观察的拍序标注假设。
+
+0.5.1 中，`find` 的 `name="*"` 等同于省略 `name`，仍会按 `kind`、`scope` 等筛选。`search_file` 接受 1 到 512 的 `limit`，超过 40 时标出 `page_limit=40`，实际单页仍受返回字节数限制。要获取下一页，请看上面的游标规则。
+
+定位到共享状态或控制信号后，用 `signal` 加 `readers=true, depth=1` 检查它的直接使用者。比较相同输入在状态输出、计数和其他独立接口产生的结果，尤其关注事件同时发生时的优先级。先用 `snippet` 的 `context=25` 查一段局部代码，条件或分支不完整时再扩大范围。
 
 ## 大文件如何控制开销
 

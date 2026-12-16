@@ -1,4 +1,4 @@
-# RTL Lens 0.5.0 测试与复现
+# RTL Lens 0.5.1 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
 
@@ -9,6 +9,10 @@
 1. 用本机 Claude Code 2.1.283 的原生程序、临时配置目录和虚构项目执行 `register_claude.py`。`claude mcp get rtl-lens` 与 `claude mcp list` 均显示 Connected。初始数据库不存在。测试未登录模型、未调用模型推理，也未修改日常使用的 Claude 配置。
 2. 用独立客户端走 MCP 的 initialize、notifications/initialized、tools/list、tools/call，协商版本 2025-11-25，0.4 版检查 15 个工具。自检验证 `stream_top.in_ready` 跨两个实例到 `out_ready`、monitor 到 scoreboard 的连接、Ruby 写入及 Perl 读取线索。关闭再连接，深度保留。源文件改一处后重建 1 份、复用 4 份。
 3. 0.4.0 共 113 项回归。覆盖双写竞争、取消与恢复、无效或冲突的库、同名模块、文件超限、目录越界、异常回滚、同时间戳改动、UTF-8、跨块分页和临时替换等。新增的清单回归检查合法的环境变量路径仍可解析，失败的路径展开结果不会写入告警和清单索引。人工终止测试子进程的 1,024 文件样例恢复复用 128 份。
+
+## 0.5.1 查询参数回归
+
+`tests/test_managed_stdio.py` 通过实际 stdio 会话比较通配符与省略名称的返回值，并对 49 个字面命中请求 60 和 512 条结果，验证两页的 40 条和 9 条连续且不重叠。
 
 ## 0.5.0 检索及上下文回归
 

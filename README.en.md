@@ -20,6 +20,8 @@ Before tracing a signal, try a register address or a distinctive test parameter.
 
 ## Follow a signal through two instances
 
+Version 0.5.1 also accepts `find(kind="module", name="*")` to list modules and serves large `search_file` requests in pages of up to 40 matches.
+
 > How does `out_ready` affect `stream_top.in_ready`? Trace both stages and cite the port bindings.
 
 The [example pipeline](example/rtl/stream_top.sv#L15-L25) instantiates `byte_stage` twice. Applying the [ready expression](example/rtl/byte_stage.sv#L15) to each set of actual ports gives two equations.
