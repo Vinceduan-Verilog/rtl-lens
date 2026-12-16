@@ -88,9 +88,11 @@ def qualifiers(symptom, labels):
             words.append("axi")
     if re.search(r"源(?:地址|数据|端)|\bsource\b", symptom, re.I):
         words.extend(["source", "src"])
-    if re.search(r"目的(?:地址|数据|端|区)|目标地址|\bdestination\b", symptom, re.I):
-        words.extend(["destination", "dest", "dst"])
     if "frame" in labels and _ADDRESS.search(symptom):
+        # A comparison at the destination alone says nothing about which
+        # endpoint advanced incorrectly. Narrow this hint to addressing strides.
+        if re.search(r"目的(?:地址|数据|端|区)|目标地址|\bdestination\b", symptom, re.I):
+            words.extend(["destination", "dest", "dst"])
         words.extend(["base", "addr", "address"])
     if "chain" in labels and re.search(r"切换|下一|后继|next|advance", symptom, re.I):
         words.extend(["next", "advance", "successor", "channel"])

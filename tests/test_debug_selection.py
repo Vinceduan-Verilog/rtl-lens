@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import catalog
+import debug_clues
 import debug_replica
 from debug_words import Keywords
 from navigate import Reader
@@ -155,6 +156,14 @@ endmodule
         self.assertEqual(words.first("araddr"), "addr")
         self.assertFalse(words.first("index"))
         self.assertFalse(Keywords([]).first("anything"))
+
+    def test_observation_endpoint_alone_is_not_a_direction_hint(self):
+        def qualifiers(text):
+            return debug_clues.qualifiers(text, debug_clues.topics(text))
+
+        self.assertNotIn("dest", qualifiers("按目的地址比对，散写数据有误"))
+        self.assertNotIn("dst", qualifiers("compare the destination address after a copy"))
+        self.assertIn("dst", qualifiers("destination address has the wrong row stride"))
 
     def test_replica_number_is_not_a_width_address_or_range(self):
         for phrase in (
