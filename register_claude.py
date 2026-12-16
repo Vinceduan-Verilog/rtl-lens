@@ -1,0 +1,98 @@
+"""Register RTL Lens as a local Claude Code stdio server for one project.
+
+Registration does not run the indexer. Use --dry-run to inspect the command
+without invoking Claude or writing any files.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+
+_REPEAT = (
+    ('-f', '--filelist'), ('--source',), ('--scripts',), ('-I', '--incdir'),
+    ('--exclude',), ('--structure',), ('--detail',),
+)
+_NUMERIC = ('--checkpoint', '--max-mib', '--focus-mib')
+
+
+def _argument(value):
+    if not value or value.startswith('-') or not value.isprintable():
+        raise argparse.ArgumentTypeError('Expected a path or pattern; prefix leading dashes with ./')
+    return value
+
+
+def _build(args):
+    root = args.root.expanduser().resolve(strict=True)
+    db = args.db.expanduser().resolve()
+    tool = Path(__file__).resolve().with_name('lens.py')
+    if not root.is_dir() or not tool.is_file():
+        raise ValueError('Expected an existing project directory and lens.py next to this script')
+    if db.suffix not in ('.db', '.sqlite', '.sqlite3') or (db.exists() and not db.is_file()):
+        raise ValueError('Expected a .db, .sqlite or .sqlite3 file path')
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*', args.name):
+        raise ValueError('Use letters, digits, underscore or internal dashes in --name')
+    # Retain the interpreter path inside a virtual environment, including symlinks.
+    command = ['claude', 'mcp', 'add', '--scope', 'local', '--transport', 'stdio',
+               args.name, '--', os.path.abspath(sys.executable), '-I', '-B', str(tool),
+               'serve', '--db', str(db), '--root', str(root)]
+    for options in _REPEAT:
+        for value in getattr(args, options[-1][2:]):
+            if options[0] != '--exclude':
+                try:
+                    (root / value).resolve().relative_to(root)
+                except ValueError:
+                    raise ValueError('{} path outside --root: {!r}'.format(options[0], value))
+            command.extend([options[0], value])
+    if args.paths:
+        command.extend(['--paths', args.paths])
+    if args.no_uvm_auto:
+        command.append('--no-uvm-auto')
+    for option in _NUMERIC:
+        value = getattr(args, option[2:].replace('-', '_'))
+        if value is not None:
+            minimum = 0 if option == '--checkpoint' else 1
+            if value < minimum:
+                raise ValueError('{} must be at least {}'.format(option, minimum))
+            command.extend([option, str(value)])
+    return root, command
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--root', type=Path, default=Path.cwd(), help='Project directory (default: cwd)')
+    parser.add_argument('--db', type=Path, required=True, help='Database path, relative to cwd or absolute')
+    parser.add_argument('--name', default='rtl-lens', help='Local MCP server name (default: rtl-lens)')
+    parser.add_argument('--dry-run', action='store_true', help='Preview only, no Claude installation needed')
+    group = parser.add_argument_group('Optional server settings (source paths relative to --root)')
+    for options in _REPEAT:
+        group.add_argument(*options, type=_argument, action='append', default=[], help='Repeatable')
+    group.add_argument('--paths', choices=('root', 'list'))
+    group.add_argument('--no-uvm-auto', action='store_true', help='Disable automatic UVM discovery')
+    for option in _NUMERIC:
+        group.add_argument(option, type=int)
+    args = parser.parse_args(argv)
+    try:
+        root, command = _build(args)
+        if args.dry_run:
+            print('Project directory', shlex.quote(str(root)))
+            print(shlex.join(command))
+            return 0
+        # Resolve before changing cwd. Never trust a project's ./claude via a
+        # relative or empty PATH entry.
+        dirs = [p for p in os.get_exec_path() if os.path.isabs(p)]
+        executable = shutil.which('claude', path=os.pathsep.join(dirs)) if dirs else None
+        if not executable or not os.path.isabs(executable):
+            raise ValueError('Claude Code CLI (claude) not found on the absolute PATH')
+        command[0] = executable
+        return subprocess.run(command, cwd=str(root), shell=False, check=False).returncode
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

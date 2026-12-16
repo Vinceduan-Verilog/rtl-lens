@@ -1,0 +1,99 @@
+# RTL Lens
+
+**在 Claude Code 里读大型 Verilog / SystemVerilog 工程，沿实例追信号，查看 UVM 连接。**
+
+[English](README.en.md) · [使用指南与全部工具](GUIDE.md) · [性能测试与复现](VALIDATION.md) · [示例工程](example/)
+
+RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 调用记入 SQLite，让 AI 按问题查找相关的文件、行号和源码片段。生成代码特别多时，可以先只记录模块位置，等需要追线时再解析相关文件的端口连接。
+
+**Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
+
+## 从一条反压信号开始
+
+> 为什么 `stream_top.in_ready` 会受到 `out_ready` 影响？沿两个实例追踪，给出每一步的源码位置。
+
+在[随附设计](example/rtl/stream_top.sv#L15-L25)中，`u_first` 和 `u_second` 是同一个 `byte_stage` 模块的两个实例。每级的[就绪条件](example/rtl/byte_stage.sv#L15)都是 `!full_q || out_ready`。代入各自的端口连接，就能得到两条关系。
+
+```text
+in_ready  = !u_first.full_q  || mid_ready
+mid_ready = !u_second.full_q || out_ready
+```
+
+所以两级都满时，下游的 `out_ready` 会一路影响输入端。只要其中一级有空位，输入端就可以继续接收。下面的自检会核对这两个实例的端口映射，也会单独检查 [UVM monitor 到 scoreboard 的连接](example/tb/stream_pkg.sv#L59-L61)。
+
+## 快速试用
+
+在 Bash 中运行。离线环境可下载 [ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/archive/refs/heads/main.zip)，解压后从仓库根目录执行自检。
+
+```bash
+git clone https://github.com/Vinceduan-Verilog/rtl-lens.git
+cd rtl-lens
+python3 -I -B selftest.py
+```
+
+自检使用临时数据库启动真实 MCP 进程，不需要 Claude 账号。Python 需带 `sqlite3` 模块，SQLite 版本至少为 3.8.2。成功时会打印以下结果。
+
+```text
+PASS  in_ready -> mid_ready -> out_ready | mon.ap -> sb.observed | Ruby + Perl
+```
+
+### 接入 Claude Code
+
+在同一个终端继续。先用示例注册，确认 [Claude Code 的本地 stdio 服务](https://code.claude.com/docs/en/mcp) 能连接。
+
+```bash
+umask 077
+TOOL="$PWD"
+cd "$TOOL/example"
+python3 -I -B "$TOOL/register_claude.py" \
+  --db "$HOME/.cache/rtl-lens/example-v03.db" \
+  -f design.f --scripts scripts
+claude mcp get rtl-lens
+claude
+```
+
+在 Claude Code 里输入 `/mcp` 查看状态，然后直接提问。
+
+> 用 rtl-lens 检查索引，空库就建库。追踪 stream_top.in_ready 到 out_ready，深度用 7。按需要补全父子模块的索引。再找出 stream_env 中 monitor 的数据发给了谁，附文件和行号。
+
+### 换成你的工程
+
+在自己的工程根目录注册一次。替换下面的路径，删除不需要的参数。每个工程和编译配置使用独立的新库，优先放节点本地磁盘。添加 `--dry-run` 可以先预览注册命令。
+
+```bash
+cd /path/to/soc
+python3 -I -B "$TOOL/register_claude.py" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v03.db" \
+  -f sim/soc.f --source uvm --scripts generators
+```
+
+默认按项目根目录解析清单里的相对路径。以清单所在目录为基准时加 `--paths list`。没有清单可以用 `--source rtl --source tb`。**同时省略 `-f` 和 `--source` 会遍历整个工程根目录。**
+
+## 大文件怎样查
+
+| 想解决的问题 | 索引深度 | Claude 可调用的工具 |
+|---|---|---|
+| 定义在哪个文件？几百万行里有没有这个实例？ | `units` | `find`、`search_file`、`snippet` |
+| 顶层包含哪些子模块？同类实例有多少？ | `map` | `hierarchy`，大规模例化建议用 `grouped=true` |
+| 谁驱动了这个信号？哪些条件会改变它？ | `full` | `signal`，沿具名端口向上游或下游追踪 |
+| monitor 连到了哪里？谁设置了配置项？ | `full` | `uvm`，可查 `connect`、`config_set`、`config_get`、`create` 等 |
+| 哪个脚本可能生成了这份 RTL？ | 模块定义与脚本索引 | `origin`、`scripts`，关联文件清单和 Ruby / Perl 读写线索 |
+
+托管模式提供 **14 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
+
+一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时约 72 ms。顶层从 `map` 升到 `full` 用时约 46 s，整库约 561 MiB。测试环境为 Windows x86-64 和 Python 3.12，详细负载、内存与复测命令见[测试报告](VALIDATION.md)。
+
+## 使用边界
+
+- **静态分析**保留条件编译分支。宏、参数和 generate 没有完整展开。位选择、位置连接、动态 UVM override 和配置优先级仍需结合编译或仿真结果确认。
+- **覆盖范围**取决于文件清单和索引深度。先看 `overview` 的告警。查不到驱动时，检查父子模块是否都已进入 `full`。
+- **数据处理**在本地进行。服务器不会运行被分析的脚本或主动联网。文件清单支持环境变量，请只分析可信工程。MCP 返回的路径和源码片段可能进入模型上下文，使用前请确认客户端的数据策略并保护好索引目录。
+
+## 测试
+
+```bash
+python3 -I -B selftest.py --all
+python3 -I -B mcp_bench.py --instances 10000 --files 30
+```
+
+完整回归覆盖分块解析、跨层追踪、UVM、Ruby / Perl、文件变化、取消恢复、并发写入保护和 MCP 连接。

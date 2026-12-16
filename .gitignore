@@ -1,0 +1,32 @@
+# Python and local environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local client settings and credentials
+.env
+.env.*
+.claude/
+.mcp.json
+.idea/
+.vscode/
+.DS_Store
+
+# Source-derived indexes, journals and scratch data
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.rtl-lock
+*.log
+rtl_mcp_*/
+rtl-many-*/
+rtl_resume_*/
+rtl_instances_*/
+rtl-lens-*.zip

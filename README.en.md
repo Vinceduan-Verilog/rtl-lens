@@ -1,0 +1,116 @@
+# RTL Lens
+
+**Trace signals across Verilog and SystemVerilog instances, inspect UVM connections, and navigate generated RTL from Claude Code.**
+
+[中文](README.md) · [Example design](example/) · [Detailed guide in Chinese](GUIDE.md) · [Benchmark methodology in Chinese](VALIDATION.md)
+
+RTL Lens is a local Model Context Protocol (MCP) server. It reads source files into a SQLite index and returns bounded results with file names and line numbers. Start with module locations, then add hierarchy or connectivity for individual files as the investigation progresses.
+
+Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
+
+## Follow a signal through two instances
+
+> How does `out_ready` affect `stream_top.in_ready`? Trace both stages and cite the port bindings.
+
+The [example pipeline](example/rtl/stream_top.sv#L15-L25) instantiates `byte_stage` twice. Applying the [ready expression](example/rtl/byte_stage.sv#L15) to each set of actual ports gives two equations.
+
+```text
+in_ready  = !u_first.full_q  || mid_ready
+mid_ready = !u_second.full_q || out_ready
+```
+
+When both registers are full, readiness propagates from the output to the input. A free slot in either register lets the pipeline accept another byte. The self-test checks the bindings on this path and the [UVM monitor connection](example/tb/stream_pkg.sv#L59-L61).
+
+## Try it locally
+
+Use Bash. For an offline host, transfer the [source ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/archive/refs/heads/main.zip) and run the self-test from the extracted directory.
+
+```bash
+git clone https://github.com/Vinceduan-Verilog/rtl-lens.git
+cd rtl-lens
+python3 -I -B selftest.py
+```
+
+The test creates a temporary database and communicates with a real server over stdio. It needs no model account and makes no changes to Claude Code settings. Look for this line.
+
+```text
+PASS  in_ready -> mid_ready -> out_ready | mon.ap -> sb.observed | Ruby + Perl
+```
+
+## Connect Claude Code
+
+Continue in the same shell with [Claude Code CLI](https://code.claude.com/docs/en/mcp) installed. The helper registers a local stdio server for the current user and project. Add `--dry-run` to preview the command.
+
+```bash
+umask 077
+TOOL="$PWD"
+cd "$TOOL/example"
+python3 -I -B "$TOOL/register_claude.py" \
+  --db "$HOME/.cache/rtl-lens/example-v03.db" \
+  -f design.f --scripts scripts
+claude mcp get rtl-lens
+claude
+```
+
+Check `/mcp` and try this prompt.
+
+> Use rtl-lens to check the index. Build it if empty. Trace stream_top.in_ready through both instances to out_ready with depth 7, indexing each required file as needed. Then show where stream_env sends monitor transactions. Cite the source for each step.
+
+### Use your own sources
+
+Run the helper from your design root. Replace these paths and omit any options you do not need. Keep a separate database for each project and build configuration, preferably on local storage.
+
+```bash
+cd /path/to/soc
+python3 -I -B "$TOOL/register_claude.py" \
+  --db "/local_scratch/$USER/rtl-lens/soc-v03.db" \
+  -f sim/soc.f --source uvm --scripts generators
+```
+
+Filelist entries are relative to the project root by default. Pass `--paths list` for entries relative to their containing filelist. For a directory-based project use `--source rtl --source tb`. **Omitting both `-f` and `--source` scans the entire root**, including when `--scripts` is present.
+
+## Choose how much to index
+
+| Task | Detail | Tools |
+|---|---|---|
+| Locate a module or a literal instance name | `units` | `find`, `search_file`, `snippet` |
+| Count instances by type | `map` | `hierarchy` with `grouped=true` |
+| Trace drivers, control conditions and readers | `full` | `signal` with a local base signal name |
+| Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
+| Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
+
+Managed mode exposes **14 tools**. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+
+- **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
+- **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.
+- **Recovery.** Background jobs run inside the MCP process. After a disconnect, run `index_refresh` to reuse committed files. The default checkpoint is 128 processed files or about 256 MiB of newly parsed input, whichever comes first, at a file boundary.
+
+A synthetic top with 3.5 million lines and one million explicit instances took about 46 seconds to promote from `map` to `full` on Windows x86-64 with Python 3.12. The index grew to about 561 MiB. A literal search for the last instance took about 72 ms at `units` detail. Actual costs depend on source structure, file system and cache state.
+
+## Read-only mode
+
+For a fixed snapshot, build a separate database and expose just eight query tools. The manual `index` command defaults to full detail. Select `--mode units` explicitly on large designs.
+
+```bash
+cd "$TOOL/example"
+DB="$HOME/.cache/rtl-lens/example-readonly.db"
+python3 -I -B "$TOOL/lens.py" index --root "$PWD" --db "$DB" \
+  -f design.f --scripts scripts --mode full
+python3 -I -B "$TOOL/lens.py" query --db "$DB" signal \
+  '{"module":"stream_top","signal":"in_ready","depth":7}'
+claude mcp add --scope local --transport stdio rtl-lens-ro -- \
+  "$(command -v python3)" -I -B "$TOOL/lens.py" serve --db "$DB"
+```
+
+## Limits and data handling
+
+- This is static source analysis. Conditional branches remain visible. Parameter elaboration, generate expansion, bit-accurate connectivity, dynamic factory behavior and runtime UVM configuration require separate verification.
+- A missing result can reflect incomplete coverage. Check the selected filelist, include warnings, and detail levels on both sides of a port.
+- The server reads trusted local projects without executing their scripts. Filelists can reference environment variables. Protect the cache like source code. Returned snippets and paths may enter your model context, so check the client's data policy before indexing sensitive designs.
+
+## Run the tests
+
+```bash
+python3 -I -B selftest.py --all
+python3 -I -B mcp_bench.py --instances 10000 --files 30
+```

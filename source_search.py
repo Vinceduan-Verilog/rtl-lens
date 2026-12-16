@@ -1,0 +1,140 @@
+"""Bounded, line-paged literal search on a single previously indexed source."""
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import stat
+
+
+BLOCK = 256 * 1024
+BUDGET = 32 * 1024**2
+WIDTH = 180
+ITEM_BYTES = 9000
+
+
+def _check(st, row, original=None):
+    if (not stat.S_ISREG(st.st_mode)
+            or (st.st_size, st.st_mtime_ns) != (row["size"], row["mtime"])
+            or (original is not None and not os.path.samestat(original, st))):
+        raise ValueError("File changed since indexing. Refresh the index.")
+
+
+def _path_stat(path, root):
+    try:
+        # The index stores canonical, root-relative names, never link aliases.
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(root)
+        if resolved != path:
+            raise ValueError("Source path changed")
+        return resolved.stat()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("File missing, redirected or outside root") from exc
+
+
+def _excerpt(data, hit, end, needle, text, line):
+    """Decode bounded context only, even for a multi-megabyte physical line."""
+    start = data.rfind(b"\n", 0, hit) + 1
+    if line == 1 and data.startswith(b"\xef\xbb\xbf") and hit >= 3:
+        start = 3
+    if end and data[end-1] == 13:
+        end -= 1
+    tail = hit + len(needle)
+    left = data[max(start, hit-4*WIDTH):hit].decode("utf-8", "replace")
+    right = data[tail:min(end, tail+4*WIDTH)].decode("utf-8", "replace")
+    room = max(0, WIDTH - len(text))
+    n = min(len(left), max(room//2, room-len(right)))
+    m = room - n
+    return (("…" if len(left) > n else "") + (left[-n:] if n else "") +
+            text + right[:m] + ("…" if len(right) > m else ""))
+
+
+def _scan(source, row, first, pos, text, line, whole_word, limit):
+    needle = text.encode("utf-8")
+    # Only the fixed boundary checks are regex syntax. The key is always literal.
+    word = (re.compile(rb"(?<![A-Za-z0-9_$])" + re.escape(needle) +
+                       rb"(?![A-Za-z0-9_$])") if whole_word else None)
+    items = []
+    used = 0
+    source.seek(pos)
+    number = first
+    size = row["size"]
+
+    def page(stop, resume=None):
+        return {"items": items, "next_line": resume, "stop": stop,
+                "scanned_bytes": source.tell() - pos}
+
+    while source.tell() < size and number <= row["lines"]:
+        remaining = BUDGET - (source.tell() - pos)
+        if remaining <= 0:
+            break
+        data = source.read(min(BLOCK, remaining))
+        if not data:
+            raise ValueError("Unexpected EOF. Refresh the index.")
+        # Complete the last physical line so a literal, a UTF-8 code point or
+        # an identifier boundary cannot disappear between adjacent reads.
+        if not data.endswith(b"\n") and source.tell() < size:
+            data += source.readline(remaining - len(data))
+            if not data.endswith(b"\n") and source.tell() < size:
+                # The budget split a line. Replay that whole line on the next page.
+                data = data[:data.rfind(b"\n")+1]
+        cursor = 0
+        while number < line and cursor < len(data):
+            end = data.find(b"\n", cursor)
+            cursor = end+1 if end >= 0 else len(data)
+            number += 1
+        while cursor < len(data):
+            hit = data.find(needle, cursor)
+            if hit >= 0 and word is not None:
+                match = word.search(data, hit)
+                hit = match.start() if match else -1
+            if hit < 0:
+                number += data.count(b"\n", cursor) + int(not data.endswith(b"\n"))
+                break
+            number += data.count(b"\n", cursor, hit)
+            end = data.find(b"\n", hit)
+            if end < 0:
+                end = len(data)
+            item = {"line": number, "text": _excerpt(data, hit, end, needle, text, number)}
+            used += len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 1
+            if items and used > ITEM_BYTES:
+                return page("limit", number)
+            items.append(item)
+            cursor, number = end+1, number+1
+            if len(items) >= limit:
+                return page("limit", number) if number <= row["lines"] else page("eof")
+    if source.tell() >= size or number > row["lines"]:
+        return page("eof")
+    if number <= line:
+        raise ValueError("A line or gap from its index offset exceeds the search budget.")
+    return page("budget", number)
+
+
+def search(reader, file, text, line=1, whole_word=False, limit=12):
+    """One excerpt per matching line. Resume at next_line, including empty pages."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 512 or any(c in text for c in "\r\n\0"):
+        raise ValueError("Expected a nonempty single-line literal of up to 512 characters")
+    if (type(line) is not int or line < 1 or type(whole_word) is not bool
+            or type(limit) is not int or not 1 <= limit <= 40):
+        raise ValueError("Expected line >= 1, boolean whole_word and limit in 1..40")
+    if (not isinstance(file, str) or not file or "\0" in file or Path(file).anchor
+            or PureWindowsPath(file).anchor or ".." in Path(file).parts):
+        raise ValueError("Expected a relative path from the source index")
+    row = reader.db.execute("SELECT id,size,mtime,lines FROM src WHERE path=?", (file,)).fetchone()
+    if not row:
+        raise ValueError("Path is not in the source index")
+    path = reader.root / file
+    before = _path_stat(path, reader.root)
+    _check(before, row)
+    if line > row["lines"]:
+        return {"file":file, "items":[], "next_line":None, "stop":"eof", "scanned_bytes":0}
+    loc = reader.db.execute("SELECT line,pos FROM loc WHERE fid=? AND line<=? "
+                            "ORDER BY line DESC LIMIT 1", (row["id"], line)).fetchone()
+    first, pos = loc if loc else (1, 0)
+    if not (1 <= first <= line and 0 <= pos < row["size"]):
+        raise ValueError("Invalid source offset. Refresh the index.")
+    with path.open("rb") as source:
+        _check(os.fstat(source.fileno()), row, before)
+        result = _scan(source, row, first, pos, text, line, whole_word, limit)
+        _check(os.fstat(source.fileno()), row, before)
+    _check(_path_stat(path, reader.root), row, before)
+    return {"file": file, **result}

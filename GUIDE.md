@@ -1,0 +1,194 @@
+# RTL Lens 0.3.1 使用指南
+
+[项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
+
+在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 14 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+
+## Linux 快速开始
+
+需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。首次接入 0.3 托管模式请勿复用旧库或手动建的库。
+
+### 1. 自检
+
+在有 `lens.py` 的目录执行。自检用临时数据库，运行随包的虚构设计，通过真实 stdio 检查工具、跨模块信号、UVM 和脚本来源。不会注册服务。看到 `PASS` 即可。加 `--all` 再跑完整回归，部分故意构造的非法输入会打印 warning。
+
+```bash
+umask 077
+TOOL="$PWD"
+python3 -I -B "$TOOL/selftest.py"
+```
+
+### 2. 在真实工程根目录注册一次
+
+替换以下示例路径。`-f` 指向真实仿真文件清单，`--source` 补充验证环境，`--scripts` 补充脚本目录。没有对应目录就删掉那个参数。默认清单内路径相对工程根目录解析，若相对各清单所在目录则增加 `--paths list`。可在注册命令末尾加 `--dry-run` 只看即将使用的配置。
+
+```bash
+cd /path/to/soc
+DB="/local_scratch/$USER/rtl-lens/soc-v03.db"
+python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
+  -f sim/soc.f --source uvm --scripts generators
+claude mcp get rtl-lens
+claude
+```
+
+在 Claude Code 中输入 `/mcp` 查看连接状态。注册脚本使用 [Claude Code 的本地 stdio 接口](https://code.claude.com/docs/en/mcp)，只为当前用户的当前项目添加服务。默认服务名为 `rtl-lens`。不会更改工程的配置文件，不会运行 Ruby、Perl 或仿真脚本。首次调用写缓存的工具时，是否需要确认取决于 Claude Code 的策略。
+
+没有清单时，可改用 `--source rtl --source tb --scripts tools`。省略 `-f` 和 `--source` 会遍历整个工程根目录，**仅传 --scripts 也会遍历根目录**。范围较大的工程建议先限定一个 IP。可先用 `python3 -I -B "$TOOL/inventory.py" --root "$PWD" --top 10` 查看文件数量和最大文件，只读元数据。
+
+### 3. 直接发给 Claude
+
+> 用 rtl-lens 分析这个工程。先查看索引状态和范围，空库就建轻量索引，已有库就检查变更。任务运行时每次等待 5 秒查看进度。先列出疑似顶层和主要数据通路，注明源码证据。只深入必要文件，不要运行工程脚本。如果索引不全，说明缺什么。
+
+> 追踪 soc_top 的 ready 信号。先找定义和源码位置，再沿具名端口追到驱动和控制条件。根据工具给出的 focus_candidates 逐个补全必要文件，再重试。说明在哪个时钟边沿停止，每一步附文件和行号。
+
+> 从 my_test 进入 UVM，查 factory 创建、config_db、monitor 到 scoreboard 的连接。再从一个自动生成的模块反查 filelist、Ruby 写入点和 Perl 读取点。把静态候选和本次仿真才能确认的事实分开。
+
+把上述模块和信号名换成实际名称。也可在随包的 `example` 目录使用 `-f design.f --scripts scripts` 注册临时样例，询问 `stream_top.in_ready`、`stream_env` 和 `byte_stage`。
+
+## 大文件如何控制开销
+
+- 首次 `index_refresh` 扫描选中的所有文件。RTL 默认 `units`，按流读取源码，存模块位置和稀疏行偏移。首次仍需读取所有选中字节。`search_file` 可直接搜索原文，配合 `snippet` 看上下文。只查一个实例时通常用这两步就够了。
+- 查层次时用 `index_focus` 把一个文件提升到 `map`，再用 `hierarchy grouped=true` 按类型汇总源码例化数。追信号时可以直接升 `full`，省去中间一次扫描。跨层时父子两边都要有连线信息。升档粒度为文件，即使目标模块只是该文件的一部分。单次只处理一个已索引文件，省去重新遍历工程。新增 include 需再调用一次 `index_refresh` 才会沿路径发现。
+- `index_focus` 默认允许单个源文件最大 256 MiB。注册时可以用 `--focus-mib 512` 调整。上限仅适用于按需升档，不限制初始定位和已提升文件的后续刷新。`--max-mib` 会跳过所有超限输入，谨慎设置。建议先检查本地剩余空间和个人配额。一个约 59 MiB 的百万实例样例升到 full 后全库约 561 MiB，事务日志还需额外空间。内存硬限制由作业调度系统执行。
+- UVM 自动识别只读头部最多 64 KiB，适用于不超过 1 MiB 的 .v 和不超过 8 MiB 的 .sv、.svh、.svi、.vh 文件。命中 class、uvm_、连接等特征时自动 full。纯接口或宏封装可能漏掉，先用 `project_files` 定位，再按文件补索引。注册时可以使用 `--no-uvm-auto` 关闭猜测，或用 `--detail uvm` 指定已选的验证目录。Ruby / Perl 始终只做静态扫描。
+- 同一数据库一次只运行一个写任务。后台任务随 MCP 会话运行，进度中可看到文件、读取字节、已提交数、磁盘余量，Linux 有 /proc 时还有进程 RSS。写入期间等状态变为 `ready` 再查询。取消只作用于当前会话。刷新默认每 128 个成功处理的文件或累计约 256 MiB 新解析输入提交一次，以先到者为准。文件中途不会拆开提交。中断后重连，重新调用 `index_refresh` 复用已提交内容。按需提升是单文件事务，失败可重试。不要删除正在使用的 .rtl-lock 文件。
+- `index_status check=true` 每页检查 256 个已知路径的大小和修改时间。返回结果也会抽查前 8 个不同证据文件。新文件需要刷新才能被发现，怀疑时间戳未变化时用 `index_refresh verify=true` 逐文件计算 SHA-256。刷新会保留现存文件之前的深度。已从输入范围删除的文件记录也会移除。更换工程、编译配置或筛选规则要用新库。
+- MCP 本身不联网、不开端口。Claude Code 的模型位置与数据出口由内网配置决定。查询结果可能含路径和源码，数据库、日志和临时文件按源码同级保护。将工具和数据库置于可信的个人目录。建议 Bash 登录会话设 `umask 077`。共享盘源文件可读，SQLite 库优先放节点本地盘，确保不同会话指向同一份预期缓存。
+
+## 托管工具速查
+
+下面这 6 项只在服务启动带 `--root` 时出现。原有 8 项查询也能用。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
+
+| 工具 | 参数示例 | 用途 |
+|---|---|---|
+| index_status | `{"check":true,"offset":0}` 或 `{"wait_seconds":5}` | 查看范围、进度、上次任务、变更页。按 freshness.next_offset 翻页。等待上限 8 秒 |
+| index_refresh | `{}` | 建库、增量刷新、恢复。可选 verify。接到 accepted=false 时检查现有任务 |
+| index_focus | `{"module":"soc_top","tier":"map"}` 或 `{"file":"rtl/stream_top.sv","tier":"full"}` | 二选一，重名定义按文件指定。已经达到所需深度时直接返回 |
+| index_cancel | `{}` | 请求取消本会话任务。在可中断点生效 |
+| project_files | `{"contains":"stream_if","tier":"units"}` | 查已收录相对路径、字节数、行数和深度，支持 offset、limit |
+| search_file | `{"file":"rtl/top.v","text":"u_first","whole_word":true}` | 区分大小写的字面搜索，每行最多一处。每页最多扫描 32 MiB，若 next_line 非空则用 line 继续。空页也可能要继续。包含注释和未激活分支 |
+
+## 可选的手动建库和只读模式
+
+已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 8 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
+
+### 手动验证样例
+
+在 Linux 解压后进入有 `lens.py` 的目录。把包解压到个人工具目录，数据库放本机可写磁盘。下列命令在同一个 Bash 终端执行。
+
+```bash
+umask 077
+python3 -c 'import sqlite3,sys;print(sys.version,sqlite3.sqlite_version);assert sys.version_info >= (3,8)'
+TOOL="$PWD/lens.py"
+PY="$(command -v python3)"
+CACHE="$(mktemp -d)"
+DEMO="$CACHE/demo.db"
+python3 -B -m unittest discover -s tests
+"$PY" -B "$TOOL" index --root "$PWD/example" --db "$DEMO" -f design.f --scripts scripts
+"$PY" -B "$TOOL" query --db "$DEMO" signal '{"module":"stream_top","signal":"in_ready","depth":7}'
+"$PY" -B "$TOOL" query --db "$DEMO" uvm '{"kind":"connect","scope":"stream_env"}'
+"$PY" -B "$TOOL" query --db "$DEMO" origin '{"module":"byte_stage"}'
+```
+
+预期 89 个测试通过。测试故意构造了删除文件、文件超限、越界路径和 shell 表达式，相关 warning 是预期行为。样例应有 5 个源文件。检查下面三项。
+
+- 上游查询从顶层经 `u_first` 追到 `mid_ready`，再经过 `u_second` 到 `out_ready`。两个实例共用一个模块定义。
+- `stream_env` 中的 `mon.ap` 指向 `sb.observed`。可按 `name="channel_id"` 同时找设置和读取的位置。
+- `byte_stage` 的来源提示包括 Ruby 文件写入点、`design.f` 和 Perl 文件读取点。样例里 Ruby 写入前有提前返回，刻意说明静态命中并不能证明执行。样例 UVM 仅用于阅读，没有仿真环境。
+
+### 手动建立真实项目索引
+
+下面的路径、清单、文件名和模块名为占位示例。先选一个熟悉的 IP 验收。不同分支和配置分别建库，尽量使用真实仿真流程的清单。以下 Bash 示例使用前文的 PY 和 TOOL。
+
+| 模式 | HDL 收录范围 | 推荐使用处 |
+|---|---|---|
+| units | 显式 module、interface、package、program 的名字、文件和行号，可读附近原文 | 全工程的初始定位。没有 UVM 类、端口或信号图 |
+| map | 增加端口、例化、部分 generate 信息 | 重点顶层或子系统，按类型汇总上百万处重复例化 |
+| full | 增加端口绑定、驱动、条件、UVM 及连接分析 | 需要追踪的 RTL 文件和相关 UVM 目录 |
+
+Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。units 不沿 include 递归查找头文件。对仅由 include 引入的 UVM 头文件，可把入口所在文件和头文件目录一起设为 full，或用 --source 显式补充。
+
+```bash
+ROOT=/absolute/path/to/repo
+DB="/local_scratch/$USER/rtl-lens/chip-manual-v03.db"
+mkdir -p "$(dirname "$DB")"
+"$PY" -B "$(dirname "$TOOL")/inventory.py" --root "$ROOT" --disk "$(dirname "$DB")" --top 10
+cd "$ROOT"
+BASE=(--root "$ROOT" --db "$DB" --mode units --checkpoint 10 -f sim/soc.f -I common/include --scripts generators)
+/usr/bin/time -v "$PY" -B "$TOOL" index "${BASE[@]}"
+"$PY" -B "$TOOL" query --db "$DB" overview
+"$PY" -B "$TOOL" query --db "$DB" find '{"kind":"module","name":"soc_top"}'
+
+# 只升级顶层文件，查看不同子模块类型及源码例化计数。
+"$PY" -B "$TOOL" index "${BASE[@]}" --structure generated/soc_top.v
+"$PY" -B "$TOOL" query --db "$DB" hierarchy '{"module":"soc_top","depth":1,"grouped":true}'
+
+# 需要跨层追线时，把沿途经过的父、子模块和验证源文件纳入 full。
+"$PY" -B "$TOOL" index "${BASE[@]}" --detail generated/soc_top.v \
+  --detail generated/controller.v --detail generated/bus_port.v --detail uvm
+"$PY" -B "$TOOL" query --db "$DB" signal '{"module":"controller","signal":"ready","depth":4}'
+```
+
+inventory 只查文件元数据，默认不读源码、不写文件。--structure 和 --detail 都可重复，匹配相对根目录的文件、目录或带引号的通配符。它们只改变已选输入的深度，不会额外加入路径。每次重建都应带上还需要的全部参数，否则省略的文件会降回基础模式或移出索引。full 的优先级最高。对含数百万例化的单一模块，升级粒度仍是整个文件。
+
+--checkpoint 10 每完成 10 个文件提交一次进度。中断后用同样的命令重跑，已提交的未变文件可复用，正在处理的文件需要从头再读。提交过进度但尚未完成的库会拒绝查询。没有指定时整次建库使用一个事务。不要让多个作业同时写同一 SQLite 文件。重要的在线查询库可以另外建新库，完成后再切换。
+
+没有 GNU time 时去掉 `/usr/bin/time -v`。优先用节点本地 SSD 或集群作业的 scratch，避免大量 SQLite 随机写落到共享盘。数据库位置需要留出临时文件和事务日志空间。程序不设置作业内存硬上限。
+
+**输入与更新**
+
+- 默认按 `--root` 解析所有清单里的相对路径。如果基准是各个清单自身目录，加 `--paths list`。两种模式都对 `-f` 和 `-F` 使用同一个基准。混用基准时，优先导出由仿真构建流程解析过的绝对路径清单。原脚本和清单不会修改。
+- 支持普通源码行、嵌套 `-f/-F`、`-v`、`-I`、`+incdir+`、常见环境变量。通过显式路径和发现的 include 补头文件。`-y`、复杂仿真选项和脚本语法不会按仿真器规则执行。检查 overview 的 issues 和建库警告。警告数不能代表整体解析覆盖率。
+- `-D`、`+define+` 仅记录名称。源码扫描保留条件宏各分支，不展开宏、参数、generate 或 interface modport。重复定义、宏拼接、整段加密、被 include 到模块体内的片段都可能漏报或多报。含冲突的配置尽量分库。
+- 只收录根目录内的文件。外部共享 IP 和越界符号链接会跳过，可将根设为允许访问的共同父目录，配合明确的文件清单收窄范围。脚本默认按扩展名识别 .rb/.rake/.erb、.pl/.pm/.t 等，另识别 Rakefile、Gemfile。无扩展名脚本可能漏掉。
+- 没有清单时，可用 `--source rtl --source tb --scripts tools`。没有 `-f` 和 `--source` 会扫描根目录，`--exclude` 可重复指定跳过的目录名。大项目先避免全根扫描。`--scripts` 用于补充脚本。HDL 默认不再设 12 MiB 文件上限，超过 1 MiB 时按块扫描。脚本默认仍限制 12 MiB。手动指定 --max-mib 对全部输入生效。
+- 重新执行**同一条** index 命令，会复用大小和纳秒修改时间相同的文件，删除不再属于当前输入的旧记录。担心时间戳没变时加 `--verify` 对比 SHA-256。修改解析器后用 `--rebuild`。不要多个写进程共用同一库。更新后重连 MCP，确保 overview 的时间和根目录信息刷新。
+- 只读查库不主动跟踪编辑。snippet 会拒绝读取大小或修改时间已变的文件。移动工程或复制索引到另一台主机后，建议重新建库。
+
+### 注册仅查询服务
+
+如果只需预建库查询，请先完成手动建库。下面命令在实际项目目录执行，沿用上面的 `PY`、`TOOL`、`DB` 绝对路径。只需注册一次。
+
+```bash
+claude mcp add --scope local --transport stdio rtl-lens-ro -- "$PY" -I -B "$TOOL" serve --db "$DB"
+claude mcp get rtl-lens-ro
+```
+
+打开 Claude Code，输入 `/mcp` 检查连接。切换库可用另一个服务名，或在相同项目下用 `claude mcp remove --scope local rtl-lens-ro` 注销再重新添加。详见 [Claude Code MCP 文档](https://code.claude.com/docs/en/mcp)。服务使用标准输入输出，实施的是握手式协议，已测试 2025-11-25。内网客户端版本、接入策略、文件权限以实际机器为准。没有 MCP 接入权限时，仍可用 query 直接输出 JSON。
+
+## 推荐给 Claude 的任务
+
+> 用 rtl-lens 只读分析。先调用 overview 核查数据范围。以指定 top 为入口，只展开两层，按数据通路、控制、存储、跨时钟域列出模块职责。每个判断附带文件和行号。把已核对的代码、根据名字推断的职责、需要编译或波形确认的疑点分开。
+
+> 从指定模块的 ready 信号向上追 4 层。列出每一级实例、端口连接、赋值表达式和 if/case 条件。用 snippet 复查原始位选择和时序块，再反查读者。若命中多个同名模块、参数化 generate 或宏分支，列出候选，不要擅自选定一个。
+
+> 从具体 UVM test 的基类、build_phase 和工厂 create 入手。沿 sequence、sequencer、driver、monitor、scoreboard 追查。列出 connect_phase 的每一条 connect，用 config_set 和 config_get 配对，再核对 override 和虚接口。区分代码中存在的路径与这次仿真真正走过的路径。
+
+> 从指定模块调用 origin。检查清单、Ruby 生成器、Perl 读取点和模板。继续查脚本定义与依赖。遇到字符串插值先核对构建日志，不要运行脚本，也不要直接改生成文件。
+
+## 8 个通用查询工具
+
+命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
+
+| 工具 | 参数示例 | 用途 |
+|---|---|---|
+| overview | `{}` | 按语言统计文件、行数，列出问题样例 |
+| find | `{"kind":"instance","scope":"stream_top"}` | 按精确名称、名称前缀、作用域或文件定位。还可用 module、port、bind、generate、guard、define、include 等 |
+| hierarchy | `{"module":"byte_stage","parents":true,"grouped":true}` | 查父级例化。省略 parents 从上往下。grouped 按类型汇总，source_sites 表示 generate 展开前的源码出现次数 |
+| signal | `{"module":"byte_stage","signal":"in_valid","readers":true}` | 查读者。省略 readers 追上游。用本地信号基名，depth 默认 3，最多 10 |
+| uvm | `{"name":"channel_id"}` | 查 UVM 候选。kind 支持 class、method、create、connect、config_get、config_set、override、start、send、receive、run_test 等 |
+| scripts | `{"kind":"script_file","contains":".sv"}` | 查文件读写、模板、脚本依赖 script_dep、跨脚本调用线索 script_call 和定义 script_def |
+| origin | `{"module":"byte_stage"}` | 从定义文件回查文件清单和同名文件脚本操作 |
+| snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":3}` | 读取已收录相对路径的源码。单行截取前 400 字符 |
+
+find、uvm、scripts 支持精确 `name`、尾部星号前缀、精确 `scope`、`kind`、路径子串 `file`、大小写敏感的字面子串 `contains` 和 `limit/offset`。优先用名字或范围，避免全库模糊匹配。单次结果约限 14.5 KB，分页优先看 next_offset。由 Claude 负责综合分析。这些工具只返回静态证据。
+
+## 证据边界
+
+流式模式按行块读取，再按语句边界切分，记录稀疏字节偏移以加速文件尾部定位。长 begin、case、generate 可在适合的边界恢复上下文。无法可靠分开的连续区域超过 524,288 个词法单元或约 8 Mi 字符时，会跳到安全边界并记录问题。物理行超长时读取器允许补读约 4 MiB，仍无法找到换行会拒绝该文件。超大单个端口列表、巨型表达式、复杂宏及无法分割的验证类均有风险。先看 overview 的 issues 和具体警告。索引器报告零警告也不能证明源码全部识别。
+
+驱动和条件是语法候选，包括同一基名的不同位、不同 generate 分支、赋值右边和条件中的标识符。上游遇到 always_ff、显式 posedge 或 negedge 事件、initial 时停止继续追右值。条件保留最近八层，复杂表达式会截断。`kind=guard` 返回带控制条件或事件的赋值记录。位置连接和 .* 只作提示。类名同名、宏展开、脚本变量传递、动态 factory override 与 config_db 优先级、时刻值都不能由这些静态事实确定。脚本中提及同名文件也不能证明来源。应用到关键问题时，按本次构建配置和实例，用编译展开、仿真日志或波形复核。
+
+Ruby / Perl 脚本只做静态扫描。跨行语句上限为 24 行或 16,384 字符，超过 65,536 字符的单行只提取文件名线索。动态拼接、变量传播、元编程以及模板执行的结果需要再查构建日志。
+
+详见 [测试与对照说明](VALIDATION.md)。
