@@ -1,4 +1,4 @@
-# RTL Lens 0.4.0 测试与复现
+# RTL Lens 0.5.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
 
@@ -9,6 +9,14 @@
 1. 用本机 Claude Code 2.1.283 的原生程序、临时配置目录和虚构项目执行 `register_claude.py`。`claude mcp get rtl-lens` 与 `claude mcp list` 均显示 Connected。初始数据库不存在。测试未登录模型、未调用模型推理，也未修改日常使用的 Claude 配置。
 2. 用独立客户端走 MCP 的 initialize、notifications/initialized、tools/list、tools/call，协商版本 2025-11-25，0.4 版检查 15 个工具。自检验证 `stream_top.in_ready` 跨两个实例到 `out_ready`、monitor 到 scoreboard 的连接、Ruby 写入及 Perl 读取线索。关闭再连接，深度保留。源文件改一处后重建 1 份、复用 4 份。
 3. 0.4.0 共 113 项回归。覆盖双写竞争、取消与恢复、无效或冲突的库、同名模块、文件超限、目录越界、异常回滚、同时间戳改动、UTF-8、跨块分页和临时替换等。新增的清单回归检查合法的环境变量路径仍可解析，失败的路径展开结果不会写入告警和清单索引。人工终止测试子进程的 1,024 文件样例恢复复用 128 份。
+
+## 0.5.0 检索及上下文回归
+
+在 Windows、Python 3.12.10、SQLite 3.49.1 环境执行 `python -B -m unittest discover -s tests -q`，共 125 项通过。`python -I -B selftest.py` 通过并检查 15 个 MCP 工具。
+
+`python -I -B giant_bench.py --lines 3000000 --mode units` 的单次测试生成 77.09 MiB 文件，模块范围正确到第 3,000,000 行，索引进程采样峰值 19.8 MiB。另一次通过托管 stdio 对同一生成方式的大文件、1,000 个单模块小文件和末尾的一个同名文本样本进行测试。遍历 `search_file` 的 10 页结果耗时约 0.86 秒，同时找到大文件第 2,999,995 行的实例和最后一个小文件里的注释。此处测量的是合成数据、本机缓存条件下的 `units` 查询，未对全部文件构建信号级索引。
+
+`tests/test_evidence_search.py` 检查不同宽度和分隔符的十六进制常量、同后缀不同地址、十进制完整匹配、维度乘号与未知态、文件过期、跨文件翻页及 JSON 预算裁剪后的断点。`tests/test_snippet_window.py` 覆盖多字节字符、转义、长物理行、文件变化、中心行保留和首尾边界。测试采用临时的合成工程，可以离线运行。
 
 ## 0.4.0 症状排查测试
 

@@ -5,6 +5,7 @@ import re
 
 
 _HINTS = {
+    'register': 'reg register status addr paddr rdata prdata count csr field',
     'stall': 'ready valid stall full empty busy credit pause grant block rdy vld backpressure wait throttle',
     'data': 'data payload mask strobe strb byte keep pack shift align parity din dout',
     'reset': 'reset rst rstn resetn clear flush init srst arst por',

@@ -158,27 +158,74 @@ class Reader:
                 "meaning":"Definitions visited once. source_sites counts textual instances by type, before generate expansion."}
 
     def snippet(self,file,line,context=3):
+        import os
+        from source_search import _path_stat, _check
+
+        if type(line) is not int or line < 1 or type(context) is not int or not 0 <= context <= 512:
+            raise ValueError("Expected a positive line and context in 0..512")
         row = self.db.execute("SELECT * FROM src WHERE path=?", (file,)).fetchone()
-        if not row:
+        if not row or Path(file).anchor or ".." in Path(file).parts:
             raise ValueError("Path is not in the source index")
         p = self.root/file
-        if contained(p,self.root) is None or not p.is_file():
-            raise ValueError("File missing or outside root")
-        st = p.stat()
-        if (st.st_size,st.st_mtime_ns)!=(row["size"],row["mtime"]):
-            raise ValueError("File changed since indexing. Refresh the index.")
-        out = []
-        start=self.db.execute("SELECT line,pos FROM loc WHERE fid=? AND line<=? "
-                              "ORDER BY line DESC LIMIT 1",(row["id"],max(1,line-context))).fetchone()
-        first,pos=start if start else (1,0)
+        before = _path_stat(p, self.root)
+        _check(before, row)
+        low, high = max(1, line-context), min(row["lines"], line+context)
+        if low > high:
+            return dict(file=file, text="", start_line=None, end_line=None, truncated=True, clipped_lines=0)
+        start = self.db.execute("SELECT line,pos FROM loc WHERE fid=? AND line<=? "
+                                "ORDER BY line DESC LIMIT 1", (row["id"],low)).fetchone()
+        first, pos = start if start else (1,0)
+        if not (1 <= first <= low and 0 <= pos < row["size"]):
+            raise ValueError("Invalid source offset. Refresh the index.")
+        # A huge physical line may span multiple blocks. Skip directly to the
+        # next known line where possible, otherwise discard its tail in chunks.
+        offsets = dict(self.db.execute("SELECT line,pos FROM loc WHERE fid=? AND line BETWEEN ? AND ?",
+                                       (row["id"],low,high)))
+        def cost(value):
+            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        # A quoted line's two quote bytes also account for the escaped newline.
+        budget = 11000 - cost(file) - cost(NOTE) - 180
+        rows = {}
         with p.open("rb") as f:
+            _check(os.fstat(f.fileno()), row, before)
             f.seek(pos)
-            for i,s in enumerate(f,first):
-                if i>line+context:
-                    break
-                if i>=line-context:
-                    out.append("%d  %s"%(i,s[:1800].decode("utf-8-sig" if i==1 else "utf-8","replace").rstrip()[:400]))
-        return {"file":file,"text":"\n".join(out)}
+            for number in range(first, high+1):
+                prefix = f.readline(1800)
+                if not prefix:
+                    raise ValueError("Unexpected EOF. Refresh the index.")
+                more = not prefix.endswith(b"\n") and f.tell() < row["size"]
+                if number >= low:
+                    raw = prefix.decode("utf-8-sig" if number==1 else "utf-8", "replace").rstrip()
+                    rendered = "%d  %s" % (number, raw[:400])
+                    rows[number] = rendered, cost(rendered), more or len(raw) > 400
+                if more and number < high:
+                    if number+1 in offsets:
+                        f.seek(offsets[number+1])
+                    else:
+                        while True:
+                            tail = f.readline(64*1024)
+                            if not tail or tail.endswith(b"\n"):
+                                break
+            _check(os.fstat(f.fileno()), row, before)
+        _check(_path_stat(p, self.root), row, before)
+        # Keep the requested line first, then grow a contiguous interval on
+        # both sides. Never jump over a long line to fit a shorter one.
+        left = right = min(line, high)
+        budget -= rows[left][1]
+        while True:
+            previous = left,right
+            if left > low and rows[left-1][1] <= budget:
+                left -= 1
+                budget -= rows[left][1]
+            if right < high and rows[right+1][1] <= budget:
+                right += 1
+                budget -= rows[right][1]
+            if previous == (left,right):
+                break
+        clipped = sum(rows[n][2] for n in range(left,right+1))
+        return dict(file=file, text="\n".join(rows[n][0] for n in range(left,right+1)),
+                    start_line=left, end_line=right, clipped_lines=clipped,
+                    truncated=bool(clipped or left > low or right < high or line > high))
 
     def signal(self,module,signal,depth=3,limit=22,readers=False):
         """Walk source assignments and cross named ports in both directions."""

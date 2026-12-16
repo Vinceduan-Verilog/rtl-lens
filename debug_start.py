@@ -4,6 +4,7 @@ import os
 import re
 
 import debug_log
+import debug_literals
 import debug_rtl
 import lex_sv
 import rtl_scan
@@ -13,6 +14,9 @@ from source_search import _check, _path_stat
 # These are search priors. Claude supplies design vocabulary in terms, then
 # tests alternatives against the reported code, clocks and runtime observations.
 RULES = {
+    "register": (r"寄存器|读回|回读|(?:读|写)(?:地址)?\s*0x|\b(?:csr|apb|reg(?:ister)?s?|readback)\b",
+                 "addr paddr status rdata prdata count credits irq reg csr",
+                 "Map the address literal to its decoded read expression. Compare individual fields in expected and actual values, then trace their update and simultaneous events."),
     "stall": (r"反压|背压|卡死|卡住|挂住|超时|不响应|无响应|没(?:有)?响应|收不到|阻塞|停滞|握手|死锁|无法传输|不出数|不动|不返回|超時|不再传输|"
               r"back.?pressure|time[ -]?out|stuck|hang\b|stall|deadlock|no response|not progressing|handshake",
               "ready valid rdy vld stall credit full empty grant busy req ack outstanding fifo stream accept blocked pending",
@@ -42,6 +46,20 @@ DECLARATIONS=4096
 WINDOW=8192
 MAX_PREVIEWS=24
 READ_BUDGET=4*1024*1024
+PRODUCT=re.compile(r"(?<![0-9])(\d{1,20})(?:\s*(?:frames?|rows?|cols?|columns?|bytes?|bits?|帧|行|列|字节))?\s+[xX](?=\s+\d)",re.I)
+CONCEPTS=(
+    (r"反压|背压|back.?pressure|stalled","ready valid stall hold"),
+    (r"搬运|复制|\bp2p\b","copy"),
+    (r"转置|transpose","transpose"),
+    (r"非对齐|未对齐|unaligned|misalign","align offset mask"),
+    (r"队列|\bqueue\b","queue count push pop"),
+    (r"中断","irq interrupt"),
+    (r"终止|中止|取消|\babort","abort cancel stop"),
+    (r"任务链|整链|链式","chain"),
+    (r"完成|结束","done complete"),
+    (r"突发","burst len"),
+    (r"字节|帧间|byte[s]?\b","byte bytes frame"),
+)
 
 
 def unique(values,n):
@@ -49,7 +67,8 @@ def unique(values,n):
 
 
 def vocabulary(symptom,terms,log):
-    categories=[key for key,(pattern,_,_) in RULES.items() if re.search(pattern,symptom,re.I)]
+    cleaned=PRODUCT.sub(r"\1 *",symptom)
+    categories=[key for key,(pattern,_,_) in RULES.items() if re.search(pattern,cleaned,re.I)]
     explicit=unique([w.lower() for w in IDENT.findall(terms) if len(w)>1],16)
     tokens=IDENT.findall(symptom)
     mentioned=[v.lower() for v in tokens if len(v)>2 and v.lower() not in STOP]
@@ -60,7 +79,8 @@ def vocabulary(symptom,terms,log):
             mentioned+=["rvalid","rready","rlast","arvalid","arready"]
     for path in log["components"]:
         mentioned.extend(re.sub("^u_","",p.split("[")[0]).lower() for p in path.split(".") if len(p)>3)
-    hints=unique(explicit+mentioned,24)
+    concepts=[word for pattern,names in CONCEPTS if re.search(pattern,symptom,re.I) for word in names.split()]
+    hints=unique(explicit+concepts+mentioned,32)
     words=unique(hints+[w for cat in categories for w in RULES[cat][1].split()],64)
     return categories or ["unknown"],hints,words
 
@@ -283,6 +303,9 @@ def investigate(reader,symptom,module="",file="",terms="",limit=8):
                   boundary="Bounded candidates only. Unseen units, later code and unindexed files can change the diagnosis.")
     sites=report_sites(reader,log,symptom,file,module,coverage)
     context=verification(reader,categories,hints,sites,file,module)
+    # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
+    if not module:
+        sites+=debug_literals.anchors(reader,symptom,hints,file,coverage)
     # Names known from the report or the agent deserve exact lookup even if
     # the first declaration page ends before them.
     labels=unique(IDENT.findall(terms)+IDENT.findall(symptom),48)
@@ -303,6 +326,9 @@ def investigate(reader,symptom,module="",file="",terms="",limit=8):
         name=unit+" "+r["file"]
         score=(60 if unit in exact else 0)+(35 if r["file"] in site_paths else 0)
         score+=18 if match(name,hints) else 0
+        # Shared project prefixes alone should not outweigh specific block names.
+        fields=set(re.split("[^a-z0-9]+",unit.lower()))
+        score+=min(3,len(fields.intersection(hints)))*9
         score+=8 if match(name,words) else 0
         score+=5 if re.search(r"(?:^|_)top(?:_|$)",unit,re.I) else 0
         ranked.append((score,r))
@@ -391,6 +417,10 @@ def investigate(reader,symptom,module="",file="",terms="",limit=8):
         checks.append("Identify the first observable divergence between expected and actual behavior. Try terms from the interface, checker or transaction.")
     if any(s["kind"].startswith("assertion") for s in sites):
         checks.insert(0,"Inspect the failing assertion, its clock, disable condition, antecedent and expected delay. Compare sampled cycles with the implementation.")
+    if any(s["kind"]=="literal" for s in sites):
+        checks.insert(0,"Literal matches are sampled leads. Verify the transaction in the test and trace its active mode before choosing a block. Check widths, units and aliases.")
+    if re.search(r"字节|bytes?\b|偏移|offset|跨页",symptom,re.I):
+        checks.append("Reconstruct transfers from the actual bus width, page split, alignment and enabled lanes. Track bytes accepted versus retained on each handshake. Do not assume every beat is full.")
     checks.append("Test a competing explanation, such as a monitor sampling error, using the same transaction and cycle. Record the observation that would rule it out.")
     result=dict(categories=categories,signals=signals,evidence=sites[:limit],
                 focus_candidates=[options[k] for k in focus],checks=checks,coverage=coverage)

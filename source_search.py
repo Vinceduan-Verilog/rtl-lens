@@ -1,4 +1,4 @@
-"""Bounded, line-paged literal search on a single previously indexed source."""
+"""Bounded literal search on one indexed source or a page of HDL files."""
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -48,7 +48,8 @@ def _excerpt(data, hit, end, needle, text, line):
             text + right[:m] + ("…" if len(right) > m else ""))
 
 
-def _scan(source, row, first, pos, text, line, whole_word, limit):
+def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
+    budget = BUDGET if budget is None else budget
     needle = text.encode("utf-8")
     # Only the fixed boundary checks are regex syntax. The key is always literal.
     word = (re.compile(rb"(?<![A-Za-z0-9_$])" + re.escape(needle) +
@@ -64,7 +65,7 @@ def _scan(source, row, first, pos, text, line, whole_word, limit):
                 "scanned_bytes": source.tell() - pos}
 
     while source.tell() < size and number <= row["lines"]:
-        remaining = BUDGET - (source.tell() - pos)
+        remaining = budget - (source.tell() - pos)
         if remaining <= 0:
             break
         data = source.read(min(BLOCK, remaining))
@@ -109,13 +110,21 @@ def _scan(source, row, first, pos, text, line, whole_word, limit):
     return page("budget", number)
 
 
-def search(reader, file, text, line=1, whole_word=False, limit=12):
-    """One excerpt per matching line. Resume at next_line, including empty pages."""
+def search(reader, file=None, text="", line=1, whole_word=False, limit=12, contains="", offset=0):
+    """One excerpt per line. Project cursors count filtered files and source lines."""
     if not isinstance(text, str) or not 1 <= len(text) <= 512 or any(c in text for c in "\r\n\0"):
         raise ValueError("Expected a nonempty single-line literal of up to 512 characters")
     if (type(line) is not int or line < 1 or type(whole_word) is not bool
             or type(limit) is not int or not 1 <= limit <= 40):
         raise ValueError("Expected line >= 1, boolean whole_word and limit in 1..40")
+    if file is None:
+        return _project(reader, text, line, whole_word, limit, contains, offset)
+    if offset or contains:
+        raise ValueError("Omit file when using contains or offset")
+    return _single(reader,file,text,line,whole_word,limit,BUDGET)
+
+
+def _single(reader,file,text,line,whole_word,limit,budget):
     if (not isinstance(file, str) or not file or "\0" in file or Path(file).anchor
             or PureWindowsPath(file).anchor or ".." in Path(file).parts):
         raise ValueError("Expected a relative path from the source index")
@@ -134,7 +143,43 @@ def search(reader, file, text, line=1, whole_word=False, limit=12):
         raise ValueError("Invalid source offset. Refresh the index.")
     with path.open("rb") as source:
         _check(os.fstat(source.fileno()), row, before)
-        result = _scan(source, row, first, pos, text, line, whole_word, limit)
+        result = _scan(source, row, first, pos, text, line, whole_word, limit, budget)
         _check(os.fstat(source.fileno()), row, before)
     _check(_path_stat(path, reader.root), row, before)
     return {"file": file, **result}
+
+
+def _project(reader,text,line,whole_word,limit,contains,offset):
+    if type(offset) is not int or offset < 0 or not isinstance(contains,str):
+        raise ValueError("Expected nonnegative file offset and literal path filter")
+    cap=128
+    rows=reader.db.execute("SELECT path,size FROM src WHERE lang='sv' AND instr(path,?)>0 "
+                           "ORDER BY path LIMIT ? OFFSET ?",(contains,cap+1,offset)).fetchall()
+    items=[]
+    skipped=[]
+    used=0
+    scanned=0
+
+    def page(reason,idx=None,resume=None):
+        return dict(items=items,stop=reason,next_offset=idx,next_line=resume,
+                    scanned_bytes=used,files_scanned=scanned,skipped=skipped,
+                    coverage="Indexed HDL only. Resume with identical filters. Skipped files and unsearched pages remain unknown.")
+
+    for i,(path,size) in enumerate(rows[:cap],offset):
+        first=line if i==offset else 1
+        if used and size>BUDGET-used:
+            return page("budget",i,first)
+        try:
+            part=_single(reader,path,text,first,whole_word,limit-len(items),BUDGET-used)
+        except (OSError,ValueError) as exc:
+            skipped.append({"offset":i,"reason":str(exc)[:100]})
+            # Stop after a failed read. Bytes consumed before the error are unknown.
+            return page("skipped",i+1,1)
+        scanned+=1
+        used+=part["scanned_bytes"]
+        items.extend(dict(v,file=path,offset=i) for v in part["items"])
+        if part["next_line"] is not None:
+            return page(part["stop"],i,part["next_line"])
+        if len(items)>=limit and i+1<offset+len(rows):
+            return page("limit",i+1,1)
+    return page("budget",offset+cap,1) if len(rows)>cap else page("eof")

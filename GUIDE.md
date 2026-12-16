@@ -1,4 +1,4 @@
-# RTL Lens 0.4.0 使用指南
+# RTL Lens 0.5.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
@@ -6,7 +6,7 @@
 
 ## Linux 快速开始
 
-需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。首次接入 0.4 托管模式请勿复用旧库或手动建的库。
+需要 Python 3.8+，带 sqlite3 模块和 SQLite 3.8.2+，以及内网已配置的 Claude Code CLI。无 pip 依赖。把整个包解压到长期保留的可信工具目录。数据库放**节点本地可写盘**，请给每个项目和编译配置单独选新路径。从 0.4.0 的托管服务升级到 0.5.0 可沿用同一工程和配置的托管库。首次使用托管服务时请新建专用库。
 
 ### 1. 自检
 
@@ -53,6 +53,13 @@ claude
 - Claude 可以自行从协议、报错或代码中提取项目用语，传入 `terms`，如 `"grant token fifo"`。也可以用 `module` 指定模块名，或用 `file` 指定已索引 HDL 的准确相对路径，`limit` 取 1 到 12，默认 8。工具本身只读源码和索引。返回的 `signals` 是带理由的候选，`evidence` 给出验证环境或报错位置，`checks` 是待验证的排查建议。
 - 为避免每次都全库扫描，默认考察最多 4096 个声明，补充精确名称查找，再选最多 24 个模块或接口。`units` 的预览只分析每个声明开头最多 8 KiB、1400 个词法单元。读取源码的总预算约 4 MiB，含从稀疏偏移定位所需的数据。`map` 和 `full` 只读取有限的索引样本。大量同名实例、文件中部的信号或非典型命名可能漏掉。查看 `coverage`，按文件和实际词汇缩小范围后重试。
 - 先复核 `snippet`，根据 `focus_candidates` 给相关文件补齐 `full`，再执行 `signal` 或 `uvm`。只读模式不会提供建库工具。返回空列表仅表示本次采样没有找到线索。需要更多证据时，优先提供首次失败时刻、期望与实际结果、最小复现条件或一小段日志。
+
+## 从数字线索检索源码
+
+1. `debug_start` 会对输入中最多 6 个十六进制值（数值至少 256）及 5 个 3 到 10 位十进制数做补充检索。例如 `0x23a0` 可以匹配 `32'h0000_23A0`。它只匹配同进制的字面值，无法计算参数、基址加偏移或判断地址别名。`evidence` 中的 `kind=literal` 记录只是候选。出现指定 `module` 时不会做文件级数字扫描。
+2. 数字线索最多从路径排序的前 4096 个 HDL 文件里选 48 个，按路径词汇相关性优先，每个最多读开头 192 KiB，总计最多 2 MiB，计入整个排查的源码预算。`coverage.literal_prefixes` 给出成功检查的前缀数。该阶段对 `full` 和 `map` 也会读取源码。`coverage.bytes_read` 包含预留给过期文件的字节。
+3. 需要继续查找时，托管服务支持 `search_file({"text":"packet boundary","contains":"tb/"})`。省略 `file` 时可用 `contains` 限制相对路径，每页最多 128 份 HDL 文件、32 MiB。它做区分大小写的字面搜索，不会自动转换数字进制。保持 `text`、`contains` 和 `whole_word` 不变，把 `next_offset` 和 `next_line` 分别作为下一次的 `offset` 和 `line`，直到 `stop=eof`。`skipped` 记录无法读取的文件位置，建议刷新索引后复核。搜索时索引如有变化，应从首页重新开始。
+4. 找到测试激励后，请 Claude 先确认实际选择的运行模式，再比较有效数据、接受条件与更新条件。遇到非对齐或跨页传输，先核对首拍、末拍和分段处的有效字节，对未经观察的拍序标注假设。
 
 ## 大文件如何控制开销
 
@@ -189,7 +196,7 @@ claude mcp get rtl-lens-ro
 | uvm | `{"name":"channel_id"}` | 查 UVM 候选。kind 支持 report、assertion、class、method、create、connect、config_get、config_set、override、start、send、receive、run_test 等 |
 | scripts | `{"kind":"script_file","contains":".sv"}` | 查文件读写、模板、脚本依赖 script_dep、跨脚本调用线索 script_call 和定义 script_def |
 | origin | `{"module":"byte_stage"}` | 从定义文件回查文件清单和同名文件脚本操作 |
-| snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":3}` | 读取已收录相对路径的源码。单行截取前 400 字符 |
+| snippet | `{"file":"rtl/byte_stage.sv","line":15,"context":60}` | `context` 取 0 到 512，默认 3。按 UTF-8 JSON 预算围绕目标行收缩，每行最多 400 字符。查看 `start_line`、`end_line`、`truncated` 和 `clipped_lines` 判断实际范围 |
 
 find、uvm、scripts 支持精确 `name`、尾部星号前缀、精确 `scope`、`kind`、路径子串 `file`、大小写敏感的字面子串 `contains` 和 `limit/offset`。优先用名字或范围，避免全库模糊匹配。单次结果约限 14.5 KB，分页优先看 next_offset。由 Claude 负责综合分析。这些工具只返回静态证据。
 

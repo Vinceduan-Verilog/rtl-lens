@@ -14,6 +14,10 @@ Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and te
 
 Claude can start with `debug_start` and just a `symptom`. The tool returns candidate ports, assignments, named assertions and UVM report sites. Claude can supply design vocabulary in `terms`, inspect snippets, request detail for selected files, and follow the evidence with `signal`. A short pasted log such as `UVM_FATAL [CFG]` also works. The tool uses bounded sampling. Its ranking is a starting point for investigation, and runtime causality still requires evidence.
 
+## Search by an observed value
+
+Before tracing a signal, try a register address or a distinctive test parameter. In 0.5.0, `debug_start` looks for numerically equivalent hexadecimal literals in bounded HDL previews. Claude can omit `file` in managed `search_file` to page across indexed HDL sources, or specify an exact path for the original one-file search. Request a larger `snippet` context to inspect a block. A byte budget keeps the result centered around the requested line. Check the active configuration, accepted bytes and page boundaries before trusting any inferred beat sequence. You can reuse a 0.4.0 index.
+
 ## Follow a signal through two instances
 
 > How does `out_ready` affect `stream_top.in_ready`? Trace both stages and cite the port bindings.
