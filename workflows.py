@@ -7,15 +7,18 @@ WORKFLOWS = {
     "diagnose": (
         "Debug an observed RTL symptom",
         "symptom",
-        "Start with debug_start(symptom) and identify the reproducing test. Compare a design and a testbench explanation. "
-        "Find the first incorrect transfer. Check accepted lengths, page splits, alignment, clock and reset. "
-        "Use snippet to distinguish a queued request, the accepted value and any next candidate. Check readers of shared flags. "
-        "Stop once one expression and its guards explain the observation. Avoid unsupported predictions about later cycles.",
+        "Pass the observed symptom unchanged to debug_start. Put guesses in terms. Use checker_lines and snippet(also=[...]) "
+        "to verify the reproducer. For a known byte range supply address, length_bytes and beat_bytes. "
+        "Compare the first incorrect transfer with its nearest known-good event. For each record the acceptance guard, "
+        "sampled ID and payload, stored value and source. Mark unknowns. Compare design and monitor explanations. "
+        "Use rhs_update to check who assigned a selected value. Query only missing facts. Stop when an expression and "
+        "its guards explain the observed difference. Do not generalize to subsequent or final transfers without evidence.",
     ),
     "connectivity": (
         "Trace a signal across instances",
         "module_and_signal",
-        "Identify the exact definition using overview(module) and hierarchy. Run signal upstream and with readers=true. "
+        "Identify the exact definition using overview(module) and hierarchy. If both names are known, set to_signal, "
+        "depth=8 and limit=40. Start from the sink or use readers=true from the source. Inspect stops for unresolved branches. "
         "Check status, basis, port directions, instance context and clock boundaries. At a register, continue from the relevant "
         "RHS or enable in a new query. Confirm bindings with snippet and flag ambiguous paths or missing tiers.",
     ),

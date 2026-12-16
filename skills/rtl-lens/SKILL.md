@@ -11,13 +11,17 @@ When managed tools are available, inspect `index_status`. Refresh a missing or s
 
 ## Unknown signal or failing test
 
-Start with `debug_start(symptom=...)`. Search distinctive observed values, test names or report IDs together using `search_file(text=[...])` if available. Restrict a directory with `contains`. Reserve `file` for one exact indexed path. Resume long searches with both cursors. Inspect focused snippets and avoid fetching overlapping ranges.
+Pass the observed facts to `debug_start(symptom=...)`. Put inferred design vocabulary in `terms`. Look for a `test_task` that matches the transaction and check whether it actually ran. Verify its `checker_lines` with `snippet(file=..., line=..., also=[...], context=5)`. Use `search_file(text=[...], context=2)` for several alternatives. Use `contains` for a directory and `file` for one exact path. Follow both cursors on long searches.
 
-Locate the first incorrect transfer. Separate a value selected for a future transfer from the one held or accepted now. Check handshake, clock, reset, byte counts, boundary splits and any competing monitor explanation that fits the observations.
+For a known byte range, pass `address` as a decimal or 0x string, optionally with `length_bytes` and `beat_bytes`. A range ending exactly at a 4 KiB boundary uses the previous page through its last byte. Verify actual burst lengths, byte enables and accepted beats separately.
+
+For a timing-dependent fault, compare the last known-good event with the first discrepancy. Record their clock, acceptance condition, sampled ID and payload, value written, and source line. Mark unknowns explicitly. A queued value, a held offer, a completed handshake and a future selection can differ. Check `rhs_update` sites for the selected data and the condition. Test a competing explanation, such as a sampling error, against the same event. Once the evidence explains the first mismatch, stop expanding unrelated cones.
 
 ## Architecture and connectivity
 
 Use `overview(top=...)` or `hierarchy(grouped=true)`, then inspect `overview(module=...)` for the relevant type. Query `signal` with a base name and inspect each step's basis and instance context. Check `readers=true` for consumers of shared flags. At a register, inspect guards and continue from its inputs. Verify relative wave paths against the instantiated design, especially across generate blocks and arrays.
+
+For a connection question with two endpoints, start at the sink and set `to_signal` to the upstream name, or start at the source with `readers=true`. Supply `to_module` for a different module type. Try `depth=8, limit=40`. Confirm the returned instance paths and inspect `stops`. A clock boundary requires a separate state-update check. Incomplete or missing evidence cannot exclude a connection.
 
 ## UVM
 

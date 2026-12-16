@@ -330,6 +330,7 @@ class Project:
         need = "full" if name == "signal" else "map"
         modules = {args["module"]}
         if name == "signal":
+            modules.update(out.get("needs_full", ()))
             modules.update(v["child"] for v in out["steps"] if v.get("child"))
         else:
             if not args.get("parents"):

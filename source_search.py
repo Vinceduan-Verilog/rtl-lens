@@ -56,7 +56,70 @@ def _excerpt(data, hit, end, needle, text, line):
     )
 
 
-def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
+def _size(item):
+    return len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 1
+
+
+def _neighbors(data, hit, end, number, last, distance):
+    """Yield line bounds nearest first. Do not fetch the next block or split a giant line."""
+    left = data.rfind(b"\n", 0, hit) + 1
+    right = end + 1
+    for step in range(1, distance + 1):
+        if number > step:
+            stop = left - 1
+            left = data.rfind(b"\n", 0, stop) + 1 if stop >= 0 else 0
+            yield number - step, left, stop
+        if number + step <= last:
+            stop = -1
+            if right < len(data):
+                stop = data.find(b"\n", right)
+                if stop < 0:
+                    stop = len(data)
+            yield number + step, right, stop
+            if stop >= 0:
+                right = stop + 1
+
+
+def _context(item, data, hit, end, last, distance, shown, item_cap):
+    rows, gaps = [], []
+    # Even a control character can expand to six bytes in JSON. Reserve a gap
+    # for every neighbor so the first hit remains usable under the byte limit.
+    room = item_cap - _size(item) - 40
+    room -= 2 * distance * (_size({"line": last, "reason": "unavailable"}) + 1)
+    if room < 0:
+        return
+    for number, start, stop in _neighbors(data, hit, end, item["line"], last, distance):
+        if number in shown:
+            gaps.append({"line": number, "reason": "duplicate"})
+            continue
+        if stop < 0:
+            gaps.append({"line": number, "reason": "unavailable"})
+            continue
+        if number == 1 and data.startswith(b"\xef\xbb\xbf"):
+            start += 3
+        if stop > start and data[stop - 1] == 13:
+            stop -= 1
+        text = data[start : min(stop, start + 4 * (WIDTH + 1))].decode("utf-8", "replace")
+        clipped = len(text) > WIDTH
+        row = {"line": number, "text": text[:WIDTH] + ("…" if clipped else "")}
+        size = _size(row) + 1
+        if size > room:
+            gaps.append({"line": number, "reason": "budget"})
+            continue
+        room -= size
+        rows.append(row)
+        shown.add(number)
+        if clipped:
+            gaps.append({"line": number, "reason": "clipped"})
+    shown.add(item["line"])
+    item["context"] = sorted(rows, key=lambda row: row["line"])
+    if gaps:
+        item["context_gaps"] = sorted(gaps, key=lambda gap: gap["line"])
+
+
+def _scan(
+    source, row, first, pos, text, line, whole_word, limit, budget=None, context=0, overhead=0
+):
     budget = BUDGET if budget is None else budget
     terms = text if isinstance(text, list) else [text]
     literals = {term.encode("utf-8"): term for term in terms}
@@ -71,6 +134,7 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
         else {}
     )
     items = []
+    shown = set()
     used = 0
     source.seek(pos)
     number = first
@@ -128,7 +192,9 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
             }
             if isinstance(text, list):
                 item["matched"] = literals[needle]
-            used += len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 1
+            if context:
+                _context(item, data, hit, end, row["lines"], context, shown, ITEM_BYTES - overhead)
+            used += _size(item)
             if items and used > ITEM_BYTES:
                 return page("limit", number)
             items.append(item)
@@ -142,7 +208,9 @@ def _scan(source, row, first, pos, text, line, whole_word, limit, budget=None):
     return page("budget", number)
 
 
-def search(reader, file=None, text="", line=1, whole_word=False, limit=12, contains="", offset=0):
+def search(
+    reader, file=None, text="", line=1, whole_word=False, limit=12, contains="", offset=0, context=0
+):
     """One excerpt per line. Project cursors count filtered files and source lines."""
     terms = text if isinstance(text, list) else [text]
     if not 1 <= len(terms) <= 8 or any(
@@ -158,14 +226,16 @@ def search(reader, file=None, text="", line=1, whole_word=False, limit=12, conta
         or not 1 <= limit <= 40
     ):
         raise ValueError("Expected line >= 1, boolean whole_word and limit in 1..40")
+    if type(context) is not int or not 0 <= context <= 6:
+        raise ValueError("Expected context in 0..6")
     if file is None:
-        return _project(reader, text, line, whole_word, limit, contains, offset)
+        return _project(reader, text, line, whole_word, limit, contains, offset, context)
     if offset or contains:
         raise ValueError("Omit file when using contains or offset")
-    return _single(reader, file, text, line, whole_word, limit, BUDGET)
+    return _single(reader, file, text, line, whole_word, limit, BUDGET, context)
 
 
-def _single(reader, file, text, line, whole_word, limit, budget):
+def _single(reader, file, text, line, whole_word, limit, budget, context):
     if (
         not isinstance(file, str)
         or not file
@@ -194,13 +264,16 @@ def _single(reader, file, text, line, whole_word, limit, budget):
         raise ValueError("Invalid source offset. Refresh the index.")
     with path.open("rb") as source:
         _check(os.fstat(source.fileno()), row, before)
-        result = _scan(source, row, first, pos, text, line, whole_word, limit, budget)
+        overhead = _size(file) + 48 if context else 0
+        result = _scan(
+            source, row, first, pos, text, line, whole_word, limit, budget, context, overhead
+        )
         _check(os.fstat(source.fileno()), row, before)
     _check(_path_stat(path, reader.root), row, before)
     return {"file": file, **result}
 
 
-def _project(reader, text, line, whole_word, limit, contains, offset):
+def _project(reader, text, line, whole_word, limit, contains, offset, context):
     if type(offset) is not int or offset < 0 or not isinstance(contains, str):
         raise ValueError("Expected nonnegative file offset and literal path filter")
     cap = 128
@@ -213,6 +286,7 @@ def _project(reader, text, line, whole_word, limit, contains, offset):
     skipped = []
     used = 0
     scanned = 0
+    item_bytes = 0
 
     def page(reason, idx=None, resume=None):
         return dict(
@@ -231,14 +305,22 @@ def _project(reader, text, line, whole_word, limit, contains, offset):
         if used and size > BUDGET - used:
             return page("budget", i, first)
         try:
-            part = _single(reader, path, text, first, whole_word, limit - len(items), BUDGET - used)
+            part = _single(
+                reader, path, text, first, whole_word, limit - len(items), BUDGET - used, context
+            )
         except (OSError, ValueError) as exc:
             skipped.append({"offset": i, "reason": str(exc)[:100]})
             # Stop after a failed read. Bytes consumed before the error are unknown.
             return page("skipped", i + 1, 1)
         scanned += 1
         used += part["scanned_bytes"]
-        items.extend(dict(v, file=path, offset=i) for v in part["items"])
+        for hit in part["items"]:
+            item = dict(hit, file=path, offset=i)
+            if context:
+                item_bytes += _size(item)
+                if items and item_bytes > ITEM_BYTES:
+                    return page("limit", i, hit["line"])
+            items.append(item)
         if part["next_line"] is not None:
             return page(part["stop"], i, part["next_line"])
         if len(items) >= limit and i + 1 < offset + len(rows):

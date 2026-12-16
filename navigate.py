@@ -270,7 +270,7 @@ class Reader:
             "meaning": "Definitions visited once. source_sites counts textual instances by type, before generate expansion.",
         }
 
-    def snippet(self, file, line, context=3):
+    def snippet(self, file, line, context=3, also=None, _capture=None):
         import os
         from source_search import _path_stat, _check
 
@@ -282,6 +282,12 @@ class Reader:
         p = self.root / file
         before = _path_stat(p, self.root)
         _check(before, row)
+        if also is not None:
+            from source_windows import combine
+
+            result = combine(self, file, line, context, also, row["lines"])
+            _check(_path_stat(p, self.root), row, before)
+            return result
         low, high = max(1, line - context), min(row["lines"], line + context)
         if low > high:
             return dict(
@@ -331,6 +337,9 @@ class Reader:
                                 break
             _check(os.fstat(f.fileno()), row, before)
         _check(_path_stat(p, self.root), row, before)
+        if _capture is not None:
+            _capture.update(rows)
+            return
         # Keep the requested line first, then grow a contiguous interval on
         # both sides. Never jump over a long line to fit a shorter one.
         left = right = min(line, high)
@@ -443,12 +452,27 @@ class Reader:
             for b in self.facts("f.kind='bind' AND f.owner=? AND f.target=?", [inst["seq"], s], 8):
                 yield b, inst, parent
 
-    def signal(self, module, signal, depth=3, limit=22, readers=False, _definition_paths=None):
+    def signal(
+        self,
+        module,
+        signal,
+        depth=3,
+        limit=22,
+        readers=False,
+        to_signal=None,
+        to_module=None,
+        _definition_paths=None,
+    ):
         """Walk source assignments and cross named ports in both directions."""
         if not IDENT.fullmatch(signal):
             raise ValueError("Use a local base identifier, without an index or hierarchy")
         walk = _SignalWalk(self, depth, limit, readers)
-        result = walk.run(module, signal)
+        if to_signal is not None or to_module is not None:
+            from signal_path import find_path
+
+            result = find_path(walk, module, signal, to_module, to_signal)
+        else:
+            result = walk.run(module, signal)
         if _definition_paths is not None:
             _definition_paths.update(walk.definition_paths)
         return result

@@ -50,6 +50,88 @@ class Diagnosis(unittest.TestCase):
         self.addCleanup(r.db.close)
         return r
 
+    def test_task_candidates_use_distinct_values_without_strings_and_comments(self):
+        self.write(
+            "tb/test.svh",
+            """\
+// task pause_all; check(16, 27, 81); endtask
+task pause_idle;
+  $display("16,27,81");
+endtask
+task automatic pause_rotation;
+  drive(16); drive(27); drive(81);
+  if (!same) $fatal(1, "bad");
+endtask
+""",
+        )
+        self.write("tb/dummy.svh", "task pause_low; drive(16); endtask")
+        r = self.build("units")
+        out = invoke(r, "debug_start", dict(symptom="暂停请求 27、81、16 乱序"))
+        task = out["evidence"][0]
+        self.assertEqual(
+            (task["kind"], task["name"], task["line"]), ("test_task", "pause_rotation", 5)
+        )
+        self.assertEqual(task["checker_lines"], [7])
+        self.assertEqual(task["nearby_small_values"], ["16", "27", "81"])
+        self.assertTrue(all(row.get("name") != "pause_all" for row in out["evidence"]))
+        scope = invoke(r, "debug_start", dict(symptom="暂停请求 27、81、16 乱序", module="absent"))
+        self.assertEqual(scope["evidence"], [])
+
+    def test_implicit_text_is_not_a_byte_address(self):
+        self.write("bus.sv", "module bus; localparam ADDR=32'h2ffd; endmodule")
+        r = self.build()
+        self.assertNotIn("address_check", invoke(r, "debug_start", dict(symptom="expected 0x2ffd")))
+        for length, pages in ((3, 0), (4, 1), (4100, 2)):
+            result = invoke(
+                r,
+                "debug_start",
+                dict(symptom="地址读回错误", address="0x2ffd", length_bytes=length, beat_bytes=32),
+            )
+            d = result["address_check"]
+            self.assertEqual(
+                (d["next_4k"], d["offset_in_beat"], d["bytes_to_next_4k"], d["boundaries_crossed"]),
+                ("0x3000", 29, 3, pages),
+            )
+            self.assertIn("0x2ffd", result["evidence"][0]["matched"])
+        for invalid in [
+            dict(beat_bytes=8),
+            dict(address="-1"),
+            dict(address="12.5"),
+            dict(address="0xFFFFFFFFFFFFFFFF", length_bytes=2),
+            dict(address="0", beat_bytes=3),
+            dict(address="0", length_bytes=False),
+        ]:
+            with self.assertRaises(ValueError):
+                invoke(r, "debug_start", dict(symptom="bad read", **invalid))
+
+    def test_local_state_writer_roles_and_ambiguity(self):
+        src = """\
+module read_error(input clk,good,input [3:0] idx,input [31:0] address,output logic [31:0] fault_addr);
+  logic hit;
+  logic [31:0] entries[16];
+  assign hit = good;
+  always_ff @(posedge clk) entries[idx] <= address;
+  always_ff @(posedge clk) fault_addr <= hit ? entries[idx] : 32'b0;
+endmodule
+"""
+        self.write("unique.sv", src)
+        opts = {"symptom": "SLVERR 读请求的错误地址不符合预期"}
+        r = self.build()
+        data = invoke(r, "debug_start", opts)
+        matched = [
+            (e["name"], e["role"], e["line"]) for e in data["evidence"] if e["kind"] == "rhs_update"
+        ]
+        self.assertIn(("entries", "data_candidate", 5), matched)
+        self.assertIn(("hit", "selector_candidate", 4), matched)
+        self.assertIn("bus_error", data["categories"])
+        self.write("duplicate.sv", src)
+        self.assertFalse(
+            any(
+                e["kind"] == "rhs_update"
+                for e in invoke(self.build(), "debug_start", opts)["evidence"]
+            )
+        )
+
     def test_bad_and_good_enables_produce_distinct_evidence(self):
         # Deliberately replace one guard only in a disposable copy.
         design = (TOOL / "example/rtl/byte_stage.sv").read_text("utf8")

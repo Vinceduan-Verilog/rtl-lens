@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 import json
 import re
+from debug_clues import fields
 from lex_sv import has_xz_literal, identifiers
 
 
@@ -26,7 +27,7 @@ _SELECT = (
 )
 
 
-def _sample(db, module, terms, file):
+def _sample(db, module, terms, file, topics):
     """Force bounded index slices. Never apply a rare file filter before LIMIT."""
     found = {}
 
@@ -43,7 +44,7 @@ def _sample(db, module, terms, file):
                 found[r["id"]] = r
         return len(rows) == count
 
-    # At most 224 edge samples, 96 name-prefix samples and 64 file samples.
+    # At most 224 edge samples, 208 name-prefix samples and 64 file samples.
     sliced = False
     for kind, n in (("port", 32), ("driver", 56), ("bind", 24)):
         where = "f.scope=? AND f.kind=?"
@@ -58,7 +59,7 @@ def _sample(db, module, terms, file):
                         "ix_scope",
                         where + " AND f.name>=? AND f.name<?",
                         (module, kind, prefix, prefix + "\uffff"),
-                        3,
+                        10 if term in topics and kind == "driver" else 3,
                         "f.name ASC",
                     )
     if file and sliced:
@@ -77,7 +78,7 @@ def _short(text, limit=68):
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def candidates(reader, module, categories, terms, limit=8, file=""):
+def candidates(reader, module, categories, terms, limit=8, file="", topics=()):
     """Return sampled signal clues for a module, grouped by file and signal.
 
     Driver detail uses <- for the direction of the indexed expression. The
@@ -91,7 +92,7 @@ def candidates(reader, module, categories, terms, limit=8, file=""):
             explicit + [w for category in categories for w in _HINTS.get(category, "").split()]
         )
     )
-    rows = _sample(reader.db, module, hints, file)
+    rows = _sample(reader.db, module, hints, file, topics)
     ports = {(r["path"], r["name"]): r["target"] for r in rows if r["kind"] == "port"}
     links = defaultdict(dict)
     hits = {}
@@ -176,6 +177,11 @@ def candidates(reader, module, categories, terms, limit=8, file=""):
         if hit:
             score += 15 if hit in explicit else 11
             notes.append("name matches " + hit)
+        if topics:
+            if fields(name).intersection(topics):
+                score += 23
+            elif kind == "driver" and fields(detail).intersection(topics):
+                score += 9
         if name.lower() in explicit:
             score += 14
         refs = links.get(key)
@@ -211,3 +217,75 @@ def candidates(reader, module, categories, terms, limit=8, file=""):
         groups[family] += 1
         (out if groups[family] <= 2 else overflow).append(item)
     return (out + overflow)[: min(limit, 40)]
+
+
+def _rhs_roles(expr):
+    """A shallow ternary split. Ignore index variables when choosing a data writer."""
+    if "[" in expr:
+        expr = re.sub(r"\[[^\[\]]*\]", " ", expr)
+    condition, mark, branches = expr.partition("?")
+    if mark and "?" not in branches and ":" in branches and not any(c in expr for c in '"{}'):
+        parts = [("data_candidate", branches), ("selector_candidate", condition)]
+    else:
+        parts = [("rhs_candidate", expr)]
+    return [(role, n) for role, text in parts for n in _names(text)][:6]
+
+
+def _upstream(reader, lead):
+    module, name, path = lead["module"], lead["signal"], lead["file"]
+    defs = reader.facts("f.name=? AND f.kind IN ('module','interface','program')", [module], 2)
+    if len(defs) != 1 or defs[0]["file"] != path:
+        return
+
+    def drivers(net):
+        return [
+            r
+            for r in reader.facts("f.scope=? AND f.kind='driver' AND f.name=?", [module, net], 8)
+            if r["file"] == path
+        ]
+
+    origins = [r for r in drivers(name) if r["line"] == lead["line"]]
+    if len(origins) != 1 or not any(k == "event" for k, _ in origins[0].get("controls", ())):
+        return
+    for role, ref in _rhs_roles(origins[0].get("detail", "")):
+        if ref == name:
+            continue
+        writes = drivers(ref)
+        if not writes:
+            continue
+        row = max(
+            writes, key=lambda r: (bool(_names(r.get("detail", ""))), bool(r.get("controls")))
+        )
+        yield dict(
+            kind="rhs_update",
+            file=row["file"],
+            line=row["line"],
+            scope=module,
+            name=ref,
+            detail=_short(row.get("detail", ""), 136),
+            used_by=name,
+            role=role,
+            used_at=lead["line"],
+            basis="Sampled local writer. Verify guard, index and cycle.",
+        )
+
+
+def upstream_updates(reader, signals):
+    """At most three distinct first-hop writers, separate from trace steps."""
+    shown = {(s["file"], s["line"], s["signal"]) for s in signals}
+    used = set()
+    for lead in signals[:3]:
+        if lead["kind"] != "driver" or lead["tier"] != "full":
+            continue
+        for update in _upstream(reader, lead):
+            site = update["file"], update["line"], update["name"]
+            role = (lead["module"], lead["signal"], update["role"])
+            if role in used:
+                continue
+            if site in shown:
+                update.pop("detail", None)
+            shown.add(site)
+            used.add(role)
+            yield update
+            if len(used) >= 3:
+                return

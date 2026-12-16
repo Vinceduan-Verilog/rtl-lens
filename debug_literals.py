@@ -3,6 +3,7 @@
 import os
 import re
 from collections import Counter
+import debug_stimulus
 
 from source_search import _path_stat, _check
 
@@ -48,12 +49,14 @@ def _read(reader, row, n):
     return data
 
 
-def anchors(reader, symptom, hints, file, coverage):
+def anchors(reader, symptom, hints, file, coverage, topics=()):
     """Prefer exact numeric clues, then test stimuli near the selected literals."""
     nums = values(symptom)
     decimal = list(dict.fromkeys(DECIMAL.findall(symptom)))[:5]
-    if not nums and not decimal:
+    if not nums and not decimal and not topics:
         return []
+    task_hits = []
+    small = debug_stimulus.observations(symptom) if topics else set()
     dec = (
         re.compile(
             rb"(?<![a-zA-Z0-9_$'])("
@@ -68,7 +71,11 @@ def anchors(reader, symptom, hints, file, coverage):
     def priority(r):
         path = r["path"].lower()
         fields = set(BASENAME.findall(path)) - COMMON
-        return (-len(fields & tags), r["size"] > PREFIX, path)
+        bench = bool(
+            set(BASENAME.findall(path))
+            & {"tb", "test", "tests", "sim", "uvm", "cases", "seq", "sequences"}
+        )
+        return (-len(fields & tags), bool(topics) and not bench, r["size"] > PREFIX, path)
 
     query = "SELECT path,mtime,size FROM src WHERE lang='sv'"
     if file:
@@ -94,11 +101,14 @@ def anchors(reader, symptom, hints, file, coverage):
             coverage["needs_refresh"] = True
             continue
         files += 1
+        if not nums and not decimal and b"task" not in raw:
+            continue
+        code = debug_stimulus.clean(raw)
         candidates = {}
         for pat in (LITERAL if nums else None, dec):
             if pat is None:
                 continue
-            for m in pat.finditer(raw):
+            for m in pat.finditer(code):
                 if pat is LITERAL:
                     val = int(m[1].replace(b"_", b""), 16)
                     if val not in nums:
@@ -110,6 +120,7 @@ def anchors(reader, symptom, hints, file, coverage):
                     break
                 offset = raw.rfind(b"\n", 0, m.start()) + 1
                 candidates.setdefault(offset, {}).setdefault(tag, m.start())
+        task_hits.extend(debug_stimulus.tasks(code, row["path"], topics, small, candidates))
         for offset, tokens in candidates.items():
             pos = next(iter(tokens.values()))
             line = raw.count(b"\n", 0, offset) + 1
@@ -125,8 +136,11 @@ def anchors(reader, symptom, hints, file, coverage):
             hits.append((row["path"], line, sample, tuple(tokens), -priority(row)[0]))
     coverage["bytes_read"] += spent
     coverage["literal_prefixes"] = files
+    task_hits.sort(key=lambda pair: -pair[0])
+    tasks = [item for _, item in task_hits[:2]]
+    coverage["sampled_task_matches"] = len(task_hits)
     if not hits:
-        return []
+        return tasks
 
     def score(hit):
         path, _, text, tokens, related = hit
@@ -148,4 +162,9 @@ def anchors(reader, symptom, hints, file, coverage):
         )
         if len(out) == 6:
             break
-    return out
+    if not tasks:
+        return out
+    # Keep an exact numeric anchor even when a task name happens to match.
+    if out and not tasks[0]["literals"] and not tasks[0]["nearby_small_values"]:
+        return out[:1] + tasks + out[1:]
+    return tasks[:1] + out[:2] + tasks[1:] + out[2:]

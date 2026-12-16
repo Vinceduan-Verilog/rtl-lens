@@ -5,6 +5,7 @@ import os
 import re
 
 import debug_log
+import debug_clues
 import debug_literals
 import debug_rtl
 import lex_sv
@@ -15,6 +16,16 @@ from source_search import _check, _path_stat
 # These are search priors. Claude supplies design vocabulary in terms, then
 # tests alternatives against the reported code, clocks and runtime observations.
 RULES = {
+    "uvm_connection": (
+        r"分析端口|分析连接|计分板.{0,16}(?:连接|收不到)|\banalysis[ _](?:connect\w*|port|export|imp)|\buvm\b.{0,128}\bconnect(?:ion|ed|ing)?\b",
+        "connect monitor scoreboard analysis",
+        "Trace the analysis port to its subscriber and check whether the monitor publishes the same transaction at the accepted edge.",
+    ),
+    "bus_error": (
+        r"(?<![a-z])(?:slverr|decerr|bresp|rresp)(?![a-z])|错误地址|(?:read|write|bus) (?:fault|error)|读出错|写出错",
+        "fault error err addr address resp slot id",
+        "Match the failing response ID to the accepted request and the recorded address. Check which transfer owns the reporting slot and when its metadata was captured.",
+    ),
     "register": (
         r"寄存器|读回|回读|(?:读|写)(?:地址)?\s*0x|\b(?:csr|apb|reg(?:ister)?s?|readback)\b",
         "addr paddr status rdata prdata count credits irq reg csr",
@@ -87,7 +98,7 @@ def unique(values, n):
 
 
 def vocabulary(symptom, terms, log):
-    cleaned = PRODUCT.sub(r"\1 *", symptom)
+    cleaned = PRODUCT.sub(r"\1 *", debug_clues.focus(symptom))
     categories = [
         key for key, (pattern, _, _) in RULES.items() if re.search(pattern, cleaned, re.I)
     ]
@@ -106,10 +117,13 @@ def vocabulary(symptom, terms, log):
     concepts = [
         word
         for pattern, names in CONCEPTS
-        if re.search(pattern, symptom, re.I)
+        if re.search(pattern, cleaned, re.I)
         for word in names.split()
     ]
-    hints = unique(explicit + concepts + mentioned, 32)
+    topics = debug_clues.topics(symptom)
+    hints = unique(
+        explicit + topics + debug_clues.qualifiers(symptom, topics) + concepts + mentioned, 32
+    )
     words = unique(hints + [w for cat in categories for w in RULES[cat][1].split()], 64)
     return categories or ["unknown"], hints, words
 
@@ -353,7 +367,7 @@ def report_sites(reader, log, symptom, file, scope, coverage):
 def verification(reader, categories, hints, sites, file, module):
     if "config" in categories or any("config" in s.get("detail", "").lower() for s in sites):
         kinds = ("config_get", "config_set", "override")
-    elif set(categories) & {"stall", "data", "ordering"} or sites:
+    elif set(categories) & {"stall", "data", "ordering", "uvm_connection"} or sites:
         kinds = ("connect", "receive", "send", "start", "finish_item", "config_get", "config_set")
     else:
         return []
@@ -363,8 +377,10 @@ def verification(reader, categories, hints, sites, file, module):
         if module and r["scope"] != module:
             continue
         score = 3 if match(r["scope"] + " " + r["name"] + " " + r["target"], hints) else 0
-        if r["kind"] == "connect":
+        if r["kind"] == "connect" and (score or sites or file or module or "config" in categories):
             score += 2
+        if r["kind"] == "connect" and "uvm_connection" in categories:
+            score += 9
         if r["kind"] in ("config_get", "config_set") and "config" in categories:
             score += 4
         for site in sites[:6]:
@@ -507,7 +523,17 @@ def _lead_score(item, tier, score, hints, words, categories, scoped):
     return points
 
 
-def investigate(reader, symptom, module="", file="", terms="", limit=8):
+def investigate(
+    reader,
+    symptom,
+    module="",
+    file="",
+    terms="",
+    limit=8,
+    address=None,
+    length_bytes=None,
+    beat_bytes=None,
+):
     """Find starting points. The calling agent decides what to trace and verify."""
     if not symptom.strip() or len(symptom) > 4096:
         raise ValueError("Use a short symptom or log excerpt of at most 4096 characters.")
@@ -520,6 +546,11 @@ def investigate(reader, symptom, module="", file="", terms="", limit=8):
         raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
     log = debug_log.parse(symptom)
     categories, hints, words = vocabulary(symptom, terms, log)
+    topics = debug_clues.topics(symptom)
+    roles = debug_clues.qualifiers(symptom, topics)
+    geometry = None
+    if any(v is not None for v in (address, length_bytes, beat_bytes)):
+        geometry = debug_clues.geometry(address, length_bytes, beat_bytes)
     coverage = dict(
         bytes_read=0,
         skipped=0,
@@ -531,7 +562,8 @@ def investigate(reader, symptom, module="", file="", terms="", limit=8):
     context = verification(reader, categories, hints, sites, file, module)
     # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
     if not module:
-        sites += debug_literals.anchors(reader, symptom, hints, file, coverage)
+        anchor_text = geometry["address"] + " " + symptom if geometry else symptom
+        sites += debug_literals.anchors(reader, anchor_text, hints, file, coverage, topics)
     # Names known from the report or the agent deserve exact lookup even if
     # the first declaration page ends before them.
     labels = unique(IDENT.findall(terms) + IDENT.findall(symptom), 48)
@@ -554,7 +586,13 @@ def investigate(reader, symptom, module="", file="", terms="", limit=8):
                 continue
         else:
             items = debug_rtl.candidates(
-                reader, r["name"], categories, hints, limit=12, file=r["file"]
+                reader,
+                r["name"],
+                categories,
+                hints,
+                limit=18 if topics else 12,
+                file=r["file"],
+                topics=topics,
             )
         coverage["modules_sampled"] += 1
         relevant = False
@@ -563,10 +601,14 @@ def investigate(reader, symptom, module="", file="", terms="", limit=8):
             if points is None:
                 continue
             relevant = True
+            points += debug_clues.score(item, topics, roles)
             leads.append((points - pos, dict(item, tier=tier)))
         if tier != "full" and (relevant or module or file or score >= 18):
             options[r["file"]] = dict(file=r["file"], tier="full", bytes=r["size"])
     signals = _diverse_signals(leads, limit)
+    if topics and not log["ids"] and not log["locations"]:
+        updates = list(debug_rtl.upstream_updates(reader, signals))
+        sites[3:3] = updates
     for site in sites:
         source = reader.db.execute(
             "SELECT tier,size FROM src WHERE path=?", (site["file"],)
@@ -586,11 +628,13 @@ def investigate(reader, symptom, module="", file="", terms="", limit=8):
     )
     if log.get("first_error"):
         result["first_report_hint"] = log["first_error"]
+    if geometry is not None:
+        result["address_check"] = geometry
     if log["components"]:
         result["component_hints"] = log["components"][:3]
     if signals or sites:
         result["next"] = (
-            "Verify with snippet. Trace selected full candidates with signal(module,signal), then readers=true. Refine scope or terms using the actual names. Distinguish observations, hypotheses and missing runtime evidence."
+            "Verify the reproducing check and the strongest lead with snippet. Compare the sampled input, guard and stored value at the first mismatch. Investigate only missing links. Stop at a supported explanation and give a distinguishing runtime check."
         )
     else:
         result["next"] = (
