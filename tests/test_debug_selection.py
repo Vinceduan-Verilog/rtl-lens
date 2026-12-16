@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import catalog
+import debug_replica
 from debug_words import Keywords
 from navigate import Reader
 from protocol import encode, invoke, MAX_BYTES
@@ -154,6 +155,60 @@ endmodule
         self.assertEqual(words.first("araddr"), "addr")
         self.assertFalse(words.first("index"))
         self.assertFalse(Keywords([]).first("anything"))
+
+    def test_replica_number_is_not_a_width_address_or_range(self):
+        for phrase in (
+            "12 bytes",
+            "address 0x21",
+            "lane 12-14",
+            "channel 9 and 11",
+            "通道 8、9",
+            "port 1.5",
+            "lane 0x10",
+            "bank 1 and bank 2",
+        ):
+            self.assertIsNone(debug_replica.parse(phrase), phrase)
+        replica = debug_replica.parse("第一个错误出现在通道 8")
+        for name in ("lane08_count", "rxCh8Data", "tx_channel_8"):
+            self.assertTrue(replica.matches(name), name)
+        for name in ("channel80_count", "arch8", "byte8"):
+            self.assertFalse(replica.matches(name), name)
+        selector = debug_replica.parse("bank 6")
+        self.assertTrue(selector.case([("case", "src_bank : 3'd6")]))
+        for test in (
+            "src_bank : 2'd6",
+            "bank : 60",
+            "bank : default",
+            "bank_ctrl : 4'h6",
+            "other : 6",
+        ):
+            self.assertFalse(selector.case([("case", test)]))
+        self.assertFalse(selector.case([("else", "bank : 6")]))
+
+    def test_explicit_queue_and_case_value_rank_the_right_assignment(self):
+        body = ["module queue_mux(input [3:0] bank, input a,b);"]
+        for i in range(96):
+            body.extend(
+                [
+                    f"reg queue_{i}_value;",
+                    "always @* case(bank)",
+                    f"  0: queue_{i}_value = a;",
+                    f"  3: queue_{i}_value = b;",
+                    f"  default: queue_{i}_value = 0;",
+                    "endcase",
+                ]
+            )
+        body.append("endmodule")
+        self.project({"u.sv": "\n".join(body)})
+        # A single selector is sufficient to prefer the matching write among
+        # equally named candidates. Verify the line, not just the base name.
+        result = self.ask("bank 3", terms="queue_53_value")
+        row = result["signals"][0]
+        self.assertEqual(row["signal"], "queue_53_value")
+        self.assertIn("= b;", body[row["line"] - 1])
+        self.assertIn("case matches", row["reason"])
+        result = self.ask("queue 53 readback is stale")
+        self.assertEqual(result["signals"][0]["signal"], "queue_53_value")
 
     def test_explicit_terms_survive_replica_and_keyword_limits(self):
         source = """module tile0; endmodule

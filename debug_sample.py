@@ -63,7 +63,7 @@ def _interior(db, module, kind, low, high):
                 yield row[0]
 
 
-def _choose(names, terms, topics, pins, count):
+def _choose(names, terms, topics, pins, count, replica):
     """Prefer whole words, specific compounds and varied signal families."""
     for pin in pins:
         yield pin
@@ -80,7 +80,8 @@ def _choose(names, terms, topics, pins, count):
     for name in names:
         lower = name.lower()
         tokens = pieces.findall(lower.replace("_", ""))
-        if not tokens or name in pins:
+        numbered = bool(replica and replica.matches(name))
+        if not (tokens or numbered) or name in pins:
             continue
         text = lower if name.islower() else _CAMEL.sub(r"\1_\2", name).lower()
         fields = set(_FIELDS.findall(text))
@@ -88,13 +89,14 @@ def _choose(names, terms, topics, pins, count):
         whole = positions.keys() & (fields | {lower})
         hits = set(whole)
         hits.update(compact[v] for v in tokens if len(v) >= 3)
-        if hits:
+        if hits or numbered:
             score = (
+                numbered,
                 lower in positions,
                 len(hits & focus),
                 len(whole),
                 len(hits),
-                -min(positions[v] for v in hits),
+                -min((positions[v] for v in hits), default=len(positions)),
             )
             ranked.append((score, name))
     families = Counter()
@@ -108,7 +110,7 @@ def _choose(names, terms, topics, pins, count):
                 return
 
 
-def sample(db, module, terms, file, topics, coverage=None, *, pins=()):
+def sample(db, module, terms, file, topics, coverage=None, *, pins=(), replica=None):
     """Force bounded index slices. Never apply a rare file filter before LIMIT."""
     found = {}
 
@@ -183,7 +185,9 @@ def sample(db, module, terms, file, topics, coverage=None, *, pins=()):
                 for row in found.values():
                     if row["kind"] == "port" and row["target"] in ("output", "inout"):
                         names[row["name"]] = None
-            for name in _choose(names, words, topics, pins, 24 if kind == "driver" else 16):
+            for name in _choose(
+                names, words, topics, pins, 24 if kind == "driver" else 16, replica
+            ):
                 if kind == "bind":
                     for order, n in (("ASC", 2), ("DESC", 1)):
                         sites = db.execute(

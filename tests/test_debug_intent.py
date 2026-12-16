@@ -66,6 +66,101 @@ class IntentTests(unittest.TestCase):
             with self.subTest(rhs=rhs):
                 self.assertEqual(intent.rank("block", name, "driver", rhs, "", ""), (0, ""))
 
+    def test_clear_merge_and_reset_are_distinct(self):
+        self.prefer(
+            "Software clears pending interrupts while a new event arrives",
+            ("intr_q", "(intr_q | pulse) & ~clr", "!( !reset_n )"),
+            ("intr_q", "0", "!reset_n"),
+            ("intr_q", "intr_q | pulse", "enable"),
+        )
+        self.prefer(
+            "中断屏蔽使能失效",
+            ("irq_out", "pend & irq_en"),
+            ("irq_out", "|pend"),
+        )
+        self.prefer(
+            "软件清零周期计数器",
+            ("cycle_cnt", "0", "!( rst ) && sw_clr"),
+            ("cycle_cnt", "0", "rst"),
+            ("cycle_cnt", "cycle_cnt + 1"),
+        )
+
+    def test_load_and_accepted_beat(self):
+        self.prefer(
+            "When is the byte counter loaded?",
+            ("byte_cnt_d", "length", "!( rst ) && start"),
+            ("byte_cnt_d", "byte_cnt_q - 1", "!( rst ) && !( start ) && send"),
+            ("byte_cnt_d", "'0", "rst"),
+        )
+        self.prefer(
+            "接受新数据时计数器递增",
+            ("cnt", "cnt + 1", "valid && ready"),
+            ("cnt", "cnt + 1", "!( valid && ready ) && debug"),
+        )
+
+    def test_competing_state_changes(self):
+        self.prefer(
+            "哪个状态转移在最后一次循环时终止？",
+            ("phase_d", "left == 1 ? DONE : RUN", "phase_q : RUN"),
+            ("phase_d", "enable ? RUN : IDLE", "phase_q : IDLE"),
+            ("phase_d", "phase_q"),
+        )
+        self.prefer(
+            "FSM transition at start",
+            ("state", "SEND", "idle && start"),
+            ("state", "STOP", "busy && last"),
+        )
+
+    def test_part_selection_and_concatenation(self):
+        low = ("rdata", "holding[7:0]")
+        high = ("rdata", "holding[15:8]")
+        self.prefer("read upper byte, selecting high bits", high, low)
+        self.prefer("读回低8位", low, high)
+        self.prefer(
+            "Where are two words packed?",
+            ("buf", "{prev[7:0], data_i}"),
+            ("buf", "{8'b0, data_i[7:0]}"),
+            ("buf", "| {flag_a, flag_b}"),
+        )
+
+    def test_data_operations(self):
+        self.prefer(
+            "Checksum accumulates on each accepted transfer",
+            ("sum_q", "sum_q + data", "fire"),
+            ("sum_q", "sum_q + data", "retry"),
+            ("sum_q", "'0", "rst"),
+        )
+        self.prefer(
+            "Output polarity selection",
+            ("pad", "inv ? !toggle : toggle"),
+            ("pad", "disabled ? 0 : toggle"),
+        )
+        self.prefer(
+            "Which register updates from the shadow value?",
+            ("live_q", "shadow_q", "boundary", "posedge clk"),
+            ("shadow_q", "new_value", "load", "posedge clk"),
+        )
+
+    def test_shifted_fragments_and_residuals(self):
+        for prompt in ("分段组装", "碎片拼成整字", "combine partial fragments"):
+            self.prefer(
+                prompt,
+                ("word_q", "buf | (incoming << W)"),
+                ("saved", "incoming", "valid", "posedge clk"),
+                ("stage", "buf || incoming << W"),
+            )
+        self.prefer(
+            "Save unused part of a beat",
+            ("hold", "payload >> offset"),
+            ("hold", "payload"),
+            ("hold", "0"),
+        )
+        self.prefer(
+            "留存剩余字节",
+            ("left_q", "left_q - consumed"),
+            ("left_q", "'0", "rst_n"),
+        )
+
     def test_mask_and_numbered_port(self):
         self.prefer(
             "Byte enables overwrite the wrong lane",

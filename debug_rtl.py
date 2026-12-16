@@ -47,6 +47,7 @@ def candidates(
     pins=(),
     connections=False,
     preview=None,
+    replica=None,
 ):
     """Return sampled signal clues for a module, grouped by file and signal.
 
@@ -64,7 +65,7 @@ def candidates(
     rows = (
         preview
         if preview is not None
-        else _sample(reader.db, module, hints, file, topics, coverage, pins=pins)
+        else _sample(reader.db, module, hints, file, topics, coverage, pins=pins, replica=replica)
     )
     unique = _unique(reader, module)
     connections = connections and unique
@@ -95,7 +96,7 @@ def candidates(
         test = " && ".join(value for kind, value in guards if kind != "event")
         event = " ".join(value for kind, value in guards if kind == "event")
         rhs, gates = _names(r["detail"]), _names(test)
-        drivers[r["id"]] = (test, event, rhs, gates)
+        drivers[r["id"]] = (test, event, rhs, gates, replica and replica.case(guards))
         for source in rhs + gates:
             if unique and source != r["name"]:
                 refs = links[r["path"], source]
@@ -127,7 +128,7 @@ def candidates(
             detail = target + " " + name
             score = 1
         else:
-            test, event, rhs, gates = drivers[r["id"]]
+            test, event, rhs, gates, matched_case = drivers[r["id"]]
             detail = name + " <- " + _short(expr)
             notes.append(target or "assignment")
             score = 5
@@ -153,9 +154,17 @@ def candidates(
                 if operation:
                     notes.insert(0, why)
                     score += operation
+            if matched_case:
+                notes.insert(0, "case matches requested number")
+                score += 36
+                operation += 36
         if not _ID.fullmatch(name) or (_CLOCK.fullmatch(name) and name.lower() not in explicit):
             continue
         key = (path, name)
+        if replica and replica.matches(name):
+            notes.insert(0, "numbered name matches request")
+            operation += 56
+            score += 56
         direction = ports.get(key, "") if unique or kind == "port" else ""
         if direction:
             notes.append(direction + " port")

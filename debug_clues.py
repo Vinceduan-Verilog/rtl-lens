@@ -7,6 +7,9 @@ hint, never a claim about the active path or whether an offer was accepted.
 import re
 
 _TOPICS = (
+    (r"时间戳|\btime[ _-]?stamp\b", "timestamp stamp time"),
+    (r"快照|\bsnapshot\b", "snapshot snap capture"),
+    (r"循环冗余|(?<![a-z])crc(?![a-z])", "crc"),
     (
         r"除法|相除|求余|余数|\b(?:divid\w*|division|remainder|quotient)\b",
         "div divide quotient remainder",
@@ -32,6 +35,9 @@ _TOPICS = (
     (r"轮转|轮询仲裁|round[ _-]?robin|(?<![a-z])rr(?![a-z])", "rr arb grant"),
     (r"仲裁|优先级|arbitrat|priority", "arb grant priority"),
     (r"描述符|descriptor", "descriptor desc"),
+    (r"预取|预读|prefetch", "prefetch prefetched"),
+    (r"任务链|链表|链式|\b(?:job|task|descriptor) chain\b|linked list", "chain successor link"),
+    (r"跨帧|帧间|跨行|行间距|步长|stride|row pitch", "frame stride pitch row"),
     (r"转置|transpose", "transpose"),
     (r"中断|interrupt|(?<![a-z])irq", "irq interrupt"),
     (r"校验位|奇偶校验|parity", "parity"),
@@ -82,6 +88,16 @@ def qualifiers(symptom, labels):
             words.append("axi")
     if re.search(r"源(?:地址|数据|端)|\bsource\b", symptom, re.I):
         words.extend(["source", "src"])
+    if re.search(r"目的(?:地址|数据|端|区)|目标地址|\bdestination\b", symptom, re.I):
+        words.extend(["destination", "dest", "dst"])
+    if "frame" in labels and _ADDRESS.search(symptom):
+        words.extend(["base", "addr", "address"])
+    if "chain" in labels and re.search(r"切换|下一|后继|next|advance", symptom, re.I):
+        words.extend(["next", "advance", "successor", "channel"])
+    if "prefetch" in labels and re.search(r"撤销|失效|取消|invalid|cancel", symptom, re.I):
+        words.extend(["valid", "invalidate", "cancel", "clear"])
+    if "irq" in labels and re.search(r"队列|\bqueue\b", symptom, re.I):
+        words.extend(["queue", "fifo"])
     if re.search(r"应答|响应|response|acknowledg", symptom, re.I):
         words.extend(["ack", "resp", "return"])
     if re.search(r"符号|负数|signed|negative", symptom, re.I):

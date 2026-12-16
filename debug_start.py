@@ -8,6 +8,7 @@ import debug_log
 import debug_clues
 import debug_literals
 import debug_intent
+import debug_replica
 import debug_scopes
 from debug_words import Keywords
 from debug_lookup import facts
@@ -179,9 +180,9 @@ def module_window(reader, row, budget):
     return data.decode("utf-8-sig", errors="replace"), len(raw)
 
 
-def preview(row, text, words, labels, sites):
+def preview(row, text, labels, sites):
     """Get real candidate names from a units-only file, without promoting it."""
-    if not text or not words.terms:
+    if not text:
         return []
     tokens, lines = lex_sv.tokenize(text)
     tokens, lines = tokens[:1400], lines[:1400]
@@ -518,8 +519,11 @@ def investigate(
     ):
         raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
     log = debug_log.parse(symptom)
-    intent = debug_intent.parse(debug_clues.focus(symptom))
-    categories, hints, words = vocabulary(symptom, terms, log, intent.terms)
+    focus_text = debug_clues.focus(symptom)
+    intent = debug_intent.parse(focus_text)
+    replica = debug_replica.parse(focus_text)
+    aliases = (replica.terms if replica else []) + intent.terms
+    categories, hints, words = vocabulary(symptom, terms, log, aliases)
     pins = unique([n for n in lex_sv.identifiers(terms) if IDENT.fullmatch(n)], 16)
     connections = bool(
         re.search(
@@ -552,7 +556,7 @@ def investigate(
     # the first declaration page ends before them.
     labels = unique(IDENT.findall(terms) + IDENT.findall(symptom), 48)
     selected = _select_units(
-        reader, module, file, labels, hints, words, sites, coverage, pins, intent.terms
+        reader, module, file, labels, hints, words, sites, coverage, pins, aliases
     )
     leads = []
     options = {}
@@ -568,7 +572,7 @@ def investigate(
             try:
                 text, n = module_window(reader, r, left)
                 coverage["bytes_read"] += n
-                sampled = preview(r, text, words, labels, sites)
+                sampled = preview(r, text, labels, sites)
                 coverage["unit_previews"] = coverage.get("unit_previews", 0) + 1
             except (OSError, ValueError):
                 coverage["skipped"] += 1
@@ -581,12 +585,13 @@ def investigate(
             hints.terms,
             limit=18 if topics or intent.terms else 12,
             file=r["file"],
-            topics=unique(intent.terms + topics, 36),
+            topics=unique(aliases + topics, 36),
             intent=intent if intent.terms else None,
             coverage=coverage,
             pins=pins,
             connections=connections,
             preview=sampled,
+            replica=replica,
         )
         coverage["modules_sampled"] += 1
         relevant = False
