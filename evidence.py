@@ -99,7 +99,7 @@ def _timestamp(text, is_json):
     return chosen, unit
 
 
-def _window(f, size, log_tail, warn):
+def _window(f, size, log_tail, warn, stop_on_gap=False):
     """A partial suffix has exact byte positions but unknown absolute line numbers."""
     offset = max(0, size - _MAX_BYTES) if log_tail else 0
     if offset:
@@ -149,6 +149,8 @@ def _window(f, size, log_tail, warn):
                 text = None
             if text is None:
                 warn("Invalid UTF-8 or binary line skipped.")
+        if stop_on_gap and text is None:
+            return
         yield number, offset + start, text
         start = stop + 1
         if number is not None:
@@ -157,7 +159,7 @@ def _window(f, size, log_tail, warn):
         warn("Line budget exhausted. Later events may be missing.")
 
 
-def _logs(lines, is_json, warn, unit):
+def _logs(lines, is_json, warn, unit, stop_on_gap=False):
     for line, byte, text in lines:
         if text is None or not text.strip():
             continue
@@ -165,9 +167,13 @@ def _logs(lines, is_json, warn, unit):
             time, suffix = _timestamp(text, is_json)
         except _AmbiguousTime:
             warn("Conflicting or invalid time markers. Affected rows have no timestamp.")
+            if stop_on_gap:
+                return
             time, suffix = "", ""
         except (ValueError, RecursionError):
             warn("Malformed JSON record skipped.")
+            if stop_on_gap:
+                return
             continue
         if time:
             unit(suffix)
@@ -261,7 +267,22 @@ class Source:
     def summary(self):
         return dict(format=self._format, bytes=self._stat.st_size)
 
-    def query(self, terms="", start="", end="", limit=24, tail=False, visit=None):
+    def configuration(self, maximum):
+        """Read a small operator-selected mapping once at startup, never by an RPC path."""
+        try:
+            with self._open() as f:
+                data = f.read(maximum + 1)
+                self._verify(os.fstat(f.fileno()), opened=True)
+                self._check_path()
+            if len(data) > maximum:
+                raise ValueError("Event map exceeds the configuration budget")
+            return data.decode("utf-8-sig")
+        except (OSError, UnicodeError, RuntimeError) as exc:
+            raise ValueError("Expected a stable UTF-8 event map") from exc
+
+    def query(
+        self, terms="", start="", end="", limit=24, tail=False, visit=None, stop_on_gap=False
+    ):
         """OR-match literal tokens. Bounds are inclusive. The callback gets complete log rows."""
         lo, hi = _instant(start), _instant(end)
         if lo is not None and hi is not None and hi < lo:
@@ -281,12 +302,14 @@ class Source:
         warn = notes.setdefault
         try:
             with self._open() as f:
-                lines = _window(f, self._stat.st_size, tail and not vcd, warn)
+                lines = _window(f, self._stat.st_size, tail and not vcd, warn, stop_on_gap)
                 if vcd:
                     records = changes(lines, warn, units.add)
                 else:
-                    records = _logs(lines, self._format == "jsonl", warn, units.add)
+                    records = _logs(lines, self._format == "jsonl", warn, units.add, stop_on_gap)
                 for row in records:
+                    if stop_on_gap and len(units) > 1:
+                        break
                     if words:
                         data = row["signal"] if vcd else row["text"]
                         data = data.casefold()

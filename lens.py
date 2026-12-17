@@ -24,6 +24,10 @@ def _run():
             p.add_argument(
                 "--capture", help="Expose one trusted, completed event log or VCD to this session"
             )
+            p.add_argument(
+                "--event-map",
+                help="Translate sampled log fields for transaction_trace. Requires --capture",
+            )
         if action in ("index", "serve"):
             p.add_argument(
                 "--root",
@@ -112,6 +116,8 @@ def _run():
     args = cli.parse_args()
     if args.action == "doctor":
         return cli_views.doctor(args)
+    if getattr(args, "event_map", None) is not None and args.capture is None:
+        cli.error("--event-map requires --capture")
     if args.action == "serve" and not 0 <= args.debug_budget <= 10000:
         cli.error("--debug-budget must be between 0 and 10000")
     if args.action == "serve" and args.auto_refresh and not args.root:

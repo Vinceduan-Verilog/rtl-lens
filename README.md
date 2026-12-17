@@ -8,6 +8,16 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.14.0 跨周期追踪同一槽位的多笔事务
+
+当模型只知道“返回都正常，消费者却读到旧数据”时，可先用 `trace_events` 看采样字段，再用 `transaction_trace` 从日志开头重建每笔请求的占用期。它按完整 ID 匹配返回，按流内顺序匹配重放和退役，按物理槽判断交叠。即使 RTL 的忙位提前清零，也会保留未退役的请求。
+
+在[可运行示例](dev/ownership/README.md)中，槽 2 在 16 ns 退役一笔，仍有一笔在用。17 ns 忙位为 0，分配器再次选中它。20 ns 消费者读到 `0x7b`，21 ns 这笔请求才返回 `0x42`。看 `witness.timeline` 可逐条回查原始行。只看到重放还没有看到对应返回时，结论保留为待确认。
+
+- 用 `--capture` 显式附加从空闲状态开始的单时钟文本或 JSONL 日志。已有字段可用 [`--event-map`](dev/ownership/fields.map) 映射。默认不读取日志。连接远程模型时，客户端可能将查询到的记录发给模型提供商。
+- 单次从开头最多扫描 8 MiB、12 万行。先检查 `partial`、`issues` 和通道覆盖。数据相等只能作为来源线索，仍需核对实际写入和下游消费。VCD 只提供变化查询。
+- 可沿用 0.7.0 至 0.13.0 的 schema 7 索引。升级后重启服务，显式限制工具的客户端按需放行 `transaction_trace`。详见[测试记录](VALIDATION.md)。
+
 ## 0.13.0 用实测记录核对断言
 
 - 对能识别的资源分配逻辑，`cycle_trace`、`debug_start` 和 `snippet` 可以给出带行号的 SystemVerilog 断言候选。检查分配时所选的资源，允许同一拍真正释放的编号被复用。
@@ -148,7 +158,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 | monitor 连到了哪里？谁设置了配置项？ | `full` | `uvm`，可查 `connect`、`config_set`、`config_get`、`create` 等 |
 | 哪个脚本可能生成了这份 RTL？ | 模块定义与脚本索引 | `origin`、`scripts`，关联文件清单和 Ruby / Perl 读写线索 |
 
-托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 19 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
+托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 20 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
 0.9.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 74.02 ms。顶层从 `map` 升到 `full` 用时 54.56 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 

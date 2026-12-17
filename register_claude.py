@@ -80,16 +80,24 @@ def _build(args):
             command.extend([options[0], value])
     if args.paths:
         command.extend(["--paths", args.paths])
+    if args.event_map is not None and args.capture is None:
+        raise ValueError("--event-map requires --capture")
     if args.capture is not None:
         # Bind a single explicit file. Claude can re-open this path on a future start.
         from evidence import Source
 
         path = args.capture.expanduser()
-        Source(path)
+        source = Source(path)
         path = path.resolve(strict=True)
         if path == db:
             raise ValueError("Select a simulation capture separate from the index")
         command.extend(["--capture", str(path)])
+        if args.event_map is not None:
+            from transaction_trace import load_map
+
+            config = args.event_map.expanduser()
+            load_map(source, config)
+            command.extend(["--event-map", str(config.resolve(strict=True))])
     if args.no_uvm_auto:
         command.append("--no-uvm-auto")
     if args.auto_refresh:
@@ -108,6 +116,9 @@ def _build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--event-map", type=Path, help="Operator-selected field mapping for a sampled log"
+    )
     parser.add_argument(
         "--capture",
         type=Path,

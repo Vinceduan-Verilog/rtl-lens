@@ -33,6 +33,10 @@ If a capture is attached, use `trace_events(tail=true)` to find the last status 
 
 Treat `cycle_hint.invariant` as a candidate. Check the selected resource at the allocation event and account for all permitted simultaneous releases. An advanced pointer can differ from a stored ID on normal transfers. After ownership is corrupted, independently count accepted transfers and retirements. For an event log, map each term to the actual sampled columns and try `assertion_check`. Require nonzero coverage, inspect unknowns and compare with a healthy run when available.
 
+For sampled text or JSONL, inspect the column names and use `transaction_trace` from a known empty state. Prefer a configured event map. Check `channels`, `ignored_rows`, `partial` and `issues`. Confirm that responses are FIFO per full ID and replay and retirement are ordered per stream. Separate risky picks, accepted overlaps and retirements that leave a live owner. A clear busy bit can miss a surviving owner. A pending response on the same slot can belong to a newer request.
+
+Use `witness.timeline` and its `next_call` to trace one affected beat through the first incorrect consumption and error capture. Compare the previous response, the replay and this request's own return. Check actual write enables, address, byte lanes and consumer handshakes before assigning data provenance. Keep missing returns unconfirmed. Page with `category` and `next_offset` only when needed.
+
 ## Architecture and connectivity
 
 Use `overview(top=...)` or `hierarchy(grouped=true)`, then inspect `overview(module=...)` for the relevant type. Query `signal` with a base name and inspect each step's basis and instance context. Check `readers=true` for consumers of shared flags. At a register, inspect guards and continue from its inputs. Verify relative wave paths against the instantiated design, especially across generate blocks and arrays.

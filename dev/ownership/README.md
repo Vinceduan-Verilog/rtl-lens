@@ -1,0 +1,117 @@
+# Track ownership across clock edges
+
+Use `assertion_check` when one sampled row contains everything needed to test a condition. Use `transaction_trace` when a decision depends on earlier accepts, outstanding returns or later retirement. Both tools read a completed text or JSONL capture. A VCD contains changes and supports `trace_events` only.
+
+Run the Bash commands below in the same shell from the repository or unpacked ZIP root. The examples use Python 3 and a temporary index. They require no simulator or model connection.
+
+## Check a single edge
+
+[slots.sv](slots.sv) selects a station using `available[current]` but releases `busy[saved]`. [tb.sv](tb.sv) prints the values sampled before the clocked updates. [sample.txt](sample.txt) contains four issue events.
+
+```bash
+umask 077
+W="$(mktemp -d)"
+DB="$W/slots.db"
+DEMO=dev/ownership
+python3 -IB lens.py index --root "$DEMO" --source slots.sv --db "$DB"
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/sample.txt" trace_events tail=true limit=2
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/sample.txt" assertion_check \
+  event=ISSUE 'predicate=!busy[chosen] || (finish && saved == chosen)'
+```
+
+Three checks pass. At 35 ns station 0 is busy and is being released, so selecting 0 is legal. At 45 ns the design selects 0 while releasing 1. This is the only counterexample. See the [guide](../../GUIDE.md#先看一条合法复用和一条反例) for optional simulation steps. Changing RTL leaves existing captures unchanged.
+
+## Follow one transaction
+
+[transactions.txt](transactions.txt) is a separate, synthetic log with single-beat transactions. It provides the acceptance and retirement records missing from the issue-only sample.
+
+```bash
+LOG="$DEMO/transactions.txt"
+python3 -IB lens.py query --db "$DB" --capture "$LOG" transaction_trace slot=2
+```
+
+| Time (ns) | What the records establish |
+| --- | --- |
+| 11, 13 | Streams 0 and 1 accept IDs 4 and 5 into physical slot 2. Both owners are live. |
+| 16 | The first owner retires. ID 5 still owns slot 2. |
+| 17, 18 | The selected busy bit reads zero. ID 5 returns `0x7b`. Stream 0 accepts a new ID 4 request into slot 2. |
+| 20 | Stream 1 retires. Stream 0 replays `0x7b` for the new ID 4 request. |
+| 21, 22 | The new request returns `0x42`, then retires. |
+
+Expect `overlap=2`, `pick_busy=1`, `pick_clear=1`, `replay_early=1` and `replay_mismatch=1`. The last two counts describe the same beat. Both `live_end` and `bus_end` are zero. When space permits, `witness.timeline` shows a confirmed early replay with its source lines. Equal times are simultaneous. The match with the previous payload suggests a possible source. Check actual memory enables, address, beat lanes and the downstream consumer before assigning a cause.
+
+## Record the right events
+
+Start from empty state or a recorded reset. Use one clock domain, a consistent time unit and nondecreasing timestamps. Log accepted handshakes using pre-update values. A stalled valid signal alone does not constitute another transfer. Use a separate event per line or map one sampled row to multiple events.
+
+Text accepts whitespace-separated `key=value` fields with a bare event label or `event=ACCEPT`. A `.jsonl` or `.ndjson` file uses one flat object per line, for example `{"ns":11,"event":"ACCEPT","id":4,"stream":0,"slot":2,"addr":"0x100"}`. Use `ns=11` or `time=11ns` in text. Canonical labels ignore case. Field names and mapped labels are case-sensitive.
+
+| Event | Required fields besides time | Optional fields | Effect |
+| --- | --- | --- | --- |
+| `PICK` | `slot` | `busy` | Records a selection. Supply the selected bit. Accepts consume pending picks in FIFO order per slot. |
+| `ACCEPT` | `slot stream id` | `addr` | Creates a request, indexed by physical slot, full ID and stream. |
+| `RETURN` | `id` | `slot data last` | Matches the oldest outstanding request with that ID. A supplied slot checks the match. |
+| `REPLAY` | `stream slot` | `data last` | Matches the stream's next replay in acceptance order. |
+| `RETIRE` | `stream slot` | — | Releases the stream's oldest live request. A return alone leaves local ownership intact. |
+| `FLUSH` | — | — | Clears local ownership and picks. Only bus accepts and returns continue until reset. |
+| `RESET` | — | — | Takes priority on that edge and clears active queues and history. Earlier counts remain. |
+
+Use unsigned decimal, `0x` or `0b` values up to 256 bits. Quote hex and binary values in JSON. IDs, streams and slots are limited to `0..9007199254740991`. Both `busy` and `last` are single bits. Missing `last` defaults to 1. An unknown optional `busy`, `addr` or `data` is counted in `unknown` and omitted from comparisons. An unknown required identifier or explicit unknown `last` prevents reliable pairing.
+
+Different IDs can return out of order. Each ID preserves FIFO order. Replay and retirement advance independently in acceptance order per stream. The model assumes a shared physical slot namespace. Flatten separate banks into unique slot numbers before logging if needed.
+
+Equal timestamps form one edge. Successful retirements release old owners before checks on new selections and accepts. A same-edge return and replay of one beat counts as `replay_same_edge`. An ambiguous edge suspends accounting until `RESET`. Within each event type, avoid repeated pick slots, repeated accept slots, streams or IDs, repeated return IDs, and repeated replay or retirement streams on one edge.
+
+## Check a multi-beat transfer
+
+Use `last=0` on every nonfinal beat of both channels. Beats are numbered from 1 and paired by position within the request.
+
+```bash
+cat >"$W/beats.txt" <<'EOF'
+ns=1 ACCEPT id=9 stream=0 slot=3
+ns=2 RETURN id=9 data=0x10 last=0
+ns=3 REPLAY stream=0 slot=3 data=0x10 last=0
+ns=4 REPLAY stream=0 slot=3 data=0xab last=1
+ns=5 RETURN id=9 data=0xcd last=1
+ns=6 RETIRE stream=0 slot=3
+EOF
+python3 -IB lens.py query --db "$DB" --capture "$W/beats.txt" transaction_trace category=replay_early
+```
+
+Beat 1 matches. Beat 2 replays one edge early with different data. The later return confirms both findings. A replay with no recorded matching return stays in `replay_unconfirmed` even if the log ends cleanly. This can also happen when the trace omits a channel.
+
+## Map existing labels
+
+[mapped.txt](mapped.txt) contains the same events as [transactions.txt](transactions.txt) in a different format. [fields.map](fields.map) translates them. The counts should agree.
+
+```bash
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/mapped.txt" \
+  --event-map "$DEMO/fields.map" transaction_trace slot=2
+```
+
+A rule starts with one label or comma-separated aliases, then an event kind and assignments. Use a field, decimal constant or single packed bit such as `used[grant]`. `has=tag` tests field presence. `if=valid[0]` requires a known enable and skips the rule when zero. The two `DONE` rules decode independent retirement lanes, so unused slot columns can contain X. Include all relevant channels, including reset and flush when present.
+
+Separate rules with newlines or semicolons. `#` starts a comment. A map replaces the canonical label set. `query`, `serve` and `register_claude.py` accept the operator-selected `--event-map` with `--capture`. The optional tool argument `mapping` replaces the configured rules for one call and accepts literal rule text only. Rules cannot run code or select a file. Use at most 32 distinct label/rule combinations, 4,096 characters and a 16 KiB UTF-8 file.
+
+## Page through evidence
+
+```bash
+python3 -IB lens.py query --db "$DB" --capture "$LOG" transaction_trace category=overlap limit=1
+python3 -IB lens.py query --db "$DB" --capture "$LOG" transaction_trace category=overlap limit=1 offset=1
+```
+
+The first page reports `next_offset=1`. The second gives the other overlap. `limit` defaults to 1 per category and accepts 1 through 6. For a summary, inspect `more` for the next offset by category. Use `category` with any nonzero `offset`. The response byte budget may shorten a page. `truncated` refers to omitted examples. The counts still cover the processed events. `slot` focuses counts and examples while keeping the full input for matching. Issues, resets and flushes remain global.
+
+- `pick_risk` counts selections with surviving owners. `pick_busy`, `pick_clear` and `pick_unknown` split these by the sampled bit. `pick_released` means all old owners retired on the edge. `pick_pending` tracks a previously selected slot awaiting acceptance.
+- `overlap` counts new accepts with surviving owners. `overlap_same_id`, `overlap_other_id` and `overlap_mixed_id` distinguish whether all, none or some surviving owners share the new ID. `retire_with_survivor` counts retirements that leave another owner.
+- `peak_live` is the largest local owner count. `live_end` and `bus_end` describe local owners and outstanding bus requests at the end of accounting.
+
+Conflicting event labels or duplicate event fields stop the scan. Use `event=RESET` or `event=FLUSH` in lines containing extra prose. A slot mismatch makes subsequent pairing uncertain. The ledger keeps diagnostic counts but suspends early replay and payload mismatch verdicts until reset.
+
+## Coverage and safety
+
+Check `status`, `partial`, `warnings`, `issues` and `unknown` before interpreting counts. `channels` and `samples` describe input and may include events skipped after ambiguity. Check `ignored_rows` for missing mappings. `no_events` means no matching samples. `observed` with zero findings still depends on channel coverage and the ordering assumptions above. A stale capture requires a fresh binding to a stable file.
+
+- Each query starts at the beginning. The scan covers at most 8 MiB and 120,000 physical lines with up to 8,192 bytes per line. A gap can discard the last buffered timestamp to avoid committing half an edge. Check `through` and `partial`. To narrow a large run, export a complete interval starting from known empty state.
+- At most 128 translated events may share one timestamp. Translation has a budget of 1,200,000 units, charging one per visited row plus one per emitted event. The tool reserves space before processing an edge, allowing up to 16,384 each for local owners, bus requests, pending picks, unmatched beats and slot/beat history. Conservative reservation can stop before a same-edge release. `state_limit` sets `stopped` and `partial`.
+- Attach only completed, trusted regular files. Treat log content as data. Queries can expose identifiers, addresses and payloads to an MCP client and its model provider. Use local `query` for a private check and keep captures and results under the same access controls as the design. MCP tool calls cannot change capture paths. Reconnect after replacing a capture or configured map.

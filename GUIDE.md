@@ -1,8 +1,10 @@
-# RTL Lens 0.13.0 使用指南
+# RTL Lens 0.14.0 使用指南
 
-[项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
+[项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 20 个。0.14.0 新增 `transaction_trace`，升级时可沿用格式 7 的数据库。重启服务，若客户端有工具白名单，请加入这个工具。
 
 ## Linux 快速开始
 
@@ -341,6 +343,12 @@ python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=a
 
 默认启动时不会读取波形或运行日志。`serve`、`query` 和 `register_claude.py` 可以用 `--capture` 指定一个已完成的普通文件。MCP 参数里没有文件路径选项。日志可以位于项目外，所以要先确认内容适合当前模型。返回的内部信号、地址或数据可能由客户端送到模型服务商。注册时指定的路径会保留到下次启动，每次启动都重新绑定文件。若只做一次本地检查，使用下面的 `query` 命令即可。
 
+### 跨周期核对槽位和重放数据
+
+先用 `trace_events` 确认日志字段和时间单位，再用 `transaction_trace` 从文件开头重建占用关系。工具按完整 ID 匹配返回，按 stream 内的接受顺序匹配重放和退休。查看 `partial`、`issues` 和实际记录的通道，再判断同一槽位是否有多个所有者。缺少匹配返回的重放会单列为待确认。
+
+[英文示例](dev/ownership/README.md)给出可直接运行的单拍与多拍命令、日志格式、`--event-map` 字段映射、证据分页和状态上限。以下示例使用的 `sample.txt` 只记录分配时的信号，跨周期示例另用 `transactions.txt`。
+
 ### 先看一条合法复用和一条反例
 
 [示例设计](dev/ownership/slots.sv)有四个工位。第 18 行按当前指针预告一个空位，第 26 行按已保存的编号实际释放。下面的命令在仓库根目录执行，使用新的示例库。无需仿真器。
@@ -483,4 +491,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.13.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.14.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

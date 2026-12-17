@@ -20,6 +20,9 @@ _COMPARE = {
 
 
 def _number(value):
+    # IDs and single-bit enables dominate sampled transaction logs.
+    if type(value) is str and len(value) <= 16 and value.isascii() and value.isdecimal():
+        return int(value)
     if type(value) in (int, bool):
         return int(value) if 0 <= value < (1 << 256) else None
     if type(value) != str or len(value) > 258 or not re.fullmatch(_NUMBER, value):

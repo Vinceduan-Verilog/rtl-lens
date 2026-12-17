@@ -1,0 +1,15 @@
+ns=10 ISSUE grant=2 used=0x0
+ns=11 LINK tag=4 lane=0 station=2 request=0x100
+ns=12 ISSUE grant=2 used=0x4
+ns=13 LINK tag=5 lane=1 station=2 request=0x240
+ns=14 LINK reply=4 station=2 data=0x1c
+ns=15 READ lane=0 station=2 word=0x1c
+ns=16 DONE valid=0x1 first=2 second=x
+ns=17 ISSUE grant=2 used=0x0
+ns=17 LINK reply=5 station=2 data=0x7b
+ns=18 LINK tag=4 lane=0 station=2 request=0x180
+ns=19 READ lane=1 station=2 word=0x7b
+ns=20 DONE valid=0x2 first=x second=2
+ns=20 READ lane=0 station=2 word=0x7b
+ns=21 LINK reply=4 station=2 data=0x42
+ns=22 DONE valid=0x1 first=2 second=x

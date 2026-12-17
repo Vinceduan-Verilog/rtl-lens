@@ -20,6 +20,9 @@ WORKFLOWS = {
         "compare possible status writes. Check the sampled error code and qualifying guards before "
         "choosing a reporting branch. Separate transaction counts from internal command counts. "
         "If a capture is attached inspect trace_events, correlate times, IDs and payloads. "
+        "For sampled transfers, use transaction_trace to separate a risky selection from "
+        "overlapping ownership. Check the previous retirement, matching return and first "
+        "incorrect replay. Follow the original data to the consumer. "
         "Test a proposed assertion with assertion_check on sampled log fields where possible. "
         "Check whether normal concurrency or same-edge reuse is allowed. "
         "Do not generalize to subsequent or final transfers without evidence.",

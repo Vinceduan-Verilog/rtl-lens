@@ -1,0 +1,7 @@
+# A single sampled row may carry more than one event.
+ISSUE pick slot=grant busy=used[grant]
+LINK accept has=tag id=tag stream=lane slot=station addr=request
+LINK return has=reply id=reply slot=station data=data
+READ replay stream=lane slot=station data=word
+DONE retire if=valid[0] slot=first stream=0
+DONE retire if=valid[1] slot=second stream=1

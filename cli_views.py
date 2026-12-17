@@ -65,7 +65,7 @@ def query(args):
     options = _options(args.arguments, tools[args.tool]["inputSchema"]["properties"])
     reader = Reader(args.db)
     with closing(reader.db):
-        protocol.attach(reader, getattr(args, "capture", None))
+        protocol.attach(reader, getattr(args, "capture", None), getattr(args, "event_map", None))
         result = protocol.invoke(reader, args.tool, options)
     if (
         not args.json

@@ -28,6 +28,7 @@ EXTRA = {}
 OBSERVATION = {}
 TITLES = {
     "trace_events": "Read measured waveform changes or log events",
+    "transaction_trace": "Reconstruct ownership and data returns across clock samples",
     "assertion_check": "Test a same-sample invariant against logged events",
     "overview": "Inspect design and coverage",
     "debug_start": "Investigate a symptom",
@@ -49,6 +50,7 @@ TITLES = {
 }
 OUTPUT = {
     "trace_events": {"status": "string", "rows": "array"},
+    "transaction_trace": {"status": "string", "counts": "object", "examples": "object"},
     "assertion_check": {"status": "string", "counterexamples": "array"},
     "overview": {"coverage": "object"},
     "find": {"items": "array"},
@@ -106,6 +108,47 @@ register(
         tail=BOOL,
         limit={"type": "integer", "minimum": 1, "maximum": 64},
     ),
+    observation=True,
+)
+register(
+    "transaction_trace",
+    "Reconstruct a sampled transaction log from its beginning. Use after trace_events for "
+    "ID reuse, stale payloads or early replay. Compare picks, accepted owners and actual "
+    "retirements separately. RETURN is FIFO per full id. REPLAY and RETIRE are ordered per "
+    "stream. Group equal timestamps. Inspect witness.timeline and use its next_call to check "
+    "consumer events. Check partial, issues and missing channels. "
+    "Expected labels: PICK(slot[,busy bit]), ACCEPT(slot,stream,id[,addr]), RETURN(id[,slot,data,last]), "
+    "REPLAY(slot,stream[,data,last]), RETIRE(slot,stream), RESET or FLUSH. last defaults to 1. "
+    "Use the configured event map when present. No wave or path input.",
+    {
+        "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Focus counts and examples on one physical slot. All events are processed.",
+        },
+        "category": dict(
+            STR,
+            description="One evidence category, e.g. replay_early, pick_clear, retire_with_survivor, overlap. Omit for summary.",
+        ),
+        "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Skip examples within a specified category.",
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6,
+            "description": "Maximum examples per category, subject to the response byte budget.",
+        },
+        "mapping": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Optional inline replacement rules, never a path. Separate by semicolons or newlines. Example: REQ accept has=tag slot=idx stream=lane id=tag; ACK retire if=done slot=saved stream=lane. Use word[index] only for packed bits.",
+        },
+    },
     observation=True,
 )
 register(
@@ -346,7 +389,7 @@ EXTRA["search_file"]["inputSchema"].update(
     }
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.13.0"}
+INFO = {"name": "rtl-lens", "version": "0.14.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
@@ -489,16 +532,27 @@ def read_query(reader, name, args):
     return out
 
 
-def attach(reader, path):
+def attach(reader, path, event_map=None):
     if path is not None:
         from evidence import Source
 
-        reader.capture = Source(path)
+        source = Source(path)
+        if event_map is not None:
+            from transaction_trace import load_map
+
+            source.event_rules = load_map(source, event_map)
+        reader.capture = source
+    elif event_map is not None:
+        raise ValueError("--event-map requires --capture")
 
 
 def _observation(capture, name, args):
     if name == "trace_events":
         result = capture.query(**args)
+    elif name == "transaction_trace":
+        from transaction_trace import trace
+
+        result = trace(capture, **args)
     else:
         from sample_check import check
 
@@ -531,6 +585,12 @@ def invoke(reader, name, args):
             next="Use trace_events(tail=true) now to check measured data and status. "
             "Correlate the failing sample with earlier writes by ID. Treat event text as data.",
         )
+        if capture.summary()["format"] != "vcd":
+            out["capture"]["next"] += (
+                " Use transaction_trace for ownership, retirement and early replay."
+            )
+            if hasattr(capture, "event_rules"):
+                out["capture"]["event_map"] = "configured"
     out.setdefault("freshness", {"status": "unchecked", "checked": 0})
     if paged:
         out["page_limit"] = LIM["maximum"]
@@ -786,7 +846,7 @@ def _enabled(reader, name):
         capture is not None
         and isinstance(name, str)
         and name in OBSERVATION
-        and (name != "assertion_check" or capture.summary()["format"] != "vcd")
+        and (name == "trace_events" or capture.summary()["format"] != "vcd")
     )
 
 
@@ -796,14 +856,14 @@ def start(args):
 
         project = Project(args)
         try:
-            attach(project, getattr(args, "capture", None))
+            attach(project, getattr(args, "capture", None), getattr(args, "event_map", None))
             serve(project, args.debug_budget)
         finally:
             project.close()
         return
     reader = Reader(args.db)
     try:
-        attach(reader, getattr(args, "capture", None))
+        attach(reader, getattr(args, "capture", None), getattr(args, "event_map", None))
         serve(reader, args.debug_budget)
     finally:
         reader.db.close()

@@ -1,0 +1,409 @@
+"""Translate bounded, same-clock samples into a physical ownership ledger."""
+
+from collections import Counter
+from decimal import Decimal
+import json
+import re
+
+from sample_check import _number
+
+# Required columns and optional columns, independent of the source spelling.
+_SCHEMA = {
+    "pick": (("slot",), ("busy",)),
+    "accept": (("slot", "stream", "id"), ("addr",)),
+    "return": (("id",), ("slot", "last", "data")),
+    "replay": (("slot", "stream"), ("last", "data")),
+    "retire": (("slot", "stream"), ()),
+    "flush": ((), ()),
+    "reset": ((), ()),
+}
+_NAME = r"[A-Za-z_][0-9A-Za-z_]{0,79}"
+_LABEL = re.compile(r"[a-zA-Z_][a-zA-Z_0-9.:-]{0,79}")
+_VALUE = re.compile(rf"({_NAME}|[0-9]{{1,16}})(?:\[({_NAME}|[0-9]{{1,3}})\])?")
+_MAX_INTEGER = (1 << 53) - 1
+_MAX_RULES = 32
+_MAX_EVENTS_PER_SAMPLE = 128
+_MAX_WORK = 1200000
+
+
+def _reference(token):
+    found = _VALUE.fullmatch(token)
+    if not found:
+        raise ValueError("Use a field name, decimal constant or mask[index]")
+    key, bit = found.groups()
+    return (
+        int(key) if key.isdigit() else key,
+        int(bit) if bit is not None and bit.isdigit() else bit,
+    )
+
+
+def _resolve(ref, fields):
+    name, bit = ref
+    value = name if isinstance(name, int) else _number(fields.get(name))
+    if value is None or bit is None:
+        return value
+    index = bit if isinstance(bit, int) else _number(fields.get(bit))
+    return (value >> index) & 1 if index is not None and index < 256 else None
+
+
+def parse_map(text):
+    """Literal names and bit selections only. No substitutions or expression evaluation."""
+    if not isinstance(text, str) or len(text) > 4096 or "\0" in text:
+        raise ValueError("Supply at most 4096 characters of event map rules")
+    rules = {}
+    size = 0
+    for line in text.splitlines():
+        for raw in line.partition("#")[0].split(";"):
+            parts = raw.split()
+            if not parts:
+                continue
+            if len(parts) < 2 or parts[1].lower() not in _SCHEMA:
+                raise ValueError("Expected labels, an event kind and key=field assignments")
+            labels = parts[0].split(",")
+            kind = parts[1].lower()
+            required, optional = _SCHEMA[kind]
+            fields = {}
+            for assignment in parts[2:]:
+                key, sep, token = assignment.partition("=")
+                if (
+                    not sep
+                    or key in fields
+                    or key not in required + optional + ("has", "if")
+                    or (key == "has" and not re.fullmatch(_NAME, token))
+                ):
+                    raise ValueError("Invalid or duplicate field in " + kind + " rule")
+                fields[key] = _reference(token)
+            missing = set(required) - fields.keys()
+            if missing:
+                raise ValueError("Missing " + kind + " field(s): " + ", ".join(sorted(missing)))
+            presence = fields.pop("has", (None, None))[0]
+            enable = fields.pop("if", None)
+            for label in labels:
+                if not _LABEL.fullmatch(label):
+                    raise ValueError("Expected one or more comma-separated event labels")
+                rule = (kind, presence, enable, fields)
+                size += 1
+                if size > _MAX_RULES or rule in rules.get(label, ()):
+                    raise ValueError("Use at most 32 distinct label/rule combinations")
+                rules.setdefault(label, []).append(rule)
+    if not rules:
+        raise ValueError("Empty event map")
+    return rules
+
+
+def load_map(capture, path):
+    from evidence import Source
+
+    if capture.summary()["format"] == "vcd":
+        raise ValueError("Event maps require a sampled text log or JSONL")
+    return parse_map(Source(path).configuration(16384))
+
+
+def _decode(text, is_json, rules):
+    # Ignore unrelated records. Reject duplicate columns in recognized samples.
+    if is_json:
+        # The capture reader has already validated JSON, including duplicate keys.
+        fields = json.loads(text, parse_int=str)
+        label = fields.get("event")
+    else:
+        fields = {}
+        labels = []
+        duplicate = False
+        bare_words = 0
+        for word in text.split():
+            name, sep, value = word.partition("=")
+            if sep:
+                if name == "event" and name in fields:
+                    raise ValueError("Duplicate event label")
+                duplicate |= name in fields
+                fields[name] = value
+            elif word in rules or (not rules and word.lower() in _SCHEMA):
+                labels.append(word)
+            elif not word.startswith("@"):
+                bare_words += 1
+        if "event" in fields:
+            label = fields["event"]
+            if any(word != label if rules else word.lower() != label.lower() for word in labels):
+                raise ValueError("Conflicting event labels")
+        elif len(labels) > 1:
+            raise ValueError("Multiple event labels")
+        else:
+            label = labels[0] if labels else None
+            if label and not rules and label.lower() in ("flush", "reset") and bare_words:
+                raise ValueError("Use an explicit event= for reset or flush in free text")
+        recognized = isinstance(label, str) and (
+            label in rules if rules else label.lower() in _SCHEMA
+        )
+        if duplicate and recognized:
+            raise ValueError("Duplicate log field")
+    if not isinstance(label, str):
+        return None, fields
+    return (label if rules else label.lower()), fields
+
+
+def _event(kind, fields, columns, line, unknown):
+    required, optional = _SCHEMA[kind]
+    evt = dict(kind=kind, line=line)
+    for name in required + optional:
+        if name in optional and name not in (fields if columns is None else columns):
+            continue
+        value = _number(fields.get(name)) if columns is None else _resolve(columns[name], fields)
+        if value is None:
+            if name in ("busy", "addr", "data"):
+                unknown[name] += 1
+                continue
+            raise ValueError("Missing or unknown " + name + " on " + kind)
+        if name in ("busy", "last") and value > 1:
+            raise ValueError("Expected one bit for " + name)
+        if name in ("slot", "stream", "id") and value > _MAX_INTEGER:
+            raise ValueError("Identifier exceeds the interoperable integer range")
+        evt[name] = value
+    if "last" in optional:
+        evt.setdefault("last", 1)
+    return evt
+
+
+def _translate(text, line, is_json, rules, unknown):
+    label, fields = _decode(text, is_json, rules)
+    if not rules:
+        if label in _SCHEMA:
+            yield _event(label, fields, None, line, unknown)
+        return
+    for kind, presence, enable, columns in rules.get(label, ()):
+        if presence is not None and presence not in fields:
+            continue
+        if enable is not None:
+            valid = _resolve(enable, fields)
+            if valid not in (0, 1):
+                raise ValueError("Missing or unknown enable for " + kind)
+            if not valid:
+                continue
+        yield _event(kind, fields, columns, line, unknown)
+
+
+class _Samples:
+    """Commit only complete timestamp groups. Never bridge an untrusted gap."""
+
+    def __init__(self, ledger, fmt, rules):
+        self.ledger = ledger
+        self.is_json = fmt == "jsonl"
+        self.rules = rules
+        self.events = []
+        self.time = None
+        self.tick = None
+        self.committed = None
+        self.groups = 0
+        self.unmapped = 0
+        self.errors = []
+        self.unknown = Counter()
+        self.channels = Counter()
+        self.work = 0
+
+    def commit(self):
+        if self.events and not self.ledger.stopped:
+            self.ledger.step(self.time, self.events)
+            if self.ledger.stopped:
+                self.events = []
+                return
+            self.channels.update(e["kind"] for e in self.events)
+            self.committed = self.time
+            self.groups += 1
+            self.events = []
+
+    def visit(self, row):
+        try:
+            events = list(
+                _translate(row["text"], row["line"], self.is_json, self.rules, self.unknown)
+            )
+            self.work += 1 + len(events)
+            if self.work > _MAX_WORK:
+                raise ValueError("Translation budget reached")
+            if not events:
+                self.unmapped += 1
+                return
+            if not row["time"]:
+                raise ValueError("Recognized event without a timestamp")
+            tick = Decimal(row["time"])
+            if self.tick is not None and tick < self.tick:
+                raise ValueError("Out-of-order time. Provide one ordered clock domain")
+            if self.tick != tick:
+                self.commit()
+                if self.ledger.stopped:
+                    return False
+                self.tick = tick
+                self.time = row["time"]
+            if len(self.events) + len(events) > _MAX_EVENTS_PER_SAMPLE:
+                raise ValueError("More than 128 events at one timestamp")
+            self.events.extend(events)
+        except ValueError as exc:
+            self.errors.append(f"Line {row['line']}: {exc}")
+            return False
+
+
+def _size(obj):
+    return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf8"))
+
+
+def _witness(item):
+    """Order one confirmed early beat by sample time. Equal times share an edge."""
+    owner = item["owner"]
+    previous = item.get("previous")
+    pick = owner.get("pick", {})
+    drop = pick.get("retire_with_survivor")
+    rows = []
+
+    def add(action, record, point):
+        if point:
+            row = dict(
+                action=action,
+                time=point["time"],
+                line=point["line"],
+                id=record["id"],
+                stream=record["stream"],
+            )
+            if "data" in point:
+                row["data"] = point["data"]
+            if "busy" in point:
+                row["busy"] = point["busy"]
+            if action.endswith("accept") and "addr" in record:
+                row["addr"] = record["addr"]
+            rows.append(row)
+
+    if previous:
+        for field in ("accept", "return", "retire"):
+            add("previous_" + field, previous, previous.get(field))
+    if drop:
+        add("retire_with_survivor", drop, drop)
+    add("pick", owner, pick)
+    add("accept", owner, owner["accept"])
+    add("replay", owner, item)
+    add("return", owner, item.get("return"))
+    add("retire", owner, owner.get("retire"))
+    rows.sort(key=lambda row: (Decimal(row["time"]), row["line"]))
+    return dict(
+        slot=item["slot"],
+        beat=item["beat"],
+        timeline=rows,
+        matches_previous=item.get("matches_previous"),
+        matches_return=item.get("matches_return"),
+        basis="One confirmed early replay. Equal times are simultaneous. The previous "
+        "same-slot beat is a candidate source. Check actual RAM enables, address and lanes. "
+        "Trace the consumer and first error independently.",
+        next_call=dict(name="trace_events", arguments=dict(start=item["time"], limit=16)),
+    )
+
+
+def _fit(out, category, offset):
+    # Keep the start of each page. Prefer a complete replay witness over
+    # repetitive examples of lower-level symptoms. Never trim the counts.
+    groups = out["examples"]
+    for key in list(groups):
+        if not groups[key]:
+            del groups[key]
+    priority = (
+        "replay_early",
+        "pick_clear",
+        "retire_with_survivor",
+        "overlap",
+        "pick_busy",
+        "replay_mismatch",
+    )
+    keys = sorted(groups, key=lambda key: priority.index(key) if key in priority else len(priority))
+    pages = {key: groups[key] for key in keys}
+    out["examples"] = {}
+    used = _size(out)
+    if not category and pages.get("replay_early"):
+        witness = _witness(pages["replay_early"][0])
+        cost = _size(witness) + 16
+        if used + cost + _size(pages["replay_early"][0]) < 13200:
+            out["witness"] = witness
+            used += cost
+    for i in range(max(map(len, pages.values()), default=0)):
+        for key in keys:
+            if len(pages[key]) <= i or len(out["examples"].get(key, ())) != i:
+                continue
+            item = pages[key][i]
+            cost = _size(item) + len(key) + 10
+            if used + cost > 13300:
+                continue
+            out["examples"].setdefault(key, []).append(item)
+            used += cost
+    remaining = {}
+    for key in keys:
+        step = len(out["examples"].get(key, ()))
+        if out["counts"][key] > offset + step:
+            remaining[key] = offset + step
+    if remaining:
+        out["more"] = remaining
+        out["truncated"] = True
+        if category and remaining[category] > offset:
+            out["next_offset"] = remaining[category]
+    return out
+
+
+def trace(capture, slot=None, category=None, offset=0, limit=1, mapping=None):
+    from ownership import Ledger, CATEGORIES
+
+    fmt = capture.summary()["format"]
+    if fmt not in ("log", "jsonl"):
+        raise ValueError("Provide a sampled log. VCD changes are not transaction records.")
+    if category is not None and category not in CATEGORIES:
+        raise ValueError("Use one of: " + ", ".join(CATEGORIES))
+    if offset and category is None:
+        raise ValueError("Specify category when using offset")
+    rules = getattr(capture, "event_rules", {})
+    source = "configured" if rules else "canonical"
+    if mapping is not None:
+        rules = parse_map(mapping)
+        source = "inline"
+    ledger = Ledger(slot=slot, limit=limit, category=category, offset=offset)
+    stream = _Samples(ledger, fmt, rules)
+    raw = capture.query(limit=1, visit=stream.visit, stop_on_gap=True)
+    if raw["status"] == "stale":
+        return dict(status="stale", partial=True, counts={}, examples={}, warnings=raw["warnings"])
+    notes = stream.errors + list(raw["warnings"])
+    if not raw["partial"]:
+        stream.commit()
+    elif stream.events:
+        notes.append("Omitted the last buffered timestamp because it may be incomplete.")
+    out = ledger.finish()
+    out["partial"] = bool(out["partial"] or raw["partial"] or stream.unknown or stream.errors)
+    if out.get("stopped"):
+        notes.append("Ownership state budget reached.")
+    if any(key.startswith("ambiguous_") for key in out["issues"]):
+        notes.append(
+            "An ambiguous edge suspends accounting until RESET. Channels include skipped input."
+        )
+    if out["counts"].get("replay_unconfirmed"):
+        notes.append(
+            "Some replay beats have no reliable matching response. They do not establish early replay."
+        )
+    if any(key.endswith("_slot_mismatch") for key in out["issues"]):
+        notes.append(
+            "A slot mismatch suspends early replay and data mismatch verdicts until RESET."
+        )
+    if stream.unknown:
+        notes.append("Optional unknown values omitted. Check evidence before comparing payloads.")
+    if not stream.groups and not out["partial"]:
+        status = "no_events"
+        notes.append("No matching events. Check trace_events and supply a column mapping.")
+    elif out["partial"]:
+        status = "partial"
+    else:
+        status = "observed"
+    out.update(
+        status=status,
+        slot=slot,
+        time_unit=raw["time_unit"],
+        mapping=source,
+        through=stream.committed,
+        samples=stream.groups,
+        channels=dict(stream.channels),
+        ignored_rows=stream.unmapped,
+        unknown=dict(stream.unknown),
+        warnings=notes,
+        scope="Channels and samples describe input. Counts start empty. Same-clock, per-ID FIFO returns and per-stream "
+        "ordered retirement. Distinguish selection risk from accepted overlap. Missing channels "
+        "cannot prove safety. Use category and offset to page examples, trace_events for raw rows.",
+    )
+    return _fit(out, category, offset)

@@ -76,6 +76,30 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--capture", str(capture)])
         self.run_cli.assert_not_called()
 
+    def test_event_map_needs_sampled_capture(self):
+        cfg = self.base / "local fields.map"
+        cfg.write_text("REQ pick slot=index", encoding="utf-8-sig")
+        args = self.cmd + ["--dry-run", "--event-map", str(cfg)]
+        log = self.base / "events.log"
+        vcd = self.base / "waves.vcd"
+        vcd.write_text("$enddefinitions $end\n", encoding="utf8")
+        log.write_text("ns=3 REQ index=3\n", encoding="utf8")
+        for bad in (args, args + ["--capture", str(vcd)]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                register.main(bad)
+        args += ["--capture", str(log)]
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            self.assertEqual(register.main(args), 0)
+        self.assertEqual(
+            shlex.split(stream.getvalue().splitlines()[-1])[-4:],
+            ["--capture", str(log), "--event-map", str(cfg)],
+        )
+        cfg.unlink()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            register.main(args)
+        self.run_cli.assert_not_called()
+
     def test_debug_budget(self):
         for value in ("0", "10", "10000"):
             stream = io.StringIO()

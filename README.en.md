@@ -8,6 +8,20 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.14.0
+
+Use `transaction_trace` to investigate stale reads even when the busy bit has already cleared. It pairs responses by full ID, tracks replay and retirement separately for each stream, and tests for overlap by physical slot. Follow `witness.timeline` to the relevant rows, then check the actual memory writes and consumer. A missing response leaves replay timing unconfirmed.
+
+The [worked example](dev/ownership/README.md) shows one slot returning `0x42` a clock after replaying `0x7b`. Use `--event-map` to translate existing columns. Attach only a completed, single-clock log that starts empty. Inspect channel coverage, `partial` and `issues`. A query scans up to 8 MiB and 120,000 lines from the start. The client may send records to its model provider. VCD supports change queries only.
+
+```sh
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db slots.db
+python3 -IB lens.py query --db slots.db --capture dev/ownership/mapped.txt \
+  --event-map dev/ownership/fields.map transaction_trace
+```
+
+Reuse schema 7 indexes from 0.7.0 through 0.13.0. Restart the server and add `transaction_trace` to an explicit tool allowlist if needed.
+
 ## Version 0.13.0
 
 - Inspect `cycle_hint.invariant` or `cycle_trace` checks for a candidate SystemVerilog assertion. Verify allocation, actual release IDs and legal same-edge reuse. The [four-station example](dev/ownership/slots.sv) has one deliberate selector error.
@@ -159,7 +173,7 @@ Filelist entries are relative to the project root by default. Pass `--paths list
 | Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
 | Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
 
-Managed mode exposes **17 tools** by default, 18 with VCD or 19 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+Managed mode exposes **17 tools** by default, 18 with VCD or 20 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
 
 - **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.
