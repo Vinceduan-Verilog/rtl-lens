@@ -57,12 +57,12 @@ def _query_capture(reader, name, options, scan_all):
     # Continuations live in a server process. A CLI invocation must advance
     # its own checkpoints, never print a cursor that cannot be used again.
     if (
-        name in ("transaction_trace", "transaction_at")
+        name in ("transaction_trace", "transaction_at", "transaction_chain")
         and isinstance(options, dict)
         and "cursor" in options
     ):
         raise ValueError("Cursors require the same MCP session. Use query --scan-all.")
-    if name == "transaction_at":
+    if name in ("transaction_at", "transaction_chain"):
         result = protocol.invoke(reader, name, options)
         while result.get("status") in ("indexing", "seeking") and result.get("next_call"):
             if not scan_all:
@@ -120,6 +120,7 @@ def query(args):
             getattr(args, "capture", None),
             getattr(args, "event_map", None),
             getattr(args, "snapshot_dir", None),
+            getattr(args, "chain_map", None),
         )
         result = _query_capture(reader, args.tool, options, getattr(args, "scan_all", False))
     if (

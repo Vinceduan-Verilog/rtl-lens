@@ -160,7 +160,7 @@ class Sampled(unittest.TestCase):
             + ["assertion_check", "event=ISSUE", "predicate=" + RULE, "--json"]
         )
         self.assertEqual(json.loads(r)["counts"]["failed"], 1)
-        for config, total in (([], 15), (root, 21)):
+        for config, total in (([], 16), (root, 22)):
             with closing(Stdio(cmd + ["serve"] + args + cap + config, subprocess.DEVNULL)) as cli:
                 cli.rpc("initialize", {"protocolVersion": "2025-11-25"})
                 cli.rpc("notifications/initialized", {}, notify=True)

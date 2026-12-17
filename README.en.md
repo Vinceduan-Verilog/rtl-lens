@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.17.0
+
+Use `transaction_chain()` when the bus completed normally but the consumer saw stale data. Start with an empty argument object or supply a recorded time and optional slot. The result links ownership history, prior data, replay and the paired response. Provide an explicit `--chain-map` to check the receiving handshake and correlate later events by value and transaction key. Retirement alone leaves consumption unconfirmed.
+
+The [sample log](dev/ownership/README.md#follow-a-replay-to-its-consumer) separates a replay at 20 ns, the correct response at 21 ns and a transfer at 22 ns. Test [large logs across restarts](dev/chain_bench.md) locally. Existing schema 7 indexes and transaction checkpoints are reusable.
+
 ## Version 0.16.0
 
 Call `transaction_at(time="22")` with the first observed failure time in the capture's own units. No signal name, slot or transaction ID is required. Follow `next_call` during indexing and local replay, then inspect the original rows. An earlier mismatch retired by the target time can rank ahead of a closer read. Check the actual consumer before assigning a cause.
@@ -185,7 +191,7 @@ Filelist entries are relative to the project root by default. Pass `--paths list
 | Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
 | Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
 
-Managed mode exposes **17 tools** by default, 18 with VCD or 21 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+Managed mode exposes **17 tools** by default, 18 with VCD or 22 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
 
 - **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.

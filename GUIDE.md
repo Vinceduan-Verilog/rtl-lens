@@ -1,10 +1,10 @@
-# RTL Lens 0.16.0 使用指南
+# RTL Lens 0.17.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 21 个。只读预建库分别为 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 15 个。0.16.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.17.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
 ## Linux 快速开始
 
@@ -349,6 +349,54 @@ python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=a
 
 [英文示例](dev/ownership/README.md)给出可直接运行的单拍与多拍命令、日志格式、`--event-map` 字段映射、证据分页和状态上限。以下示例使用的 `sample.txt` 只记录分配时的信号，跨周期示例另用 `transactions.txt`。
 
+### 沿事务追踪消费与报错
+
+`transaction_chain` 适合追查“返回正常，消费者收到旧值”。它先选取一笔已确认的早重放或数据不符，再找先前的所有者、对应拍的返回、退役和真实传输。下游需要显式事件映射。没有映射时仍可查看上游证据，`consume_observed` 保持 `false`。
+
+在仓库或解压目录执行以下三条命令。无需连接模型。
+
+```bash
+umask 077
+W="$(mktemp -d)"
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db "$W/demo.db"
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/chain.txt \
+  --chain-map dev/ownership/chain.map --snapshot-dir "$W/state" --scan-all transaction_chain
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/chain.txt \
+  --chain-map dev/ownership/chain.map --snapshot-dir "$W/state" --scan-all transaction_chain time=24
+```
+
+第 13 行于 20 ns 重放 `0x7b`。它与前一个所有者的返回一致。本笔返回 `0x42` 在 21 ns 才到。第 16 行在 22 ns 观察到下游接受 `0x7b`。随后处理级记录相同输入和索引 8，24 ns 的报告同时匹配索引 8 和地址 `0x180`。行号和原始数值是观测事实，仍需核对 RTL 才能确定实际写入源、字节通道和报错寄存器更新沿。
+
+#### 让 Claude Code 使用自己的运行记录
+
+给注册助手或 `serve` 传 `--capture` 和 `--chain-map`。如果上游事件不是标准字段，再传 `--event-map`。下面的命令仅预览，注册真实工程时替换示例路径并去掉 `--dry-run`。
+
+```bash
+python3 -IB register_claude.py --dry-run --root dev/ownership --source slots.sv \
+  --db "$W/demo.db" --capture dev/ownership/chain.txt \
+  --chain-map dev/ownership/chain.map --snapshot-dir "$W/state"
+```
+
+下游[配置文件](dev/ownership/chain.map)只声明采样事件和字段的关系。不要把目标时间、故障值、答案或期望值写进配置。工具只读一个已完成、同一时钟域、时间有序的文本或 JSONL 文件。程序不会运行仿真，也不会从 VCD 的变化自动推断握手。
+
+```text
+TAKE consume slot=bank stream=lane data=word if=valid
+DECODE transform data=word key=index
+REPORT report key=index addr=address
+```
+
+| 角色 | 需要记录什么 | 关联条件 |
+|---|---|---|
+| `consume` 必填 | 接收时的槽、流和数据 | 末拍重放已知，退役同一采样沿有唯一传输，槽、流、数据一致 |
+| `transform` 可选 | 处理级的输入数据，可加关联键 | 输入值与消费时相符，映射的其他字段不能矛盾 |
+| `report` 可选 | 事务键或地址 | 对齐先前取得的键或请求地址，两者都给时都要匹配 |
+
+- `if` 应指向已经算好的真实握手条件，例如 `valid && ready` 的采样值。省略时，该类事件每出现一次就代表一次有效操作。示例的 `valid` 由记录器在接收成功时置位。`stream` 可填固定十进制流编号，其余引用使用字面列名。支持 `#` 行注释、逗号分隔的同义事件名、分号分隔多条规则，最多 32 个标签、4,096 字符。
+- 只接受从同一条流连续传递的简单记录。未知值、冲突、重复握手、重置或截断会限制关联。报告与清空同拍时，只有先前阶段已完成且键或地址匹配，才允许保留本拍报告。多拍只对末拍尝试关联，不能据此验证全部分片。若消费者跨域、重排、拆包或延迟到退役以后才接收，需要另行取证。
+- 直接调用 `transaction_chain()` 先扫完整个文件或遇到硬停止。在保留的早读与数据不符样例中，依次优先数据不符、已退役和较早重放。每类最多 1,024 条，超出时检查 `partial`。也可用 `time="24"` 只查某一时刻附近的异常，或 `slot=2` 缩小范围。`count_slot` 说明全局计数是否沿用了已有的槽过滤。`indexing` 和 `seeking` 需原样跟随 `next_call`。CLI 的 `--scan-all` 自动跟随。
+- `first_observations` 记录最早的选择风险、握手交叠和仍有其他所有者的退役。它们可能与本次报错无关。`release_context` 尝试核对释放和幸存者身份。`other_early_replays` 最多附两条其他早读。查看 `timeline`、`consume_observed` 和 `gaps`，用 `next_call` 返回原始行。相同时间表示同一采样，文件行序不代表先后。`no_match` 不代表整个设计正确。
+- 局部查询从重放附近回看，最多读取六个窗口，在重放行及之后最多检查 4,096 条带时间记录，相关原文预算 1 MiB。重复调用最多缓存四组已找到的链条。主扫描推进会清空缓存。快照只持久化上游扫描，重启会按当前映射重新核对下游。`chain_cache_hit` 和 `scan.snapshot.restored` 分别反映两种复用。详见[跨段基准](dev/chain_bench.md)。
+
 ### 从异常时间定位事务
 
 在 Claude Code 中可以直接描述“22 ns 消费端报错，找出可能传错数据的事务，给我原始行”。不需要提供信号、槽号或 ID。服务需要已完成的单时钟文本或 JSONL 采样，时间有序，单位一致。标准事件见[日志示例](dev/ownership/transactions.txt)。若日志字段不同，请在启动时传 `--event-map`，参考[映射样例](dev/ownership/fields.map)。普通报错文本和 VCD 缺少重建这些事务所需的采样信息。
@@ -558,4 +606,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.16.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.17.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

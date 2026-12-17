@@ -22,6 +22,9 @@ def _run():
         p.add_argument("--db", required=True)
         if action in ("query", "serve"):
             p.add_argument(
+                "--chain-map", help="Map downstream transfer and report events. Requires --capture"
+            )
+            p.add_argument(
                 "--snapshot-dir", help="Private directory for persistent sampled transaction state"
             )
             p.add_argument(
@@ -128,6 +131,8 @@ def _run():
         cli.error("--event-map requires --capture")
     if getattr(args, "snapshot_dir", None) is not None and args.capture is None:
         cli.error("--snapshot-dir requires --capture")
+    if getattr(args, "chain_map", None) is not None and args.capture is None:
+        cli.error("--chain-map requires --capture")
     if args.action == "serve" and not 0 <= args.debug_budget <= 10000:
         cli.error("--debug-budget must be between 0 and 10000")
     if args.action == "serve" and args.auto_refresh and not args.root:

@@ -1,0 +1,4 @@
+# Events are sampled in one clock domain. valid denotes an actual transfer here.
+TAKE consume slot=bank stream=lane data=word if=valid
+DECODE transform data=word key=index
+REPORT report key=index addr=address

@@ -8,6 +8,14 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.17.0 沿事务追到真正的消费时刻
+
+当总线返回正常而下游收到旧值，可以直接从 `transaction_chain()` 开始。模型无需提前知道信号名。工具按事务对齐请求、先前返回、重放和本笔返回。提供消费者事件映射后，还能核对下游握手、处理结果和错误报告。
+
+> 数据偶尔不对，但总线响应都正常。请用 RTL Lens 找到异常事务，区分数据读出和实际接收的时刻，指出哪一步有采样证据，哪一步需要回到 RTL 验证。给出能抓住第一次错误的断言，并检查合法的同拍释放。
+
+[随包示例](dev/ownership/README.md#follow-a-replay-to-its-consumer)中，20 ns 读出旧值，21 ns 正确数据返回，22 ns 消费者接收旧值，24 ns 错误可见。只看到槽位退役时，工具会保留消费证据缺口。使用已完成的文本或 JSONL 采样，按需配置 `--event-map` 和 `--chain-map`。原有 schema 7 索引可继续使用。[使用方法](GUIDE.md#沿事务追踪消费与报错) · [性能与边界](dev/chain_bench.md)
+
 ## 0.16.0 从异常时间找到相关事务
 
 只知道报错时刻，也能让 Claude Code 先找出相关事务。启动服务时用 `--capture` 指定写完的文本或 JSONL 日志。若希望下次启动接着查，加上 `--snapshot-dir` 和一个仅自己可访问的本地目录。默认只用内存。沿用 schema 7，升级后重启服务即可。
@@ -176,7 +184,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 | monitor 连到了哪里？谁设置了配置项？ | `full` | `uvm`，可查 `connect`、`config_set`、`config_get`、`create` 等 |
 | 哪个脚本可能生成了这份 RTL？ | 模块定义与脚本索引 | `origin`、`scripts`，关联文件清单和 Ruby / Perl 读写线索 |
 
-托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 21 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
+托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 22 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
 0.9.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 74.02 ms。顶层从 `map` 升到 `full` 用时 54.56 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 

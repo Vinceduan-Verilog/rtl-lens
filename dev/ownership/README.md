@@ -135,6 +135,34 @@ Both tools work in memory by default. To persist across sessions, set `--snapsho
 
 After restarting, call `transaction_trace` without a cursor or ask directly by time. Inspect `scan.snapshot.restored` and use the new continuation if needed. For persistence, use the canonical format or `--event-map` and keep the global scan unfiltered. Slot-filtered scans, deep-offset scans, inline rules and hard stops skip saving. See the [three-process benchmark](../checkpoint_bench.md).
 
+## Follow a replay to its consumer
+
+[chain.txt](chain.txt) extends the sampled example with three independent events. Run from the checkout or ZIP root with the same database as above.
+
+```bash
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/chain.txt" \
+  --chain-map "$DEMO/chain.map" --snapshot-dir "$W/chain" --scan-all transaction_chain
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/chain.txt" \
+  --chain-map "$DEMO/chain.map" --snapshot-dir "$W/chain" --scan-all transaction_chain time=24
+```
+
+| Time (ns) | Evidence |
+| ---: | --- |
+| 16 | One owner retires while the request for address `0x240` remains live. |
+| 17 | The slot appears free. The remaining request returns `0x7b`. |
+| 18 | ID 4 is accepted at address `0x180`. |
+| 20 | The prior owner retires. ID 4 replays `0x7b`. |
+| 21 | ID 4 actually returns `0x42`. |
+| 22 | An independent TAKE row shows slot 2, stream 0 transferring `0x7b`. |
+| 23 | DECODE observes `0x7b` with index 8. |
+| 24 | REPORT identifies index 8 and address `0x180`. |
+
+The operator provides a [stage map](chain.map) to `serve`, `query` or `register_claude.py`. An upstream `--event-map` can be used alongside it. The plain-text rules use literal column names. A fixed decimal stream is allowed. An optional `if` field must identify an actual transfer. Without it each record for that event is taken as enabled. A consume rule requires stream, slot and data. An optional transform must expose its input data. A report requires a key or address. The linker checks all mapped values and stops on conflicting observations. It assumes one ordered stream of stages in a single clock domain. Do not use this mapping for reordered pipelines or delayed consumption unless the required same-edge handshake is logged.
+
+In Claude Code, start with `transaction_chain()`. The default search scans to completion or a hard stop, preferring mismatched data, retirement and then earlier replay among retained examples. An optional `time` selects a local window. Follow continuations while indexing or seeking. The final `next_call` jumps to raw evidence. Use `first_observations` as separate investigation leads. Check the ownership handoff in `release_context` and the paired beats in `timeline`. Equal timestamps denote one sample regardless of line order.
+
+Remove the TAKE record or the map and observe `consume_observed=false`. Only a uniquely matched final beat on the retirement edge can support that flag. A matched transform and report describe a correlation under the map. Check actual memory writes, handshake enables, widths and register updates in the RTL. A report observed before an edge can reflect a register written on the preceding edge. The [chain benchmark](../chain_bench.md) covers missing transfers and legal simultaneous releases across process restarts.
+
 ## Coverage and safety
 
 Check `status`, `partial`, `warnings`, `issues` and `unknown` before interpreting counts. `channels` and `samples` describe input and may include events skipped after ambiguity. Check `ignored_rows` for missing mappings. `no_events` means no matching samples. `observed` with zero findings still depends on channel coverage and the ordering assumptions above. A stale capture requires a fresh binding to a stable file.

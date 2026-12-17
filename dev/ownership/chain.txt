@@ -1,0 +1,18 @@
+ns=10 PICK slot=2 busy=0
+ns=11 ACCEPT id=4 slot=2 stream=0 addr=0x100
+ns=12 PICK slot=2 busy=1
+ns=13 ACCEPT id=5 slot=2 stream=1 addr=0x240
+ns=14 RETURN id=4 slot=2 data=0x1c
+ns=15 REPLAY stream=0 slot=2 data=0x1c
+ns=16 RETIRE stream=0 slot=2
+ns=17 PICK slot=2 busy=0
+ns=17 RETURN id=5 slot=2 data=0x7b
+ns=18 ACCEPT id=4 slot=2 stream=0 addr=0x180
+ns=19 REPLAY stream=1 slot=2 data=0x7b
+ns=20 RETIRE stream=1 slot=2
+ns=20 REPLAY stream=0 slot=2 data=0x7b
+ns=21 RETURN id=4 slot=2 data=0x42
+ns=22 RETIRE stream=0 slot=2
+ns=22 TAKE valid=1 bank=2 lane=0 word=0x7b
+ns=23 DECODE word=0x7b index=8 length=123 remaining=80 exceeded=1
+ns=24 REPORT index=8 address=0x180 error=1

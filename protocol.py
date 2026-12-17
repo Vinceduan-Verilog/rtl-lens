@@ -30,6 +30,7 @@ TITLES = {
     "trace_events": "Read measured waveform changes or log events",
     "transaction_trace": "Reconstruct ownership and data returns across clock samples",
     "transaction_at": "Find transaction evidence near a measured error time",
+    "transaction_chain": "Trace a replay through observed consumption and downstream reports",
     "assertion_check": "Test a same-sample invariant against logged events",
     "overview": "Inspect design and coverage",
     "debug_start": "Investigate a symptom",
@@ -53,6 +54,7 @@ OUTPUT = {
     "trace_events": {"status": "string", "rows": "array"},
     "transaction_trace": {"status": "string", "counts": "object", "examples": "object"},
     "transaction_at": {"status": "string", "candidates": "array"},
+    "transaction_chain": {"status": "string", "timeline": "array"},
     "assertion_check": {"status": "string", "counterexamples": "array"},
     "overview": {"coverage": "object"},
     "find": {"items": "array"},
@@ -190,6 +192,18 @@ register(
         segments=OBSERVATION["transaction_trace"]["inputSchema"]["properties"]["segments"],
     ),
     required=("time",),
+    observation=True,
+)
+register(
+    "transaction_chain",
+    "Investigate a sampled failure end to end. Start with {} when only the symptom is known. "
+    "Follow next_call while indexing or seeking. Compare earlier owners, replay, matched "
+    "return, actual consumer transfer and downstream events. Check gaps and RTL guards. "
+    "Pass time in the recorded units to focus on a particular fault, slot to narrow it.",
+    {
+        name: OBSERVATION["transaction_at"]["inputSchema"]["properties"][name]
+        for name in ("time", "slot", "cursor", "segments")
+    },
     observation=True,
 )
 register(
@@ -430,7 +444,7 @@ EXTRA["search_file"]["inputSchema"].update(
     }
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.16.0"}
+INFO = {"name": "rtl-lens", "version": "0.17.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
@@ -575,7 +589,9 @@ def read_query(reader, name, args):
     return out
 
 
-def attach(reader, path, event_map=None, snapshot_dir=None):
+def attach(reader, path, event_map=None, snapshot_dir=None, chain_map=None):
+    if chain_map is not None and path is None:
+        raise ValueError("--chain-map requires --capture")
     if snapshot_dir is not None and path is None:
         raise ValueError("--snapshot-dir requires --capture")
     if path is not None:
@@ -586,6 +602,10 @@ def attach(reader, path, event_map=None, snapshot_dir=None):
             from transaction_trace import load_map
 
             source.event_rules = load_map(source, event_map)
+        if chain_map is not None:
+            from transaction_chain import load_stages
+
+            source.chain_rules = load_stages(source, chain_map)
         if snapshot_dir is not None:
             from snapshot_store import Store
 
@@ -610,11 +630,25 @@ def _observation(capture, name, args):
         from transaction_at import lookup
 
         result = lookup(capture, **args)
+    elif name == "transaction_chain":
+        from transaction_chain import chain
+
+        result = chain(capture, **args)
     else:
         from sample_check import check
 
         result = check(capture, **args)
     stale = result["status"] == "stale"
+    if (
+        not stale
+        and hasattr(capture, "chain_rules")
+        and name in ("transaction_trace", "transaction_at", "trace_events")
+        and len(encode(result).encode("utf8")) < MAX_BYTES - 550
+    ):
+        result["chain_hint"] = (
+            "A consumer map is configured. Use transaction_chain() for a replay anomaly "
+            "and its transfer evidence. Optional time selects a local investigation."
+        )
     if stale:
         capture.transaction_scan = None
     result["freshness"] = {"status": "stale" if stale else "verified", "checked": 1}
@@ -646,8 +680,11 @@ def invoke(reader, name, args):
         )
         if capture.summary()["format"] != "vcd":
             out["capture"]["next"] += (
-                " Use transaction_at(time=...) for measured errors, transaction_trace for global accounting."
+                " Use transaction_chain() to follow a failing transaction through its consumer, "
+                "transaction_at(time=...) for nearby events, transaction_trace for global counts."
             )
+            if hasattr(capture, "chain_rules"):
+                out["capture"]["chain_map"] = "configured"
             if hasattr(capture, "event_rules"):
                 out["capture"]["event_map"] = "configured"
     out.setdefault("freshness", {"status": "unchecked", "checked": 0})
@@ -920,6 +957,7 @@ def start(args):
                 getattr(args, "capture", None),
                 getattr(args, "event_map", None),
                 getattr(args, "snapshot_dir", None),
+                getattr(args, "chain_map", None),
             )
             serve(project, args.debug_budget)
         finally:
@@ -932,6 +970,7 @@ def start(args):
             getattr(args, "capture", None),
             getattr(args, "event_map", None),
             getattr(args, "snapshot_dir", None),
+            getattr(args, "chain_map", None),
         )
         serve(reader, args.debug_budget)
     finally:

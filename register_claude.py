@@ -84,6 +84,8 @@ def _build(args):
         raise ValueError("--event-map requires --capture")
     if args.snapshot_dir is not None and args.capture is None:
         raise ValueError("--snapshot-dir requires --capture")
+    if args.chain_map is not None and args.capture is None:
+        raise ValueError("--chain-map requires --capture")
     if args.capture is not None:
         # Bind a single explicit file. Claude can re-open this path on a future start.
         from evidence import Source
@@ -100,6 +102,12 @@ def _build(args):
             config = args.event_map.expanduser()
             load_map(source, config)
             command.extend(["--event-map", str(config.resolve(strict=True))])
+        if args.chain_map is not None:
+            from transaction_chain import load_stages
+
+            config = args.chain_map.expanduser()
+            load_stages(source, config)
+            command.extend(["--chain-map", str(config.resolve(strict=True))])
         if args.snapshot_dir is not None:
             from snapshot_store import directory
 
@@ -124,6 +132,9 @@ def _build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--chain-map", type=Path, help="Downstream transfer, transform and report event map"
+    )
     parser.add_argument(
         "--snapshot-dir", type=Path, help="Private directory for transaction checkpoints"
     )

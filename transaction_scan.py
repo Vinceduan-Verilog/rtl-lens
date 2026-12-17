@@ -49,6 +49,7 @@ class Scan:
         self.bank = None
         self.snapshot = None
         self.focus_cache = {}
+        self.chain_cache = {}
 
     def accepts(self, slot, source, rules, view):
         return (
@@ -88,6 +89,7 @@ class Scan:
             self.bank = TimeBank()
         self.views.clear()
         self.focus_cache.clear()
+        self.chain_cache.clear()
         capture.focus_search = None
         for _ in range(segments):
             stream.work = 0

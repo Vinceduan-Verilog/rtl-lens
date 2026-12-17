@@ -76,6 +76,8 @@ class _Event:
                 if "previous" in beat:
                     prior = beat["previous"]
                     row["previous"] = _identity(prior)
+                    if "retire" in prior:
+                        row["previous"]["retire"] = prior["retire"]
                     row["previous"]["return"] = beat.get("_previous_beat") or prior.get("return")
         elif self.kind == "return":
             row["return"] = self.point
