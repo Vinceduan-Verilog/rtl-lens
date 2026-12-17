@@ -148,6 +148,35 @@ class GuidanceTests(unittest.TestCase):
                 self.ask("transaction_chain", claims=claims)
         self.assertIsNone(getattr(self.reader.capture, "transaction_scan", None))
 
+    def test_current_accept_aliases_do_not_select_or_relabel_other_owners(self):
+        claims = {
+            "accept_line": 10,
+            "accept_time": "18",
+            "previous_accept_line": 4,
+            "consume_time": "22",
+        }
+        out = self.ask("transaction_chain", claims=claims)["proof"]["claims"]
+        self.assertEqual(set(claims), set(out))
+        self.assertTrue(all(v["status"] == "supported" for v in out.values()))
+        self.assertEqual(out["accept_line"]["field"], "current_accept_line")
+        self.assertEqual(out["accept_time"]["field"], "current_accept_time")
+        other = self.ask("transaction_chain", claims={"accept_line": 4})["proof"]["claims"]
+        self.assertEqual(other["accept_line"]["status"], "contradicted")
+        self.assertEqual(other["accept_line"]["observed"], 10)
+        self.bind("ns=10 RESET\n")
+        empty = self.ask("transaction_chain", claims=claims)["proof"]["claims"]
+        self.assertTrue(all(v["status"] == "unknown" for v in empty.values()))
+
+    def test_invalid_or_duplicate_names_fail_with_actionable_errors(self):
+        with self.assertRaisesRegex(ValueError, "Did you mean consume_time"):
+            self.ask("transaction_chain", claims={"consum_time": "22"})
+        for field in ("accept_line", "accept_time"):
+            with self.assertRaisesRegex(ValueError, "Use only current_" + field):
+                self.ask("transaction_chain", claims={field: 10, "current_" + field: 4})
+        with self.assertRaisesRegex(ValueError, "^Unknown transaction claim. Use current_"):
+            self.ask("transaction_chain", claims={"a" * 90000: 1})
+        self.assertIsNone(getattr(self.reader.capture, "transaction_scan", None))
+
     def test_payload_views_exact_and_only_for_mismatches(self):
         self.bind(TEXT.replace("0x7b", "0x123456789abcdef07b"))
         packet = self.ask("trace_events", tail=True, limit=1)[KEY]

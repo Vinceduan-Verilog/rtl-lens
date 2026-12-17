@@ -209,7 +209,7 @@ register(
         claims={
             "type": "object",
             "maxProperties": 16,
-            "description": 'Check up to 16 facts for this replay. Use previous/current/released/remaining + _accept_line, _accept_time, _id, _stream, _slot or _addr. Use previous_return/previous_retire/release/pick/replay/return/retire/consume/transform/report + _line or _time. Times are decimal strings. Example: {"previous_accept_line":4,"consume_time":"22"}.',
+            "description": 'Check up to 16 facts for this replay. Use previous/current/released/remaining + _accept_line, _accept_time, _id, _stream, _slot or _addr. Use previous_return/previous_retire/release/pick/replay/return/retire/consume/transform/report + _line or _time. accept_line and accept_time refer to the current request. Times are decimal strings. Example: {"previous_accept_line":4,"consume_time":"22"}.',
             "additionalProperties": {"type": ["string", "integer", "boolean"]},
         },
     ),
@@ -454,7 +454,7 @@ EXTRA["search_file"]["inputSchema"].update(
     }
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.18.0"}
+INFO = {"name": "rtl-lens", "version": "0.18.1"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "

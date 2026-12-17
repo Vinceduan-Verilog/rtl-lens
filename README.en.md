@@ -8,7 +8,9 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
-## Version 0.18.0
+## Version 0.18.1
+
+The patch accepts `accept_line` and `accept_time` for the current request and suggests corrections for misspelled claim names. All explicit names from 0.18.0 remain valid.
 
 With a completed text or JSONL capture and an explicit `--chain-map`, `debug_start` and an unfiltered `trace_events(tail=true)` can include a candidate transaction timeline. Cold captures above 1 MiB require an explicit `transaction_chain` call. Follow the returned continuation if a scan needs more work.
 

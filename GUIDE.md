@@ -1,10 +1,10 @@
-# RTL Lens 0.18.0 使用指南
+# RTL Lens 0.18.1 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.18.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.18.1 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
 ## Linux 快速开始
 
@@ -389,6 +389,7 @@ python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/chain.txt \
 MCP 调用中将 `claims` 作为 JSON 对象传入。每次最多核对 16 项，只针对本次选中的事务。可用 `time` 或 `slot` 限定范围。`claims` 不参与选择。续查时原样使用显式查询返回的 `next_call`，它会保留待核对的字段。`proof.links` 给出关系，`proof.unproven` 列出证据缺口。若 `partial=true`，结论仅限已处理的记录。`unknown` 不能证明一个事件从未发生。
 
 - 对 `previous`、`current`、`released`、`remaining` 可追加 `_slot`、`_stream`、`_id`、`_addr`、`_accept_line`、`_accept_time`。
+- 0.18.1 起，`accept_line` 和 `accept_time` 分别等价于 `current_accept_line` 和 `current_accept_time`。结果的 `field` 指明完整字段。对同一项只能提交一种写法。拼写错误仍会被拒绝，若有相近名称，工具会提示修正。
 - 对 `previous_return`、`previous_retire`、`release`、`pick`、`replay`、`return`、`retire`、`consume`、`transform`、`report` 可追加 `_line` 或 `_time`。行号是从 1 开始的整数，时间建议用采样单位下的十进制字符串。地址可用 `"0x180"`。大于 2⁵³−1 的无符号数请用字符串提交。事务证据里的这类数值会以字符串返回，以免 JavaScript 客户端舍入。
 - 布尔项 `same_as_previous_return` 核对幸存者与先前返回者的请求身份，`replay_before_return` 核对本笔重放是否早于对应拍的返回。`physical_writer_accept_line` 保留为未知，需要另外采集阵列写入证据。
 
@@ -637,4 +638,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.18.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.18.1-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

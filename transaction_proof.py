@@ -1,5 +1,7 @@
 """Audit one selected ledger chain without re-reading or interpreting raw capture text."""
 
+from difflib import get_close_matches
+
 from evidence import _instant
 from sample_check import _number
 
@@ -20,10 +22,12 @@ _EVENTS = (
     "report",
 )
 _FLAGS = ("same_as_previous_return", "replay_before_return")
+_ALIASES = {"accept_line": "current_accept_line", "accept_time": "current_accept_time"}
 CLAIM_FIELDS = frozenset(
     [role + "_" + name for role in _ROLES for name in _REQUEST_FIELDS]
     + [event + "_" + name for event in _EVENTS for name in ("line", "time")]
     + list(_FLAGS)
+    + list(_ALIASES)
     + ["physical_writer_accept_line"]
 )
 
@@ -50,7 +54,15 @@ def validate_claims(claims):
         raise ValueError("Supply an object with at most 16 claims")
     for name, value in claims.items():
         if name not in CLAIM_FIELDS:
-            raise ValueError("Unknown transaction claim")
+            hint = "Use current_accept_line, previous_accept_line or consume_time."
+            if isinstance(name, str) and len(name) <= 64 and name.isascii() and name.isidentifier():
+                close = get_close_matches(name, CLAIM_FIELDS, n=1, cutoff=0.75)
+                if close:
+                    hint = "Did you mean " + close[0] + "?"
+                raise ValueError(f"Unknown transaction claim '{name}'. {hint}")
+            raise ValueError("Unknown transaction claim. " + hint)
+        if name in _ALIASES and _ALIASES[name] in claims:
+            raise ValueError(f"Duplicate transaction claim. Use only {_ALIASES[name]}.")
         if _normalized(name, value) is None:
             raise ValueError("Invalid value for " + name)
 
@@ -122,12 +134,14 @@ def _verdicts(claims, requests, events, links):
                 facts[role + "_" + field] = value
     results = {}
     for name, expected in claims.items():
-        observed = facts.get(name)
+        observed = facts.get(_ALIASES.get(name, name))
         status = "unknown"
         if observed is not None:
             equal = _normalized(name, expected) == _normalized(name, observed)
             status = "supported" if equal else "contradicted"
         results[name] = {"status": status, "expected": expected, "observed": observed}
+        if name in _ALIASES:
+            results[name]["field"] = _ALIASES[name]
     return results
 
 
