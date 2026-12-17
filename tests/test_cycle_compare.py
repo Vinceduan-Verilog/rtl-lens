@@ -23,6 +23,18 @@ EXAMPLE = """module example;
 endmodule"""
 
 
+DIRECT = """module direct(input clk, go, input [2:0] id);
+    logic [2:0] idx;
+    logic [7:0] free, busy;
+    assign idx = (id);
+    always_comb begin
+        free = ~busy;
+        if (go) free[idx] = 1'b1;
+    end
+    always_ff @(posedge clk) if (go) busy[id] <= 1'b0;
+endmodule"""
+
+
 def drivers(text):
     source = text.splitlines()
     tokens, lines = tokenize(text)
@@ -45,6 +57,87 @@ def drivers(text):
 
 
 class CycleCompare(unittest.TestCase):
+    def test_direct_index_requires_width_check_in_both_directions(self):
+        reverse = DIRECT.replace("free[idx]", "free[id]").replace("busy[id]", "busy[idx]")
+        # Standalone declarations are not included in driver evidence.
+        narrower = DIRECT.replace("logic [2:0] idx", "logic signed [1:0] idx")
+        for text in (DIRECT, reverse, narrower):
+            with self.subTest(text=text):
+                rows = drivers(text)
+                (item,) = analyze(reversed(rows))
+                self.assertEqual(item["kind"], "mask_index_alias_check")
+                self.assertEqual(item["trace"], ["alias L4 idx = id"])
+                self.assertEqual(item["lines"], [4, 6, 7, 9])
+                self.assertIn("width", item["check"])
+                self.assertIn("signedness", item["check"])
+                self.assertIn("truncation", item["check"])
+                self.assertLessEqual(len(json.dumps(item)), 1100)
+                self.assertEqual(analyze(rows, [(4, "idx")]), [item])
+                self.assertEqual(analyze(rows, [(4, "id")]), [])
+
+    def test_long_alias_names_keep_assignment_evidence_within_budget(self):
+        text = DIRECT.replace("idx", "a" * 150).replace("id", "b" * 150)
+        (item,) = analyze(drivers(text), [4])
+        self.assertEqual(item["kind"], "mask_index_alias_check")
+        self.assertEqual(item["trace"], ["alias L4 drives comb_index"])
+        self.assertLessEqual(len(json.dumps(item)), 1100)
+
+    def test_alias_requires_one_unconditional_undelayed_whole_name_assignment(self):
+        for driver in (
+            "assign idx = id[1:0];",
+            "assign idx[1:0] = id;",
+            "assign idx = id + 1;",
+            "assign idx = en ? id : other;",
+            "assign #1 idx = id;",
+            "if (USE) assign idx = id;",
+            "always_comb if (en) idx = id;",
+            "always_ff @(posedge clk) idx <= id;",
+            "assign idx = id; assign idx = 0;",
+            "assign idx = id; assign idx[lane] = 0;",
+            "assign idx = id; always_ff @(posedge other) idx <= next;",
+            "assign idx = id; always_ff @(posedge other) id <= next;",
+            "assign idx = id; assign id = idx;",
+        ):
+            with self.subTest(driver=driver):
+                rows = drivers(DIRECT.replace("assign idx = (id);", driver))
+                (item,) = analyze(rows)
+                self.assertEqual(item["kind"], "mask_index_mismatch")
+
+    def test_alias_requires_exact_indices_clock_and_complete_driver_sample(self):
+        for text in (
+            DIRECT.replace("posedge clk", "posedge clk or posedge other"),
+            DIRECT.replace("free[idx]", "free[idx[1:0]]"),
+            DIRECT.replace("busy[id]", "busy[id[1:0]]"),
+            DIRECT.replace("free[idx]", "free[idx[j]]").replace("busy[id]", "busy[id[k]]"),
+        ):
+            with self.subTest(text=text):
+                (item,) = analyze(drivers(text))
+                self.assertEqual(item["kind"], "mask_index_mismatch")
+        rows = drivers(DIRECT)
+        for extra in (rows[0], dict(rows[0], source=""), dict(rows[0], detail="...")):
+            for sample in (rows + [extra], [extra] + rows):
+                (item,) = analyze(sample)
+                self.assertEqual(item["kind"], "mask_index_mismatch")
+        (item,) = analyze(rows, allow_alias=False)
+        self.assertEqual(item["kind"], "mask_index_mismatch")
+
+    def test_capture_ranks_ahead_of_direct_alias(self):
+        text = DIRECT.replace(
+            "endmodule",
+            """always_ff @(posedge clk) if (load) saved <= id;
+    always_comb begin
+        available = ~occupied;
+        if (go) available[id] = 1'b1;
+    end
+    always_ff @(posedge clk) if (go) occupied[saved] <= 1'b0;
+endmodule""",
+        )
+        strong, weak = analyze(drivers(text))
+        self.assertEqual(strong["kind"], "mask_index_mismatch")
+        self.assertEqual(strong["trace"], ["capture L10 saved <= id if load"])
+        self.assertEqual(weak["kind"], "mask_index_alias_check")
+        self.assertEqual(analyze(drivers(text), [7]), [weak])
+
     def test_index_and_dependencies(self):
         rows = drivers(EXAMPLE)
         (item,) = analyze(reversed(rows))

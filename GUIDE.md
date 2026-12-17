@@ -1,8 +1,8 @@
-# RTL Lens 0.11.0 使用指南
+# RTL Lens 0.12.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
-在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 16 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 ## Linux 快速开始
 
@@ -170,7 +170,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 
 ## 托管工具速查
 
-下面这 6 项只在服务启动带 `--root` 时出现。另有 10 项通用查询。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
+下面这 6 项只在服务启动带 `--root` 时出现。另有 11 项通用查询。写操作只影响本地索引及任务，工具参数无法替换工程根目录或数据库路径。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
@@ -183,7 +183,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 
 ## 可选的手动建库和只读模式
 
-已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 10 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
+已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 11 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
 
 ### 手动验证样例
 
@@ -298,12 +298,52 @@ claude mcp get rtl-lens-ro
 - 在 [byte_stage](example/rtl/byte_stage.sv#L15-L25) 中，检查 `full_q <= in_valid` 的复位和 `in_ready` 条件。`NBA E0- -> E0+` 表示非阻塞赋值在当地采样沿读旧值，随后更新目标。上游的 `E-1` 表示需要核对前一个沿。遇到使能关闭，寄存器可能保持更久。`clock_change` 或 `unaligned` 表示无法继续对齐时钟。实际传输时刻仍要看复位、握手和停顿。
 - 顺着 `steps` 核对右值、读下标、写下标与控制条件。`checks` 最多给出两项下标核对建议。先看 `status`、`stops` 和 `coverage.partial`。单次显式查询最多查 48 个名称，每个名称最多取 24 条写入，最多读 24 页源码，每页 128 行。大模块、反馈、复杂宏、generate 和不完整的过程块都可能缺少路径。`no_local_driver` 只表示没有找到本地驱动。
 
-## 10 个通用查询工具
+`kind=mask_index_alias_check` 表示查到了两个下标间的直接连线。先检查位宽、符号和截断。不同名称可能表示相同的值。`mask_index_mismatch` 也只是核查线索，实际释放的是哪一项仍需结合时序确认。
+
+## 核对错误传播路径
+
+先将**首次出错的位置**和**触发报错的分支**分开。状态位常由几个条件共用。总线正常应答说明对应传输没有报告总线错误，接收端仍可能拿到别的事务的数据。一次内部命令也可能拆成多笔总线传输。判断是否完成时，要核对终止条件和实际已经处理的条目。
+
+### 从现象开始
+
+只有现象时，可直接告诉 Claude “采样后告警位变高。请查源头，列出下游报告条件，指出还缺哪项证据。” `debug_start` 会在靠前的少量 `full` 模块中寻找错误寄存器或合并条件。模块名中的特有词有助于缩小范围。`snippet` 优先考虑中心行涉及的名称。若有 `fault_hint`，查看 `branches`、`shared_guards`、`predicates` 和 `outside_excerpt`。提示可能省略清零分支、其他候选或窗口外代码。用 `next` 给出的参数补查，切勿仅凭摘要断定哪条分支触发。
+
+### 用随附示例复现
+
+从仓库根目录执行。下列最后一条命令假设波形中**确实看到了** `alarm_code=0x5`。
+
+```bash
+DB="$HOME/rtl-lens-thermal-example.db"
+python3 -I -B lens.py index --root dev/fault_example --mode full --db "$DB"
+python3 -I -B lens.py query --db "$DB" debug_start 'symptom=温度采集告警置位，总线没有报错'
+python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=alarm_code
+python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=alarm_code observed=0x5
+```
+
+[示例](dev/fault_example/thermal_alarm.sv#L11-L29)里只有一根 `alarm`。它既可能来自帧错误，也可能来自温度超限。下表假设没有清零，且沿前错误码为零。
+
+| 帧格式错误 | 高温 | 该沿后的编码 | 依据 |
+|---|---|---|---|
+| 1 | 0 或 1 | `0x2` | 第 23 行先检查帧格式 |
+| 0 | 1 | `0x5` | 第 25 行的 `else` 排除了帧格式错误 |
+| 0 | 0 | 保持 0 | 没有满足写入条件 |
+
+只有告警位时，两种原因都需保留。实测 `alarm_code=0x5` 会匹配第 25 行。由于 [第 21 行](dev/fault_example/thermal_alarm.sv#L21)只允许在原值为零时记录，确认这次写入的具体时刻仍要回看首次锁存沿。
+
+### 如何使用结果
+
+- `module` 必须唯一，相关文件需是 `full`。`signal` 使用基础名。省略 `observed` 时不会自动从地址、汇总位图或症状中的数字猜测状态码。若同一信号已有实测值，以字符串传十进制或 `0x` 十六进制。`limit` 为 1 至 16，默认 8。输出空间紧张时优先保留相同编码的写入，再按行号展示。
+- `routes` 列出写入行、原始右值 `value`、可识别的事件与条件。`else` 已取反，`case` 项需核对选择器和实际匹配顺序。`evidence` 向上取最多两层唯一、无条件的连续赋值。检查分支时先确认清零、旧值、优先级和同沿的其他写入。跨模块用 `signal`，跨寄存器用 `cycle_trace`。
+- `match=same` 或 `different` 比较的是可静态还原的编码。只处理简单无符号输出端口的完整写入、已知字面量和有限的 `localparam` 声明。`constant_narrowed`、`narrowed` 分别提示局部常量或输出截断。相同编码可能来自不同分支。动态表达式、位选、X/Z、有符号类型或无法确认位宽时可能返回 `unknown`。没有波形时，不应把静态候选写成已发生的事实。
+- `partial` 和 `stops` 标明发现的限制。查询按基础名最多采样 24 处驱动、32 个上游名、16 条组合表达式和 16 页源码。即使没有标记，也未完整展开宏、层次参数、generate、数组和动态优先级。自动发现只检查少量模块和名称。找不到时，可用 `find` 或 `search_file` 查实际状态名，再显式调用 `fault_trace`。
+
+## 11 个通用查询工具
 
 命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
+| fault_trace | `{"module":"thermal_alarm","signal":"alarm_code","observed":"0x5"}` | 比较写入条件、局部常量和可选的实测编码，见[告警示例](#核对错误传播路径) |
 | cycle_trace | `{"module":"byte_stage","signal":"full_q","depth":4,"limit":12}` | 在单个 full 模块内检查跨时钟沿的数据、下标、使能和反馈 |
 | debug_start | `{"symptom":"下游反压后卡死"}` | 从症状、日志、断言定位候选信号和相关验证代码，选填 terms、module、file、limit 和显式字节范围 |
 | overview | `{}` | 按语言统计文件、行数，列出问题样例 |
@@ -357,7 +397,7 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 `--client` 支持 [claude](https://code.claude.com/docs/en/mcp)、[codex](https://developers.openai.com/codex/mcp/)、[cursor](https://cursor.com/docs/context/mcp)、[gemini](https://geminicli.com/docs/tools/mcp-server/) 和 `all`。输出使用当前解释器和脚本的绝对路径。配置只包含库路径及可选的根目录。使用清单、脚本目录或升档规则时，在客户端的 `args` 里追加与注册相同的参数，再核对 `index_status.selection`。需要 Claude Code 一键注册时继续用 `register_claude.py`。
 
-`query` 不启动模型，支持 10 个只读服务工具及 `project_files`、`search_file`。参数可用单个 JSON 对象，也可用多个 `key=value`。布尔值写 `true`、`false`，普通字符串按字面保留。`--json` 输出单行 JSON，默认格式化。导出 Markdown 树时去掉 `--json`，重定向前请确认目标文件可覆盖。过期时保留 JSON 告警。
+`query` 不启动模型，支持 11 个只读服务工具及 `project_files`、`search_file`。参数可用单个 JSON 对象，也可用多个 `key=value`。布尔值写 `true`、`false`，普通字符串按字面保留。`--json` 输出单行 JSON，默认格式化。导出 Markdown 树时去掉 `--json`，重定向前请确认目标文件可覆盖。过期时保留 JSON 告警。
 
 ### 先看覆盖范围
 
@@ -388,4 +428,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.11.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.12.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

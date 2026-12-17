@@ -16,7 +16,10 @@ WORKFLOWS = {
         "Use rhs_update to check who assigned a selected value. Query only missing facts. Stop when an expression and "
         "its guards explain the observed difference. For width_hint, verify the declared width and retained bits "
         "against the first bad lane. At a debug_checkpoint, state the best supported cause or missing observation "
-        "before opening another path. Do not generalize to subsequent or final transfers without evidence.",
+        "before opening another path. For a shared alarm, inspect fault_hint and use fault_trace to "
+        "compare possible status writes. Check the sampled error code and qualifying guards before "
+        "choosing a reporting branch. Separate transaction counts from internal command counts. "
+        "Do not generalize to subsequent or final transfers without evidence.",
     ),
     "connectivity": (
         "Trace a signal across instances",

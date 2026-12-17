@@ -80,7 +80,10 @@ def _assignment(row, rhs):
             continue
         if found is not None or any(start == stop for start, stop in indices):
             return None
-        found = tuple(_outer(tokens[start:stop]) for start, stop in indices), tokens[j]
+        # The scanner also tags delayed assignments and net initializers as
+        # "assign". Require the literal, undelayed statement for an alias.
+        direct = i >= 1 and tokens[i - 1] == "assign" and (i == 1 or tokens[i - 2] == ";")
+        found = tuple(_outer(tokens[start:stop]) for start, stop in indices), tokens[j], direct
     return found
 
 
@@ -94,6 +97,7 @@ class _Write:
     condition: str
     edge: str
     leading: tuple
+    direct: bool
 
     @property
     def guard(self):
@@ -112,7 +116,7 @@ def _write(row):
     site = _assignment(row, rhs)
     if not site or not rhs:
         return None
-    indices, op = site
+    indices, op, direct = site
     controls = row.get("controls") or ()
     events = [v for k, v in controls if k == "event"]
     target = row["target"]
@@ -136,7 +140,15 @@ def _write(row):
     if len(leading) + len(tests) > 1 and _contradiction(leading + tests):
         return None
     return _Write(
-        row["line"], row["name"], indices, op, _outer(rhs), _guard(tests), edge, tuple(leading)
+        row["line"],
+        row["name"],
+        indices,
+        op,
+        _outer(rhs),
+        _guard(tests),
+        edge,
+        tuple(leading),
+        direct and target == "assign" and not controls and not indices,
     )
 
 
@@ -164,7 +176,19 @@ def _trace(comb, state, definitions, captures, updates):
             yield alias, "input"
 
 
-def _finding(base, comb, state, trace, focus):
+def _alias(comb, state, drivers):
+    """A direct copy, in either direction, with no local writer of its source."""
+    if state.edge == "unknown":
+        return None
+    a, b = comb.indices[-1], state.indices[-1]
+    for lhs, rhs in ((a, b), (b, a)):
+        driver = drivers.get(lhs)
+        if driver and driver.rhs == rhs and IDENT.fullmatch(rhs) and rhs not in drivers:
+            return driver
+    return None
+
+
+def _finding(base, comb, state, trace, focus, alias):
     lines = {base.line, comb.line, state.line}
     sites = {(w.line, w.name) for w in (base, comb, state)}
     item = {
@@ -184,6 +208,25 @@ def _finding(base, comb, state, trace, focus):
     }
     if state.leading != comb.leading:
         item["state_requires"] = _guard(state.leading[: len(state.leading) - len(comb.leading)])
+    if alias:
+        # Driver facts do not prove equal widths, signedness or values.
+        # Keep the assignment mandatory, including for a reversed connection.
+        lines.add(alias.line)
+        sites.add((alias.line, alias.name))
+        item.update(
+            kind="mask_index_alias_check",
+            lines=sorted(lines),
+            trace=["alias " + alias.describe()],
+            check=(
+                "Direct assignment. Check widths, signedness, truncation and settled "
+                "pre-edge values before inferring a mismatch."
+            ),
+        )
+        if len(json.dumps(item)) > 1100:
+            # The index names are already present twice. Keep the direction
+            # and source line even when repeating long names would overflow.
+            side = "comb_index" if alias.name == item["comb_index"] else "state_index"
+            item["trace"] = [f"alias L{alias.line} drives {side}"]
     if len(json.dumps(item)) > 1100:
         return None
     for write, role in trace:
@@ -203,13 +246,18 @@ def _finding(base, comb, state, trace, focus):
     return None
 
 
-def analyze(rows, focus=()):
+def analyze(rows, focus=(), *, allow_alias=True):
     """Compare one module/file. Focus on line numbers or exact (line, driver) pairs."""
     focus = set(focus)
     bases, states, definitions, captures, updates = {}, {}, {}, {}, {}
-    overrides = []
+    overrides, drivers = [], {}
     for row in rows:
         w = _write(row)
+        # Count every site, even clipped, unsupported or partial writes. A
+        # sampled subset of a large module cannot establish a unique driver.
+        name = row["name"]
+        if allow_alias:
+            drivers[name] = w if w and w.direct and name not in drivers else None
         if not w:
             continue
         bit = _BIT.fullmatch(w.rhs)
@@ -228,7 +276,7 @@ def analyze(rows, focus=()):
             elif IDENT.match(w.rhs):
                 _unique(captures, (w.lhs, w.edge), w)
 
-    result = []
+    result, aliases = [], []
     for comb, value in overrides:
         base = bases.get(comb.name)
         if not base or base.line > comb.line:
@@ -240,8 +288,10 @@ def analyze(rows, focus=()):
         # Only the clocked write may have additional enclosing exclusions.
         if comb.leading and state.leading[-len(comb.leading) :] != comb.leading:
             continue
-        trace = _trace(comb, state, definitions, captures, updates)
-        item = _finding(base, comb, state, trace, focus)
+        alias = _alias(comb, state, drivers)
+        trace = () if alias else _trace(comb, state, definitions, captures, updates)
+        item = _finding(base, comb, state, trace, focus, alias)
         if item:
-            result.append(item)
-    return result
+            (aliases if alias else result).append(item)
+    # Callers return only the first one or two checks.
+    return result + aliases

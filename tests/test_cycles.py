@@ -135,6 +135,23 @@ endmodule
         self.assertTrue(result["coverage"]["partial"])
         self.assertEqual(self.snippet()["cycle_hint"]["line"], 7)
 
+    def test_hint_order_uses_distinguishing_module_words(self):
+        from cycles import _leads
+
+        names = ["filter_in", "filter_tx", "filter_rx", "filterTemp", "filter_crc"]
+        leads = {"signals": [{"module": m, "tier": "full"} for m in names]}
+        for word, expected in [
+            ("RX", "filter_rx"),
+            ("filterTemp", "filterTemp"),
+            ("校验CRC错误", "filter_crc"),
+            ("temp alarm", "filterTemp"),
+        ]:
+            self.assertEqual(_leads({"symptom": word}, leads)[0], expected)
+        for word in ["filter", "in filter", "preTX 0x00 64 ns", "RTX", "64 TX2"]:
+            self.assertEqual(_leads({"symptom": word}, leads), names[:4])
+        self.assertEqual(_leads({"module": "filter_in", "symptom": "TX"}, leads), ["filter_in"])
+        self.assertEqual([s["module"] for s in leads["signals"]], names)
+
     def test_trace_on_stdio(self):
         from mcp_bench import Stdio
 
@@ -158,3 +175,26 @@ endmodule
             d = c.call("cycle_trace", module="hopper", signal="saved")
             self.assertIn("E0", d["steps"][0]["timing"])
             self.assertEqual(d["steps"][0]["edge"], "posedge clk")
+
+    def test_hint_order_uses_distinct_local_terms_without_common_words(self):
+        from cycles import _leads
+
+        leads = {
+            "signals": [
+                {
+                    "module": "output_path_8",
+                    "signal": "err_o",
+                    "detail": "err_o <- parity_bad | stuck",
+                    "tier": "full",
+                },
+                {
+                    "module": "input_path_4",
+                    "signal": "err_o",
+                    "detail": "err_o <- overheat | stuck",
+                    "tier": "full",
+                },
+            ]
+        }
+        chosen = _leads({"symptom": "output high after overheat at cycle 8"}, leads)
+        self.assertEqual(chosen, ["input_path_4", "output_path_8"])
+        self.assertEqual(_leads({"symptom": "stuck output"}, leads)[0], "output_path_8")

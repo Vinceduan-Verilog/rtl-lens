@@ -1,6 +1,38 @@
-# RTL Lens 0.11.0 测试与复现
+# RTL Lens 0.12.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.12.0 错误写入与传播路径
+
+2026-12-17 在 Windows x86-64、Python 3.12.10、SQLite 3.49.1 上跑 `python -I -B selftest.py --all`。356 项中 352 项通过，4 项 Linux 专项跳过。[Ubuntu CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) 另跑完整自检、Linux 专项及托管索引。托管模式 17 个工具，预建库只读模式 11 个。
+
+### 可复现的公开检查
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_fault*.py' -v
+python3 -B -m unittest discover -s tests -p 'test_cycle*.py' -v
+python3 -I -B selftest.py --all
+```
+
+[接口测试](tests/test_faults.py)在真实索引上检查重名、过期、截断、超预算、同一窗口内多个寄存器、位选和复合写入。[状态编码](tests/test_fault_logic.py)与[位宽测试](tests/test_fault_width.py)检查同码多分支、否定条件、未知值和不完整的声明。[双模块测试](tests/test_cycles.py)覆盖提示的来源顺序。[操作示例](GUIDE.md#核对错误传播路径)可直接在命令行运行。
+
+### 另外的本地合成试验
+
+以下负载用于开发迭代，原始工作目录未随发布包分发。结果衡量静态候选覆盖和排序，不能据此推算模型定位新故障的准确率。
+
+- 预先冻结 7 个状态输出样例，Icarus Verilog 13.0 执行 32 次定向检查。6 个常规样例共 20 个写入行，其中 19 个有观测值。`fault_trace` 找到全部 20 行，19 个判断与预期一致，包含需返回 `unknown` 的表达式。第 7 个样例单独检测目的端位宽。第一轮将 `8'h11` 写入 4 位端口的结果判错。加入位宽检查后，3 个写入行全部与仿真一致。0.11.0 没有该工具。
+- 双模块镜像测试共 32 条中英文输入，交换声明顺序并改变领域词、数字和模块限定。在本版第一次集成中，`debug_start.fault_hint` 选对模块 27 次。对比模块名和局部表达式的特有词后选对 32 次。两轮常规 `signals` 首位都命中 27 次。没有将这组用例计为 32 个不同的故障。
+- 单模块 1,000,358 行，100 万条无关驱动，两个状态端口分别在索引排序的第 192 和 193 位。候选版一次 `full` 建库用时 36.53 秒，服务峰值工作集 64.48 MiB。冻结代码在相同 schema 7 索引上重新启动服务，限制一个逻辑处理器，连续跑 3 轮、每轮 31 次 stdio 请求。每轮 21 项检查均通过，查询进程累计峰值 22.99 MiB。
+
+| 百万驱动查询 | 第一轮 | 三轮中位数 |
+|---|---:|---:|
+| `fault_trace` 带观测值 | 60.28 ms | 31.12 ms |
+| `fault_trace` 不带观测值 | 27.03 ms | 26.71 ms |
+| `fault_trace` 无本地驱动 | 15.34 ms | 15.63 ms |
+| 状态写入行 `snippet` | 37.14 ms | 30.30 ms |
+| 中文错误现象 `debug_start` | 118.71 ms | 32.59 ms |
+
+同一进程复用缓存，响应时间不含模型推理。未在多十亿行真实工程或目标内网机器测量。
 
 ## 0.11.0 跨周期状态追踪
 

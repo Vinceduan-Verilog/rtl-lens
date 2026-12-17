@@ -500,6 +500,10 @@ class Reader:
             from cycles import trace
 
             result = trace(self, **kwargs)
+        elif tool == "fault_trace":
+            from faults import trace
+
+            result = trace(self, **kwargs)
         elif tool == "search_file":
             from source_search import search
 
@@ -526,6 +530,7 @@ class Reader:
 
         if tool in ("snippet", "debug_start"):
             from cycles import hint
+            from faults import hint as fault_hint
 
             try:
                 candidate = hint(self, tool, kwargs, result)
@@ -535,13 +540,29 @@ class Reader:
             if candidate:
                 field = "cycle_context" if candidate.get("outside_excerpt") else "cycle_hint"
                 result[field] = candidate
+            try:
+                fault = fault_hint(self, tool, kwargs, result)
+            except (OSError, ValueError):
+                fault = None
+            if fault:
+                result["fault_hint"] = fault
+                if tool == "debug_start" and not (result["signals"] or result["evidence"]):
+                    result["next"] = (
+                        "Inspect the sampled status writes with fault_trace and check the "
+                        "first failing observation. No direct symptom matches were found."
+                    )
         result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
         if result["freshness"]["status"] == "stale":
             result.pop("width_hint", None)
             result.pop("cycle_hint", None)
             result.pop("cycle_context", None)
+            result.pop("fault_hint", None)
             if tool == "cycle_trace":
                 result.update(steps=[], checks=[], status="stale")
+            if tool == "fault_trace":
+                result.update(routes=[], evidence=[], status="stale", partial=True)
+                result.pop("destination", None)
+                result.pop("write_lines", None)
             result["next"] = (
                 "Source metadata changed. Rebuild or refresh the index before relying on this answer."
             )

@@ -91,6 +91,7 @@ class _Scope:
         from cycle_compare import analyze
 
         rows = self._fetch()
+        complete = rows is not None
         if rows is None:
             rows = []
             keys = set()
@@ -112,7 +113,7 @@ class _Scope:
         # out the guard and bitmap writes when a unit is sparse.
         guard_names = set(pairs) | set(pairs.values())
         rows.sort(key=lambda row: (row["name"] not in guard_names, row["line"]))
-        return analyze([self.hydrate(r) for r in rows if r["detail"]], focus)
+        return analyze([self.hydrate(r) for r in rows if r["detail"]], focus, allow_alias=complete)
 
 
 def trace(reader, module, signal, depth=4, limit=12):
@@ -248,6 +249,87 @@ def _peer(reader, module):
     return None
 
 
+def _focused_modules(modules, args, signals):
+    """Prioritize specific module words for the smaller secondary hint budget."""
+    from debug_start import STOP
+
+    if len(modules) < 2:
+        return modules
+    words = re.findall(
+        r"(?<![a-zA-Z0-9_$])[a-zA-Z][a-zA-Z0-9_$]*",
+        args.get("symptom", "") + " " + args.get("terms", ""),
+    )
+    common = STOP | {
+        "input",
+        "output",
+        "clock",
+        "cycle",
+        "path",
+        "driver",
+        "signal",
+        "port",
+        "assign",
+        "reset",
+        "valid",
+        "ready",
+        "after",
+        "module",
+        "high",
+        "low",
+        "unknown",
+        "if",
+        "as",
+        "by",
+        "do",
+        "so",
+        "up",
+        "we",
+        "he",
+        "be",
+        "ok",
+        "rst",
+        "clk",
+        "data",
+        "address",
+        "status",
+        "code",
+        "fault",
+        "bus",
+        "logic",
+        "core",
+    }
+    named = {word.lower() for word in words if len(word) > 1} - common
+
+    def parts(name):
+        name = re.sub(r"([a-z])([A-Z])", r"\1_\2", name)
+        return set(re.split(r"[_$]", name.lower()))
+
+    tokens = {m: parts(m) for m in modules}
+    context = {m: set() for m in modules}
+    for s in signals:
+        module = s.get("module") or s.get("scope")
+        if module not in context or s.get("tier") != "full":
+            continue
+        for identifier in IDENT.findall(s.get("detail", "") + " " + s.get("signal", "")):
+            context[module].update(parts(identifier))
+            context[module].add(identifier.lower())
+
+    def unique_matches(fields):
+        matches = set.union(*fields.values()) & named
+        return {w for w in matches if sum(w in v for v in fields.values()) == 1}
+
+    in_name = unique_matches(tokens)
+    in_scope = unique_matches(context)
+    return sorted(
+        modules,
+        key=lambda m: (
+            m.lower() not in named,
+            -len(tokens[m] & in_name),
+            -len(context[m] & in_scope),
+        ),
+    )
+
+
 def _leads(args, result):
     if args.get("module"):
         return [args["module"]]
@@ -256,7 +338,8 @@ def _leads(args, result):
         for s in result.get("signals", [])
         if s.get("tier") == "full"
     )
-    return [name for name in leads if name][:4]
+    names = [name for name in leads if name]
+    return _focused_modules(names, args, result.get("signals", []))[:4]
 
 
 def hint(reader, tool, args, result):
@@ -276,6 +359,7 @@ def hint(reader, tool, args, result):
             leads.append(peer[0])
         else:
             peer = None
+    weak = None
     for module in leads:
         defs = _definitions(reader, module)
         if len(defs) != 1 or defs[0]["tier"] != "full":
@@ -316,4 +400,12 @@ def hint(reader, tool, args, result):
                 missing = sorted(set(check["lines"]) - excerpt)
                 if missing:
                     item["outside_excerpt"] = missing
+            if item["kind"] == "mask_index_alias_check":
+                item["basis"] = (
+                    "Possible direct alias. Compare widths, signedness and active drivers "
+                    "before inferring different indices."
+                )
+                weak = weak or item
+                continue
             return item
+    return weak
