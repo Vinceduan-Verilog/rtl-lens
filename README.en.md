@@ -8,11 +8,17 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.16.0
+
+Call `transaction_at(time="22")` with the first observed failure time in the capture's own units. No signal name, slot or transaction ID is required. Follow `next_call` during indexing and local replay, then inspect the original rows. An earlier mismatch retired by the target time can rank ahead of a closer read. Check the actual consumer before assigning a cause.
+
+Use `--capture` with a completed sampled text or JSONL log. To resume after restarting, add `--snapshot-dir` with a trusted local directory. Snapshots can contain payloads and addresses. They are compressed and unencrypted. The default keeps state in memory. Schema 7 indexes remain compatible. See the [working example](dev/ownership/README.md#start-with-the-failure-time) and [restart benchmark](dev/checkpoint_bench.md).
+
 ## Version 0.15.0
 
 Follow transactions across large, completed text and JSONL captures. In MCP, follow the top-level `next_call` on the same connection until `scan.complete` or a hard stop. Counts are cumulative. The last timestamp can span windows. A repeated request reuses the current prefix. Use `witness.next_call` for the original replay row and `assertion_check(from_line=...)` for a local check.
 
-Each segment covers up to 8 MiB or 120,000 physical lines. Request 1 to 8 per call. The CLI supports `--scan-all` to follow continuations in one process. Checkpoints are memory-only. Restart after changing the capture. Existing schema 7 indexes work unchanged. See [examples](dev/ownership/README.md) and the [large log benchmark](dev/transaction_bench.md).
+Each segment covers up to 8 MiB or 120,000 physical lines. Request 1 to 8 per call. The CLI supports `--scan-all` to follow continuations in one process. Cursors are local to each connection. Restart after changing the capture. Existing schema 7 indexes work unchanged. See [examples](dev/ownership/README.md) and the [large log benchmark](dev/transaction_bench.md).
 
 ## Version 0.14.0
 
@@ -179,7 +185,7 @@ Filelist entries are relative to the project root by default. Pass `--paths list
 | Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
 | Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
 
-Managed mode exposes **17 tools** by default, 18 with VCD or 20 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+Managed mode exposes **17 tools** by default, 18 with VCD or 21 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
 
 - **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.

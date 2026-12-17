@@ -29,6 +29,7 @@ OBSERVATION = {}
 TITLES = {
     "trace_events": "Read measured waveform changes or log events",
     "transaction_trace": "Reconstruct ownership and data returns across clock samples",
+    "transaction_at": "Find transaction evidence near a measured error time",
     "assertion_check": "Test a same-sample invariant against logged events",
     "overview": "Inspect design and coverage",
     "debug_start": "Investigate a symptom",
@@ -51,6 +52,7 @@ TITLES = {
 OUTPUT = {
     "trace_events": {"status": "string", "rows": "array"},
     "transaction_trace": {"status": "string", "counts": "object", "examples": "object"},
+    "transaction_at": {"status": "string", "candidates": "array"},
     "assertion_check": {"status": "string", "counterexamples": "array"},
     "overview": {"coverage": "object"},
     "find": {"items": "array"},
@@ -168,6 +170,26 @@ register(
             "description": "Optional inline replacement rules, never a path. Separate by semicolons or newlines. Example: REQ accept has=tag slot=idx stream=lane id=tag; ACK retire if=done slot=saved stream=lane. Use word[index] only for packed bits.",
         },
     },
+    observation=True,
+)
+register(
+    "transaction_at",
+    "Given the measured error time alone, find nearby transactions, failed replays and "
+    "accepted owners. Use raw capture units. Follow next_call while indexing or seeking. "
+    "When found, check candidates and their consumer. The closest fault may be unrelated. "
+    "Uses the active mapping or the operator's configured map.",
+    dict(
+        time=dict(
+            STR, maxLength=51, description="Nonnegative decimal time, as recorded, without units."
+        ),
+        slot=OBSERVATION["transaction_trace"]["inputSchema"]["properties"]["slot"],
+        limit={"type": "integer", "minimum": 1, "maximum": 6},
+        cursor=dict(
+            STR, maxLength=32, description="Use the complete next_call on this same connection."
+        ),
+        segments=OBSERVATION["transaction_trace"]["inputSchema"]["properties"]["segments"],
+    ),
+    required=("time",),
     observation=True,
 )
 register(
@@ -408,7 +430,7 @@ EXTRA["search_file"]["inputSchema"].update(
     }
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.15.0"}
+INFO = {"name": "rtl-lens", "version": "0.16.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
@@ -553,7 +575,9 @@ def read_query(reader, name, args):
     return out
 
 
-def attach(reader, path, event_map=None):
+def attach(reader, path, event_map=None, snapshot_dir=None):
+    if snapshot_dir is not None and path is None:
+        raise ValueError("--snapshot-dir requires --capture")
     if path is not None:
         from evidence import Source
 
@@ -562,6 +586,10 @@ def attach(reader, path, event_map=None):
             from transaction_trace import load_map
 
             source.event_rules = load_map(source, event_map)
+        if snapshot_dir is not None:
+            from snapshot_store import Store
+
+            source.store = Store(source, snapshot_dir)
         reader.capture = source
     elif event_map is not None:
         raise ValueError("--event-map requires --capture")
@@ -578,6 +606,10 @@ def _observation(capture, name, args):
         from transaction_trace import trace
 
         result = trace(capture, **args)
+    elif name == "transaction_at":
+        from transaction_at import lookup
+
+        result = lookup(capture, **args)
     else:
         from sample_check import check
 
@@ -614,7 +646,7 @@ def invoke(reader, name, args):
         )
         if capture.summary()["format"] != "vcd":
             out["capture"]["next"] += (
-                " Use transaction_trace for ownership, retirement and early replay."
+                " Use transaction_at(time=...) for measured errors, transaction_trace for global accounting."
             )
             if hasattr(capture, "event_rules"):
                 out["capture"]["event_map"] = "configured"
@@ -883,14 +915,24 @@ def start(args):
 
         project = Project(args)
         try:
-            attach(project, getattr(args, "capture", None), getattr(args, "event_map", None))
+            attach(
+                project,
+                getattr(args, "capture", None),
+                getattr(args, "event_map", None),
+                getattr(args, "snapshot_dir", None),
+            )
             serve(project, args.debug_budget)
         finally:
             project.close()
         return
     reader = Reader(args.db)
     try:
-        attach(reader, getattr(args, "capture", None), getattr(args, "event_map", None))
+        attach(
+            reader,
+            getattr(args, "capture", None),
+            getattr(args, "event_map", None),
+            getattr(args, "snapshot_dir", None),
+        )
         serve(reader, args.debug_budget)
     finally:
         reader.db.close()

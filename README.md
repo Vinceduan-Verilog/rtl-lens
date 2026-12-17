@@ -8,6 +8,14 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.16.0 从异常时间找到相关事务
+
+只知道报错时刻，也能让 Claude Code 先找出相关事务。启动服务时用 `--capture` 指定写完的文本或 JSONL 日志。若希望下次启动接着查，加上 `--snapshot-dir` 和一个仅自己可访问的本地目录。默认只用内存。沿用 schema 7，升级后重启服务即可。
+
+> 在 22 ns 第一次读到错误数据。请调用 transaction_at(time="22")，按 next_call 继续到有结果。优先检查报错前已经退役且重放值与返回值不同的事务。回查原始行，区分先前写入、实际重放和下游消费，并指出还缺什么证据。
+
+[随包样例](dev/ownership/README.md#start-with-the-failure-time)中，工具把 22 ns 的退役关联到 20 ns 的重放和 21 ns 的返回。距离最近的事件未必是根因。首次使用仍需从头建立事务状态。详见[启用快照与按时间查询](GUIDE.md#从异常时间定位事务)和[跨进程基准](dev/checkpoint_bench.md)。
+
 ## 0.15.0 分段追踪超大仿真日志
 
 当一笔事务的请求和返回相隔几十万行时，`transaction_trace` 现在可以接着上一段扫描。跨段保留在途事务、各拍数据和未结束的采样沿。重复查询与常用分类分页可复用结果。看到早重放时，模型可以直接跳回原始行，在附近检查断言。
@@ -16,7 +24,7 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 > 从已挂载的仿真日志追踪第一笔错误数据。先确认采样字段，再调用 transaction_trace。按顶层 next_call 继续扫描，直到 scan.complete 或遇到无法继续的缺口。计数是累计值。用 witness.next_call 回到原始证据，核对真正的写入和消费时刻。说明还有哪些记录没覆盖。
 
-每段最多 8 MiB 或 120,000 行，默认每次一段。游标与快照只存在于当前 MCP 连接，日志变动后需重新绑定。CLI 可用 `--scan-all` 在同一进程扫完。沿用 schema 7，更新并重启服务即可。见[续扫说明](GUIDE.md#分段扫描大日志)和[可复现基准](dev/transaction_bench.md)。
+每段最多 8 MiB 或 120,000 行，默认每次一段。游标仅在当前 MCP 连接内有效，日志变动后需重新绑定。CLI 可用 `--scan-all` 在同一进程扫完。沿用 schema 7，更新并重启服务即可。见[续扫说明](GUIDE.md#分段扫描大日志)和[可复现基准](dev/transaction_bench.md)。
 
 ## 0.14.0 跨周期追踪同一槽位的多笔事务
 
@@ -168,7 +176,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 | monitor 连到了哪里？谁设置了配置项？ | `full` | `uvm`，可查 `connect`、`config_set`、`config_get`、`create` 等 |
 | 哪个脚本可能生成了这份 RTL？ | 模块定义与脚本索引 | `origin`、`scripts`，关联文件清单和 Ruby / Perl 读写线索 |
 
-托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 20 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
+托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 21 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
 0.9.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 74.02 ms。顶层从 `map` 升到 `full` 用时 54.56 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 

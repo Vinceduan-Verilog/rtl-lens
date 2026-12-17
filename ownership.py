@@ -83,6 +83,9 @@ class Ledger:
     replay order when responses arrive out of order.
     """
 
+    # Only attached to a local replay. Keep normal checkpoints observer-free.
+    observer = None
+
     def __init__(self, slot=None, limit=4, category=None, offset=0, retain=0):
         if category is not None and category not in CATEGORIES:
             raise ValueError("Unknown transaction category.")
@@ -150,6 +153,8 @@ class Ledger:
             self.issue_examples.append(item)
 
     def _report(self, category, item):
+        if self.observer and category in ("overlap", "retire_with_survivor", "replay_early"):
+            self.observer.event(category, item["owner"], item)
         if self._selected(item["slot"]):
             self.counts[category] += 1
             n = self.counts[category]
@@ -182,6 +187,8 @@ class Ledger:
             return
         _pop(self._order, tx.stream)
         tx.record["retire"] = _point(event)
+        if self.observer:
+            self.observer.event("retire", tx.record, tx.record["retire"])
         del self._owners[tx.slot][tx]
         if not self._owners[tx.slot]:
             del self._owners[tx.slot]
@@ -226,6 +233,8 @@ class Ledger:
             pick = _pop(self._pending, slot)
             self._picks -= 1
         tx = _Request(event, pick)
+        if self.observer:
+            self.observer.event("accept", tx.record, tx.record["accept"])
         self._bus[tx.id].append(tx)
         self._owed += 1
         self.counts["bus_end"] += self._selected(slot)
@@ -271,6 +280,8 @@ class Ledger:
         tx.returned += 1
         point = _beat(event, tx.returned)
         tx.record.setdefault("return", point)
+        if self.observer:
+            self.observer.event("return", tx.record, point)
         if not self._halted:
             key = tx.slot, tx.returned
             # No observed total order between simultaneous same-location writes.
@@ -334,6 +345,8 @@ class Ledger:
             self._beats += 1
         else:
             self._issue("replay_overrun", event)
+        if self.observer:
+            self.observer.event("replay", tx.record, item)
         if point["last"]:
             _pop(self._replays, tx.stream)
 

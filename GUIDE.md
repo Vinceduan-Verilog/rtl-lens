@@ -1,10 +1,10 @@
-# RTL Lens 0.15.0 使用指南
+# RTL Lens 0.16.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 20 个。0.14.0 新增 `transaction_trace`，升级时可沿用格式 7 的数据库。重启服务，若客户端有工具白名单，请加入这个工具。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 21 个。只读预建库分别为 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 15 个。0.16.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
 ## Linux 快速开始
 
@@ -349,6 +349,49 @@ python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=a
 
 [英文示例](dev/ownership/README.md)给出可直接运行的单拍与多拍命令、日志格式、`--event-map` 字段映射、证据分页和状态上限。以下示例使用的 `sample.txt` 只记录分配时的信号，跨周期示例另用 `transactions.txt`。
 
+### 从异常时间定位事务
+
+在 Claude Code 中可以直接描述“22 ns 消费端报错，找出可能传错数据的事务，给我原始行”。不需要提供信号、槽号或 ID。服务需要已完成的单时钟文本或 JSONL 采样，时间有序，单位一致。标准事件见[日志示例](dev/ownership/transactions.txt)。若日志字段不同，请在启动时传 `--event-map`，参考[映射样例](dev/ownership/fields.map)。普通报错文本和 VCD 缺少重建这些事务所需的采样信息。
+
+在仓库根目录执行下面的例子。两次 `query` 分属不同进程。第一条扫描日志并保存状态，第二条直接按时间查询。
+
+```bash
+umask 077
+W="$(mktemp -d)"
+DB="$W/slots.db"
+LOG=dev/ownership/transactions.txt
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db "$DB"
+python3 -IB lens.py query --db "$DB" --capture "$LOG" --snapshot-dir "$W/state" \
+  --scan-all transaction_trace
+python3 -IB lens.py query --db "$DB" --capture "$LOG" --snapshot-dir "$W/state" \
+  --scan-all transaction_at time=22 limit=1
+```
+
+应看到 `scan.snapshot.restored=true`。槽 2 上 ID 4 的请求在第 10 行接受，第 13 行于 20 ns 重放了前一笔的 `0x7b`，本笔数据 `0x42` 到第 14 行才返回。22 ns 已观察到退役。把查询时刻改成 21，`retired_by_time` 应变为 `false`。这份日志没有记录下游实际消费，无法单凭退役证明它读到了错误数据。
+
+在 MCP 中按以下顺序检查。
+
+1. 调用 `transaction_at(time="22")`。用原单位的非负十进制字符串，不带单位或指数，最多 32 位整数和 18 位小数。`limit` 默认为 4，范围 1 至 6。可用 `slot` 缩小候选范围。该筛选不会改变主扫描的计数。使用当前的字段映射，首次调用时使用启动配置或标准字段。
+2. 没有可用状态时从文件开头建立事务关系。`indexing` 表示继续建立进度，`seeking` 表示在局部窗口回放。两种状态都按顶层 `next_call` 原样继续。`segments` 控制每次主扫描的段数，范围 1 至 8。每次局部回放最多读四个窗口。CLI 加 `--scan-all` 会自动跟随续查，按时间查到候选时可能尚未扫完整份日志。
+3. `found` 时优先核对 `candidates`。同为已证实的异常重放，优先显示报错时已经退役且数据不符的事务，再看时刻距离。`relation` 区分事件发生在目标之前、同刻或之后。晚到的返回可以证实此前早读。按 `next_call` 或 `witness.next_call` 用 `trace_events` 打开原始行，核对数据、拍号和消费路径。
+4. `no_match` 只说明当前范围没有匹配候选。检查 `range`、`partial`、`warnings` 和 `window`，注意时间越界、空日志或截断。若未扫到末尾，或匹配返回在局部窗口之外，用 `transaction_trace` 续扫并复核全局证据。`scan.cache_hit` 表示复用主扫描进度，`window.cache_hit` 表示复用本进程本进度下最近缓存的时间查询结果，最多缓存 8 组。
+
+### 重启后恢复快照
+
+给 `register_claude.py`、`serve` 或 `query` 同时传 `--capture` 和 `--snapshot-dir`。例如沿用上面的演示工程，先预览托管服务的注册命令，确认目录和日志适合当前模型后再按需注册。
+
+```bash
+python3 -IB register_claude.py --dry-run --root dev/ownership --source slots.sv --db "$DB" \
+  --capture "$LOG" --snapshot-dir "$W/state"
+```
+
+- 默认不落盘。请使用可信、个人专用的本地目录，Linux 上建议权限 0700。快照包含地址、数据和事件证据，经过压缩，未加密。按原日志权限管理，服务停止后可清理专用目录。不同日志会分别占用空间。模型不能通过工具参数指定目录。
+- 每次成功推进主扫描后尝试原子替换该日志的快照。重连后直接调用 `transaction_at` 或不带游标的 `transaction_trace`。恢复到中间进度时沿新的 `next_call` 继续。旧游标不能跨连接使用。带 `slot` 的主扫描、内联映射、额外的深分页窗口以及遇到硬错误的扫描不会写入快照。
+- 查看 `scan.snapshot` 中的 `status` 和 `restored`。`saved` 表示已保存，`restored` 表示从盘上恢复。写入遇到锁竞争、空间问题或已有更新进度时可能显示 `busy`、`unavailable` 或 `newer_on_disk`。内存中的查询仍可继续。快照正文上限 32 MiB，其中稀疏时间索引最多 12 MiB、4,096 个检查点。队列过深会降低采样密度，必要时回到更早位置扫描。
+- 服务核对快照格式、校验和、日志身份及大小、时间戳、字段映射和扫描参数。额外抽查日志开头、中间和末尾各最多 64 KiB，不计算整份日志的哈希。请只绑定不会再改写的文件。若日志发生变化，重启并重新绑定。旧状态损坏或不匹配时会重新扫描，`previous` 可能为 `invalid` 或 `changed`。如怀疑原文件被原地替换且元数据没有变化，换用新目录强制重建。
+
+用[重启基准](dev/checkpoint_bench.md)复现分段退出、重启续扫和直接查时间。
+
 ### 分段扫描大日志
 
 `transaction_trace` 适用于已经写完的文本和 JSONL。先保证日志从已知空闲或复位状态开始，完整记录同一时钟域的握手。跨时钟事件应分开核对。VCD 仍只适合查询变化。
@@ -359,7 +402,7 @@ python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=a
 4. `scan.complete=true` 表示已读到文件末尾。此时仍需检查 `partial`、`issues`、未知值和通道是否齐全。`complete=false` 且 `resumable=false` 表示此次扫描已停止，不能据此排除后续故障。遇到乱序、混合单位、坏行或状态超限，请按告警定位缺口。`stale` 表示源文件变化，已丢弃快照，需重新启动并绑定。
 5. 优先按 `witness.next_call` 查看重放原始行。`trace_events(from_line=...)` 和 `assertion_check(from_line=...)` 可从已扫描范围内的绝对行号开始，最多向后读取一个窗口。不能同时用 `tail=true`。原文页满时会提前停下，`matched` 为下界。断言仍检查整个选定窗口。局部检查通过只适用于该窗口。
 
-同一连接只保留一份内存快照，断开后消失，不产生磁盘缓存。每次复用会复核文件身份、大小和时间戳。改变 `slot` 或字段映射会从头开始。每类保留前 1,024 个例子，深分页可另留一组从请求偏移开始的 1,024 个例子。超出范围可能重新扫描，请看 `scan.cache_hit`、`scan.complete` 和 `next_call`。同一进度最多保留 16 个分页视图的游标，推进后其它旧游标失效。稀疏行号表最多记录 1,048,576 段。
+同一连接只保留一份活动扫描，默认断开后消失。每次复用会复核文件身份、大小和时间戳。改变 `slot` 或字段映射会从头开始。每类保留前 1,024 个例子，深分页可另留一组从请求偏移开始的 1,024 个例子。超出范围可能重新扫描，请看 `scan.cache_hit`、`scan.complete` 和 `next_call`。同一进度最多保留 16 个分页视图的游标，推进后其它旧游标失效。稀疏行号表最多记录 1,048,576 段。
 
 CLI 调用各自启动新进程。加 `--scan-all` 会在本进程连续推进到末尾或明确的停止点。按行查询时会先用同样的映射扫描至目标行，重复探索优先使用常驻 MCP。以下命令从仓库或 ZIP 根目录执行。
 
@@ -515,4 +558,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.15.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.16.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

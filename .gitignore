@@ -27,6 +27,8 @@ dist/
 *.sqlite3
 *.sqlite3-*
 *.rtl-lock
+*.rls
+.rtl-lens-*.tmp
 *.log
 rtl_mcp_*/
 rtl-many-*/

@@ -198,6 +198,9 @@ class _Samples:
         self.unknown = Counter()
         self.channels = Counter()
         self.work = 0
+        self.first = self.mark = None
+        self.rows = 0
+        self._pending_unknown = Counter()
 
     def commit(self):
         if self.events and not self.ledger.stopped:
@@ -211,14 +214,21 @@ class _Samples:
             self.events = []
 
     def visit(self, row):
+        mark = self.mark is not None and self.rows % 1024 == 0
         try:
             events = list(
-                _translate(row["text"], row["line"], self.is_json, self.rules, self.unknown)
+                _translate(
+                    row["text"],
+                    row["line"],
+                    self.is_json,
+                    self.rules,
+                    self._pending_unknown if mark else self.unknown,
+                )
             )
-            self.work += 1 + len(events)
-            if self.work > _MAX_WORK:
+            if self.work + 1 + len(events) > _MAX_WORK:
                 raise ValueError("Translation budget reached")
             if not events:
+                self.work += 1
                 self.unmapped += 1
                 return
             if not row["time"]:
@@ -226,6 +236,15 @@ class _Samples:
             tick = Decimal(row["time"])
             if self.tick is not None and tick < self.tick:
                 raise ValueError("Out-of-order time. Provide one ordered clock domain")
+            if mark:
+                self.mark(row)
+                if self._pending_unknown:
+                    self.unknown.update(self._pending_unknown)
+                    self._pending_unknown.clear()
+            self.work += 1 + len(events)
+            if self.first is None:
+                self.first = row["time"]
+            self.rows += 1
             if self.tick != tick:
                 self.commit()
                 if self.ledger.stopped:

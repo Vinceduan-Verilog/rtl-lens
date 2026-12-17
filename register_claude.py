@@ -82,6 +82,8 @@ def _build(args):
         command.extend(["--paths", args.paths])
     if args.event_map is not None and args.capture is None:
         raise ValueError("--event-map requires --capture")
+    if args.snapshot_dir is not None and args.capture is None:
+        raise ValueError("--snapshot-dir requires --capture")
     if args.capture is not None:
         # Bind a single explicit file. Claude can re-open this path on a future start.
         from evidence import Source
@@ -98,6 +100,12 @@ def _build(args):
             config = args.event_map.expanduser()
             load_map(source, config)
             command.extend(["--event-map", str(config.resolve(strict=True))])
+        if args.snapshot_dir is not None:
+            from snapshot_store import directory
+
+            if source.summary()["format"] == "vcd":
+                raise ValueError("Snapshots require a sampled text or JSONL log")
+            command.extend(["--snapshot-dir", str(directory(args.snapshot_dir))])
     if args.no_uvm_auto:
         command.append("--no-uvm-auto")
     if args.auto_refresh:
@@ -116,6 +124,9 @@ def _build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--snapshot-dir", type=Path, help="Private directory for transaction checkpoints"
+    )
     parser.add_argument(
         "--event-map", type=Path, help="Operator-selected field mapping for a sampled log"
     )

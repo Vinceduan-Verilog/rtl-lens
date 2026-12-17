@@ -112,9 +112,28 @@ Conflicting event labels or duplicate event fields stop the scan. Use `event=RES
 
 In MCP, start with `transaction_trace(segments=1)` and follow the top-level `next_call` until `scan.complete` or a hard stop. Use 1 to 8 segments per call. Counts describe the entire processed prefix. Never sum them across responses. An unconfirmed replay can become an early replay after the matching beat arrives. The last timestamp stays buffered until a later event or EOF. A retry of the last cursor does not advance twice.
 
-Repeated queries reuse the current scan. Changing slot or mapping replaces it. Each category retains the first 1,024 examples. A deep request can start a new scan with an additional 1,024 examples at that offset. Check `scan.cache_hit` and progress. A checkpoint retains at most 16 cursor views. Advancing one invalidates the other views. Checkpoints disappear with the process.
+Repeated queries reuse the current scan. Changing slot or mapping replaces it. Each category retains the first 1,024 examples. A deep request can start a new scan with an additional 1,024 examples at that offset. Check `scan.cache_hit` and progress. A checkpoint retains at most 16 cursor views. Advancing one invalidates the other views. All cursors expire when the process exits.
 
 Follow the nested `witness.next_call` to see the exact replay record. `trace_events` and `assertion_check` accept `from_line` within the scanned prefix, with no tail mode. They read at most one forward window. A full context page stops early and reports a lower bound on matches. A predicate still scans its window. The CLI can follow windows locally with `query --scan-all`. For a repeatable test with a large capture see [the benchmark](../transaction_bench.md).
+
+## Start with the failure time
+
+From the same shell, persist the global scan and ask a new process about 22 ns. You can also run the second command first. A cold lookup reconstructs ownership from the beginning until the target has been covered or the scanner stops.
+
+```bash
+python3 -IB lens.py query --db "$DB" --capture "$LOG" --snapshot-dir "$W/state" \
+  --scan-all transaction_trace
+python3 -IB lens.py query --db "$DB" --capture "$LOG" --snapshot-dir "$W/state" \
+  --scan-all transaction_at time=22 limit=1
+```
+
+The top candidate is the replay on line 13 at 20 ns. It matches the previous owner's value. The current owner received a different value at 21 ns. Retirement is visible by 22 ns. Verify downstream consumption separately.
+
+In MCP, call `transaction_at(time="22")` with a nonnegative decimal string in the log's units. Limit results with `slot` or `limit` (1 to 6). While `status` is `indexing` or `seeking`, follow the full `next_call`. On `found`, use the supplied `trace_events` call for original rows. A later return may confirm a replay. A retired mismatch can outrank a closer read. Review `partial`, `range`, `window` and warnings. A local search can miss distant events. Use `transaction_trace` for global accounting.
+
+Both tools work in memory by default. To persist across sessions, set `--snapshot-dir` at launch with an operator-controlled local directory. Files contain sensitive data in compressed, unencrypted form. Use permissions 0700 on Linux. The server checks file identity, metadata, three samples of up to 64 KiB, mapping, limits, format and snapshot checksum. It assumes an immutable capture. Use a fresh directory if in doubt. Unusable snapshots lead to a fresh scan. The on-disk body is capped at 32 MiB per capture, including up to 12 MiB of sparse time checkpoints. Deep queues can reduce checkpoint density.
+
+After restarting, call `transaction_trace` without a cursor or ask directly by time. Inspect `scan.snapshot.restored` and use the new continuation if needed. For persistence, use the canonical format or `--event-map` and keep the global scan unfiltered. Slot-filtered scans, deep-offset scans, inline rules and hard stops skip saving. See the [three-process benchmark](../checkpoint_bench.md).
 
 ## Coverage and safety
 

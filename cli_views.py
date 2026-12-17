@@ -56,8 +56,22 @@ def _query_capture(reader, name, options, scan_all):
 
     # Continuations live in a server process. A CLI invocation must advance
     # its own checkpoints, never print a cursor that cannot be used again.
-    if name == "transaction_trace" and isinstance(options, dict) and "cursor" in options:
+    if (
+        name in ("transaction_trace", "transaction_at")
+        and isinstance(options, dict)
+        and "cursor" in options
+    ):
         raise ValueError("Cursors require the same MCP session. Use query --scan-all.")
+    if name == "transaction_at":
+        result = protocol.invoke(reader, name, options)
+        while result.get("status") in ("indexing", "seeking") and result.get("next_call"):
+            if not scan_all:
+                result.pop("next_call")
+                result["scan"]["resumable"] = False
+                result["warnings"] = ["Prefix only. Rerun this local query with --scan-all."]
+                break
+            result = protocol.invoke(reader, name, result["next_call"]["arguments"])
+        return result
     line = options.get("from_line") if isinstance(options, dict) else None
     anchored = name in ("trace_events", "assertion_check") and line is not None
     if scan_all and name != "transaction_trace" and not anchored:
@@ -101,7 +115,12 @@ def query(args):
     options = _options(args.arguments, tools[args.tool]["inputSchema"]["properties"])
     reader = Reader(args.db)
     with closing(reader.db):
-        protocol.attach(reader, getattr(args, "capture", None), getattr(args, "event_map", None))
+        protocol.attach(
+            reader,
+            getattr(args, "capture", None),
+            getattr(args, "event_map", None),
+            getattr(args, "snapshot_dir", None),
+        )
         result = _query_capture(reader, args.tool, options, getattr(args, "scan_all", False))
     if (
         not args.json

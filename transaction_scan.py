@@ -13,6 +13,7 @@ _MAX_SEGMENTS = 1 << 20
 
 def stale(capture):
     capture.transaction_scan = None
+    capture.focus_search = None
     return dict(
         status="stale",
         partial=True,
@@ -44,6 +45,10 @@ class Scan:
         # Sparse absolute positions. At most 16 MiB for both arrays combined.
         self.lines = array("Q")
         self.offsets = array("Q")
+        self.ranges = []
+        self.bank = None
+        self.snapshot = None
+        self.focus_cache = {}
 
     def accepts(self, slot, source, rules, view):
         return (
@@ -76,15 +81,28 @@ class Scan:
         return self.offsets[pos], self.lines[pos]
 
     def advance(self, capture, segments):
+        from time_bank import TimeBank
+
         stream = self.stream
+        if self.bank is None:
+            self.bank = TimeBank()
         self.views.clear()
+        self.focus_cache.clear()
+        capture.focus_search = None
         for _ in range(segments):
             stream.work = 0
-            raw = capture.segment(self.byte, self.line, stream.visit, self.unit)
+            stream.first = None
+            stream.rows = 0
+            stream.mark = lambda row: self.bank.add(self, row)
+            try:
+                raw = capture.segment(self.byte, self.line, stream.visit, self.unit)
+            finally:
+                stream.mark = None
             if raw["status"] == "stale":
                 return False
             self.lines.append(self.line)
             self.offsets.append(self.byte)
+            self.ranges.append((stream.first, stream.time if stream.first is not None else None))
             before = self.byte
             self.byte, self.line, self.unit = raw["byte"], raw["line"], raw["unit"]
             self.warnings.extend(raw["warnings"])
@@ -103,7 +121,7 @@ class Scan:
         return True
 
     def progress(self, capture, cache_hit):
-        return dict(
+        info = dict(
             complete=self.complete,
             resumable=self.resumable,
             cache_hit=cache_hit,
@@ -113,6 +131,9 @@ class Scan:
             total_bytes=capture.summary()["bytes"],
             buffered_time=self.stream.time if self.resumable and self.stream.events else None,
         )
+        if self.snapshot is not None:
+            info["snapshot"] = self.snapshot.copy()
+        return info
 
 
 def resume(capture, cursor, segments, slot, rules, source, view):
@@ -134,18 +155,34 @@ def resume(capture, cursor, segments, slot, rules, source, view):
     elif current is not None and current.accepts(slot, source, rules, view):
         return current, view, True
     else:
+        store = getattr(capture, "store", None)
+        if store and slot is None and source != "inline":
+            saved = store.load(capture)
+            if saved and saved.accepts(slot, source, rules, view):
+                if not capture.fresh():
+                    return None
+                capture.transaction_scan = saved
+                return saved, view, True
         current = Scan(capture.summary()["format"], rules, source, slot, view)
 
     # An exception during translation must never publish a half-advanced state.
     capture.transaction_scan = None
     if not current.advance(capture, segments):
         return None
+    store = getattr(capture, "store", None)
+    if store:
+        store.save(current)
+        if not capture.fresh():
+            return None
     capture.transaction_scan = current
     return current, view, False
 
 
 def events(capture, from_line, assertion=False, **options):
     scan = getattr(capture, "transaction_scan", None)
+    if scan is None and getattr(capture, "store", None):
+        scan = capture.store.load(capture)
+        capture.transaction_scan = scan
     if scan is None or options.get("tail"):
         raise ValueError(
             "from_line requires a previous transaction_trace on this connection and no tail"
