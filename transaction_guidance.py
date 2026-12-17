@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from transaction_chain import chain
+from transaction_edges import enrich, standalone
 from transaction_proof import proof
 from transaction_trace import _size
 
@@ -21,15 +22,20 @@ def _portable(value):
     return value
 
 
-def verified_chain(capture, claims=None, **options):
+def verified_chain(capture, claims=None, clock_line=None, **options):
     """Keep query-specific verdicts out of the shared chain cache."""
     out = chain(capture, **options)
     if out["status"] in ("indexing", "seeking"):
         if claims:
             out["next_call"]["arguments"]["claims"] = _portable(claims)
+        if clock_line is not None:
+            out["next_call"]["arguments"]["clock_line"] = clock_line
         return out
     if out["status"] == "stale":
         return out
+    if clock_line is not None:
+        return _portable(standalone(capture, out, clock_line))
+    enrich(out)
     out["proof"] = proof(out, claims)
     out = _portable(out)
     if _size(out) > 13900:
@@ -44,6 +50,12 @@ def verified_chain(capture, claims=None, **options):
     if _size(out) > 13900:
         out["proof"].pop("events", None)
         out["truncated"] = True
+    for field in ("ownership_lifecycle", "edge_semantics", "clock_crossing"):
+        if _size(out) <= 13900:
+            break
+        if field in out:
+            out.pop(field)
+            out.setdefault("omitted", []).append(field)
     return out
 
 
@@ -127,11 +139,15 @@ def _digest(result, detailed):
         packet["gaps"] = result.get("gaps", result.get("warnings", []))[:2]
         return packet
     audit = proof(result)
+    enrich(result)
     packet.update(
         scope="One selected replay. The first global anomalies can involve other requests.",
         time_unit=result["time_unit"],
         first=_first(result),
         steps=list(_steps(result)),
+        ownership_lifecycle=result["ownership_lifecycle"],
+        edge_semantics=result["edge_semantics"],
+        clock_crossing=result["clock_crossing"],
         requests=audit["requests"],
         links=audit["links"],
         consume_observed=result["consume_observed"],
@@ -220,6 +236,9 @@ def attach_evidence(capture, name, args, out, maximum):
             "first",
             "other_early_replays",
             "links",
+            "edge_semantics",
+            "ownership_lifecycle",
+            "clock_crossing",
         ):
             if _size(packet) <= room:
                 break

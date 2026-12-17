@@ -40,10 +40,10 @@ def _milestones(ledger):
         first = items[0]
         entry = {
             k: first[k]
-            for k in ("line", "time", "slot", "busy", "survivors", "releases")
+            for k in ("line", "time", "slot", "busy", "survivors", "releases", "live_before_accept")
             if k in first
         }
-        for field in ("owner", "previous", "retired", "survivor"):
+        for field in ("owner", "previous", "retired", "survivor", "accepted"):
             if field in first:
                 entry[field] = _brief(first[field])
         starts[kind] = entry
@@ -79,6 +79,9 @@ def _other_early_reads(ledger, item):
             time=p["time"],
             line=p["line"],
             beat=p["beat"],
+            paired_return={
+                k: v for k, v in p.get("return", {}).items() if k in ("time", "line", "beat")
+            },
             matches_return=p.get("matches_return"),
             note="Separate replay. Its participation in this error has not been established.",
         )
@@ -152,7 +155,7 @@ def _timeline(item, stages):
     return sorted(events, key=lambda e: (Decimal(e["time"]), e["line"]))
 
 
-def _context(capture, scan, candidate, ledger):
+def _context(capture, scan, candidate, ledger, clock):
     """Read whole edges. Never trust a transfer split by a search boundary."""
     rules = getattr(capture, "chain_rules", None)
     if not rules:
@@ -207,6 +210,8 @@ def _context(capture, scan, candidate, ledger):
             raw[row["line"]] = row["text"][:320]
         if tick is not None and tick < lower:
             return
+        if not scan.stream.is_json:
+            clock.add(row)
         if tick is None and not scan.stream.is_json:
             # A lone, unmapped token cannot identify an enabled stage.
             text = row["text"].strip()
@@ -253,6 +258,7 @@ def _context(capture, scan, candidate, ledger):
     if boundary > 1 and (first is None or first >= lower):
         return [], raw, ["Cannot verify the start of the replay edge."]
     if interrupted:
+        clock.cut = True
         rows = [r for r in rows if not r["time"] or Decimal(r["time"]) < last]
     if ledger.issues:
         notes.append("Accounting issues in this scan. Verify the matched owner independently.")
@@ -379,18 +385,31 @@ def chain(capture, time=None, slot=None, segments=1, cursor=None):
     if others:
         out["other_early_replays"] = others
     try:
-        stages, raw, gaps = _context(capture, scan, item, ledger)
+        from transaction_edges import ClockWindow, neighbors
+
+        clock = ClockWindow()
+        stages, raw, gaps = _context(capture, scan, item, ledger, clock)
     except OSError:
         return dict(stale(capture), timeline=[])
     if not capture.fresh():
         return dict(stale(capture), timeline=[])
+    result = _finish(out, item, stages, raw)
+    clock.bind(result, not scan.complete or clock.cut)
+    linked = result.get("clock_crossing", {})
     # Ownership can end before the last downstream observation. Preserve both
     # scopes without calling a measured report outside its own capture.
     if time is not None and out["range"] == "after_last" and stages:
-        if Decimal(time) <= Decimal(stages[-1]["time"]):
+        last = Decimal(stages[-1]["time"])
+        if linked.get("status") == "complete" and linked.get("anchored"):
+            last = max(last, max(Decimal(e["time"]) for e in linked["events"].values()))
+        if Decimal(time) <= last:
             out["ownership_range"] = out["range"]
             out["range"] = "in_range"
             out["gaps"] = state["warnings"][:-1][:3]
             out["partial"] = bool(out["gaps"] or not scan.complete or ledger.stopped)
     out["gaps"].extend(gaps)
-    return _remember(scan, key, _finish(out, item, stages, raw))
+    out["partial"] |= bool(out["gaps"])
+    related = neighbors(ledger, result)
+    if related:
+        result["adjacent_handoffs"] = related
+    return _remember(scan, key, result)

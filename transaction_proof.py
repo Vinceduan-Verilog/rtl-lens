@@ -23,11 +23,22 @@ _EVENTS = (
 )
 _FLAGS = ("same_as_previous_return", "replay_before_return")
 _ALIASES = {"accept_line": "current_accept_line", "accept_time": "current_accept_time"}
+_CLOCK_EVENTS = (
+    "source_post",
+    "capture_post",
+    "write_pre",
+    "read_pre",
+    "update_post",
+    "poll_done",
+    "poll_error",
+)
 CLAIM_FIELDS = frozenset(
     [role + "_" + name for role in _ROLES for name in _REQUEST_FIELDS]
     + [event + "_" + name for event in _EVENTS for name in ("line", "time")]
     + list(_FLAGS)
     + list(_ALIASES)
+    + [phase + "_time" for phase in _CLOCK_EVENTS]
+    + ["poll_done_data", "poll_error_data"]
     + ["physical_writer_accept_line"]
 )
 
@@ -126,8 +137,14 @@ def _links(requests, events):
     return links
 
 
-def _verdicts(claims, requests, events, links):
+def _verdicts(claims, requests, events, links, clock):
     facts = {name: links[name] for name in _FLAGS}
+    if clock.get("status") == "complete" and clock.get("anchored"):
+        for phase in _CLOCK_EVENTS:
+            sample = clock["events"].get(phase, {})
+            facts[phase + "_time"] = sample.get("time")
+            if phase.startswith("poll_"):
+                facts[phase + "_data"] = sample.get("data")
     for group in (requests, events):
         for role, fields in group.items():
             for field, value in fields.items():
@@ -204,5 +221,7 @@ def proof(chain: dict, claims=None) -> dict:
         "events": events,
         "links": links,
         "unproven": unproven,
-        "claims": _verdicts(claims or {}, requests, events, links),
+        "claims": _verdicts(
+            claims or {}, requests, events, links, selected.get("clock_crossing", {})
+        ),
     }

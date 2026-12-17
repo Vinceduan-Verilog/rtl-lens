@@ -53,7 +53,7 @@ _FIELDS = {
     ),
     "decision": (
         "time line slot releases survivors",
-        "busy retire_with_survivor retired owner pending",
+        "busy retire_with_survivor retired owner pending accepted live_before_accept",
     ),
     "overlap": ("time line slot owner previous survivors same_id", ""),
     "survivor": ("time line slot stream id owner survivor survivors", "releases"),
@@ -69,6 +69,7 @@ _REFS = {
     "replay": "beat",
     "_previous_beat": "beat",
     "owner": "request",
+    "accepted": "request",
     "previous": "request",
     "retired": "request",
     "survivor": "request",

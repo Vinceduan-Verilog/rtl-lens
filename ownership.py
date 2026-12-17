@@ -233,6 +233,14 @@ class Ledger:
             pick = _pop(self._pending, slot)
             self._picks -= 1
         tx = _Request(event, pick)
+        # Bind the first risky selection to its actual FIFO match, even when
+        # the last owner retires on this edge and no overlap is reported.
+        risks = self.examples.get("pick_risk")
+        if pick and risks:
+            risk = risks[0]
+            if (risk["slot"], risk["line"], risk["time"]) == (slot, pick["line"], pick["time"]):
+                risk["accepted"] = {k: tx.record[k] for k in ("slot", "stream", "id", "accept")}
+                risk["live_before_accept"] = len(self._owners.get(slot, ()))
         if self.observer:
             self.observer.event("accept", tx.record, tx.record["accept"])
         self._bus[tx.id].append(tx)

@@ -1,10 +1,10 @@
-# RTL Lens 0.18.1 使用指南
+# RTL Lens 0.19.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.18.1 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.19.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
 ## Linux 快速开始
 
@@ -399,6 +399,50 @@ MCP 调用中将 `claims` 作为 JSON 对象传入。每次最多核对 16 项�
 
 冷日志最多自动处理 1 MiB，仍受单次扫描行数等限制。更大的日志返回 `deferred` 提示，显式扫描完成后可复用默认查询缓存。若已经在进行分页或过滤查询，请沿原查询的游标继续，避免切换范围。预算紧时摘要会缩短或省略，保留本次查询原有结果。配置了 `--snapshot-dir` 时自动扫描也可保存快照。日志字段和数据可能随普通诊断结果传给模型，限使用获准的采样和后端。
 
+### 从所有权追到软件读数
+
+从已完成的文本采样开始。以下示例可在解压目录独立运行。第一条查询从软件读数时刻回看选中的事务。第二条只从第 18 行的时钟源事件向后追踪，适合没有上游早读的正常对照。
+
+```bash
+umask 077
+W="$(mktemp -d)"
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db "$W/demo.db"
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/crossing.txt \
+  --chain-map dev/ownership/chain.map --scan-all transaction_chain time=40 \
+  'claims={"current_accept_line":10,"consume_time":"22","source_post_time":"23","update_post_time":"34","poll_error_time":"40","poll_error_data":"0x4"}' --json
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/crossing.txt \
+  --scan-all transaction_chain clock_line=18 --json
+```
+
+在 Claude Code 中可直接调用 `transaction_chain()`，不需要预先知道信号名。若只知道确切的软件报错时间，可以填 `time`。也可先用 `trace_events(terms="CDC_SOURCE")` 找行号。`clock_line` 必须是 `CDC_SOURCE` 的 `pre` 记录，只能与分页参数合用。独立查询的 `timeline` 为空，`anchored=false` 表示没有归因到上游重放。
+
+| 返回项 | 如何判断 |
+|---|---|
+| `ownership_lifecycle` | 比较 `first_pick_risk` 和 `first_overlap`。旧主人在新请求被接受的同一沿恰好退役时，先前的危险选择可能没有造成交叠。继续核对 `release`、`reuse`、`replay` 和实际接受行。`prior_release` 仅在保留的记录中有唯一释放和幸存者时提供 |
+| `edge_semantics` | `same_edges` 只按时间分组。`possible_mask_bits` 对名字像状态位图的二进制或十六进制字段取该槽的位，必须核对位宽和索引含义。同一沿安排的非阻塞清位通常晚于右值取样，仍须核对时钟块、使能、写入优先级及旁路 |
+| `clock_crossing` | 独立检查 `status`。`complete` 表示映射内各阶段一致。`partial` 时看 `gaps` 和 `stopped_at`。`unobserved` 表示本次没有可关联样本。上层 `found` 只说明找到了候选重放。上游 `partial=false` 也不能代替跨域核验 |
+
+[示例记录](dev/ownership/crossing.txt)中，20 ns 重放时旧主人也退役。22 ns 消费者接收错误值。第 17 行处理发生于 23 ns，第 18 行 `anchor=17` 将同一时刻的沿前采样明确关联到它。沿后错误码变为 5，24 ns 保存错误上下文。27 ns 有效写入返回 FIFO，28、30、32 ns 依次观察到一级指针同步、二级同步和读有效。34 ns 读握手成功，随后状态更新。同一沿的软件读仍返回原来的忙位。软件后续分别在 36、38、40 ns 读忙、完成、错误寄存器，通道 10 在基号为 8 的字中对应位 2。
+
+除既有 `claims` 字段外，支持 `source_post`、`capture_post`、`write_pre`、`read_pre`、`update_post`、`poll_done`、`poll_error` 后加 `_time`，以及 `poll_done_data`、`poll_error_data`。只有与处理行及时间显式匹配且完整的时钟记录能支持这些判断。软件读数时间晚于最后一个上游事件时，检查 `ownership_range` 与扩展后的 `range`。时间查询仍受局部搜索窗口限制，远距离的软件读取可用 `clock_line` 直接查。
+
+#### 如何准备跨时钟采样
+
+在已授权的采样文件中按同一仿真时间单位合并多域记录。`CDC_` 行使用下表的固定文本格式，其余上游采样仍沿用自己的映射。完整格式参照[可运行样例](dev/ownership/crossing.txt)。所有阶段都要有 `link`、`txn`、`domain` 和 `sample`。`link` 标识同一条返回路径，`txn` 是采样者维护的唯一事务标签，域名与 `pre`、`post` 必须由监视器按实际采样区域标明。每个事件一行。同沿的沿前记录排在对应的沿后记录前。上游 `anchor` 为合并文件中的物理行号，增删行后需要重算。
+
+| 事件 | 记录要求 |
+|---|---|
+| `CDC_SOURCE` | 源域沿前记录 `anchor fault code`，可加 `ch`。同一时刻沿后记录 `fault code`。没有沿后采样时不能凭下一次报告确定锁存时刻 |
+| `CDC_CAPTURE` | 错误路径上先采 `fault`，同沿更新后采 `valid code`。正常完成路径省略 |
+| `CDC_WRITE` | 成功写握手沿前提供 `valid ready fault ch token detail code`。沿后记录 `ptr`。仅当事件字确实是高位故障标记和低位通道号拼接时才提供 `ch_bits` |
+| `CDC_SYNC` | 目标域连续提供三条沿后 `s1 s2 empty valid`。观察指针先后通过两级同步，最后非空且读有效。数据载荷由两端读写事件核对 |
+| `CDC_READ` | 有效读握手时记录 `valid ready token detail ch fault busy done error`，其中 `busy` 是本通道旧忙位，`done error` 是更新前的整个寄存器字 |
+| `CDC_UPDATE` | 读握手同沿更新后提供 `busy done error valid`，故障时还要有 `code`。使用 `base width` 映射通道位，`busy_reg done_reg error_reg` 标明三个寄存器的不同地址 |
+| `CDC_POLL` | 成功的软件读取需有 `reg data ready err`。更新后忙、完成、错误三个寄存器各至少一次。与更新同沿的读按旧值检查。只核对本通道位，不能推断其他位没有变化 |
+| `CDC_RESET` | 重置时记录时间和 `link`。重置穿过该事务时中止关联 |
+
+此模型适用于上述两级同步、寄存非空指示和单次终止事件的采样约定。协议不同、存在流水线重排、跨域时钟边沿重合或记录缺失时，保留原始行自行核实。工具没有从任意 RTL 或波形自动重建这些阶段，也无法验证亚稳态。普通 JSONL 仍可追踪单域所有权。跨域记录当前使用文本格式。时钟窗口最多保留 512 条记录、512 KiB。独立入口从指定物理行开始，最多一个扫描段、4,096 行。结果过大时可能省略部分视图，检查 `omitted` 和 `truncated`。旧快照没有首次选择和实际接受的配对时会保留未知，可另用空的快照目录重扫。
+
 #### 让 Claude Code 使用自己的运行记录
 
 给注册助手或 `serve` 传 `--capture` 和 `--chain-map`。如果上游事件不是标准字段，再传 `--event-map`。下面的命令仅预览，注册真实工程时替换示例路径并去掉 `--dry-run`。
@@ -638,4 +682,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.18.1-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.19.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

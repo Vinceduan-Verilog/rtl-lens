@@ -200,16 +200,25 @@ register(
     "Follow next_call while indexing or seeking. Compare earlier owners, replay, matched "
     "return, actual consumer transfer and downstream events. Check gaps and RTL guards. "
     "Use time or slot for focus. Before reporting, check your proposed owners and timings "
-    "with claims. Each field is supported, contradicted or unknown in proof.claims.",
+    "with claims. Inspect ownership_lifecycle, edge_semantics and clock_crossing. "
+    "Separate first risky selection, accepted overlap, later surviving owner, pre-NBA read, "
+    "post-update state and software observation. Missing clock samples require RTL tracing. "
+    "Use clock_line alone for a standalone CDC_SOURCE pre record.",
     dict(
         {
             name: OBSERVATION["transaction_at"]["inputSchema"]["properties"][name]
             for name in ("time", "slot", "cursor", "segments")
         },
+        clock_line={
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Physical line of a CDC_SOURCE pre sample. Inspect the standalone return path without assigning a replay cause.",
+        },
         claims={
             "type": "object",
             "maxProperties": 16,
-            "description": 'Check up to 16 facts for this replay. Use previous/current/released/remaining + _accept_line, _accept_time, _id, _stream, _slot or _addr. Use previous_return/previous_retire/release/pick/replay/return/retire/consume/transform/report + _line or _time. accept_line and accept_time refer to the current request. Times are decimal strings. Example: {"previous_accept_line":4,"consume_time":"22"}.',
+            "description": 'Check up to 16 facts for this replay. Use previous/current/released/remaining + _accept_line, _accept_time, _id, _stream, _slot or _addr. Use previous_return/previous_retire/release/pick/replay/return/retire/consume/transform/report + _line or _time. accept_line and accept_time refer to the current request. With linked CDC samples use source_post/capture_post/write_pre/read_pre/update_post/poll_done/poll_error + _time, or poll_done_data and poll_error_data. Times are decimal strings. Example: {"previous_accept_line":4,"consume_time":"22"}.',
             "additionalProperties": {"type": ["string", "integer", "boolean"]},
         },
     ),
@@ -454,7 +463,7 @@ EXTRA["search_file"]["inputSchema"].update(
     }
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.18.1"}
+INFO = {"name": "rtl-lens", "version": "0.19.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
@@ -495,6 +504,12 @@ def validate(name, args, managed=False, observed=False):
         raise ValueError("Expected a known tool and a JSON object")
     if name == "transaction_trace" and "cursor" in args and set(args) - {"cursor", "segments"}:
         raise ValueError("Use cursor with segments only. The initial filters are retained.")
+    if (
+        name == "transaction_chain"
+        and "clock_line" in args
+        and set(args) - {"clock_line", "cursor", "segments"}
+    ):
+        raise ValueError("Use clock_line alone or with cursor and segments.")
     spec = tools[name]["inputSchema"]
     if set(args) - spec["properties"].keys() or not set(spec["required"]).issubset(args):
         raise ValueError("Expected parameters: " + str(spec))

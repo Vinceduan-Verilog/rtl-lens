@@ -177,6 +177,26 @@ Inspect `proof.claims`. Line 10 belongs to the current request. The previous own
 
 Cold captures over 1 MiB require an explicit scan. Continue any ongoing filtered query using its original cursor. Automatic evidence can be condensed or omitted to keep the original result within the byte budget. Use `python3 -IB dev/guidance_bench.py` to measure the cutoff locally.
 
+## Trace a status event across clocks
+
+The [two-clock capture](crossing.txt) combines the replay example with a source register, a terminal status FIFO and software reads. Use the variables set above.
+
+```bash
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/crossing.txt" \
+  --chain-map "$DEMO/chain.map" --scan-all transaction_chain time=40 \
+  'claims={"consume_time":"22","source_post_time":"23","poll_error_time":"40","poll_error_data":"0x4"}' --json
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/crossing.txt" \
+  --scan-all transaction_chain clock_line=18 --json
+```
+
+1. Check `ownership_lifecycle` for the old owner's retirement relative to acceptance. The request on line 4 remains live after the release at 16 ns. Line 10 reuses the same slot. A slot-wide pending bit cannot say which request is still waiting.
+2. Check `edge_semantics.same_edges`. The previous owner retires at the same time as the replay at 20 ns. File order alone cannot settle which value was read. Inspect the actual clocked logic, nonblocking assignments, read enables and forwarding.
+3. Inspect `clock_crossing.events`. At 23 ns the source code changes from 0 to 5. The context is captured at 24 ns. Both qualifiers are asserted when the token enters the FIFO at 27 ns. The write pointer crosses two synchronizer stages before the destination reports valid. The read occurs at 34 ns. A same-edge poll samples the old busy bit. Software sees the error bit at 40 ns.
+
+In this text format, each event carries a common time unit, link, unique transaction tag, domain and pre/post sample phase. `CDC_SOURCE` pre references the physical transform line in the merged file using `anchor` and must have the same timestamp. Preserve this reference when inserting or sorting rows. Reuse of a tag within the window can invalidate the result. A reset row needs a timestamp, `CDC_RESET` and `link`. For normal completion omit `CDC_CAPTURE`. Supply `ch_bits` only if the token encodes a fault flag above the channel number. Follow the example's explicit two-stage pointer synchronization and registered valid timing. Other FIFO designs may require different observations.
+
+The first command checks a linked chain. Inspect the nested clock status separately from the upstream result. A missing or incomplete crossing leaves clock claims unknown. The second command starts at a `CDC_SOURCE` pre line, independently of replay selection. Its clock association is local to that window and `anchored` stays false. The checker verifies the target bit in each word. It cannot infer unsampled changes, validate other bits or prove hardware CDC safety. Use [the benchmark](../lifecycle_bench.md) for partial and restart cases.
+
 ## Coverage and safety
 
 Check `status`, `partial`, `warnings`, `issues` and `unknown` before interpreting counts. `channels` and `samples` describe input and may include events skipped after ambiguity. Check `ignored_rows` for missing mappings. `no_events` means no matching samples. `observed` with zero findings still depends on channel coverage and the ordering assumptions above. A stale capture requires a fresh binding to a stable file.
