@@ -1,8 +1,8 @@
-# RTL Lens 0.12.0 使用指南
+# RTL Lens 0.13.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md)
 
-在项目目录注册一次，之后直接在 Claude Code 中提问。Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 ## Linux 快速开始
 
@@ -337,6 +337,61 @@ python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=a
 - `match=same` 或 `different` 比较的是可静态还原的编码。只处理简单无符号输出端口的完整写入、已知字面量和有限的 `localparam` 声明。`constant_narrowed`、`narrowed` 分别提示局部常量或输出截断。相同编码可能来自不同分支。动态表达式、位选、X/Z、有符号类型或无法确认位宽时可能返回 `unknown`。没有波形时，不应把静态候选写成已发生的事实。
 - `partial` 和 `stops` 标明发现的限制。查询按基础名最多采样 24 处驱动、32 个上游名、16 条组合表达式和 16 页源码。即使没有标记，也未完整展开宏、层次参数、generate、数组和动态优先级。自动发现只检查少量模块和名称。找不到时，可用 `find` 或 `search_file` 查实际状态名，再显式调用 `fault_trace`。
 
+## 用运行记录核对断言
+
+默认启动时不会读取波形或运行日志。`serve`、`query` 和 `register_claude.py` 可以用 `--capture` 指定一个已完成的普通文件。MCP 参数里没有文件路径选项。日志可以位于项目外，所以要先确认内容适合当前模型。返回的内部信号、地址或数据可能由客户端送到模型服务商。注册时指定的路径会保留到下次启动，每次启动都重新绑定文件。若只做一次本地检查，使用下面的 `query` 命令即可。
+
+### 先看一条合法复用和一条反例
+
+[示例设计](dev/ownership/slots.sv)有四个工位。第 18 行按当前指针预告一个空位，第 26 行按已保存的编号实际释放。下面的命令在仓库根目录执行，使用新的示例库。无需仿真器。
+
+```bash
+DB="$(mktemp -d)/slots.db"
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db "$DB"
+python3 -IB lens.py query --db "$DB" cycle_trace module=slots signal=available
+python3 -IB lens.py query --db "$DB" --capture dev/ownership/sample.txt trace_events tail=true limit=2
+python3 -IB lens.py query --db "$DB" --capture dev/ownership/sample.txt assertion_check \
+  event=ISSUE 'predicate=!busy[chosen] || (finish && saved == chosen)'
+```
+
+查看 `checks[].invariant` 的时钟、使能、来源行和候选 `sv`。对有多条释放通道的设计，逐路比较有效位和实际释放编号。
+
+| 沿前采样 | 已占用 | 本拍释放 | 选中 | 预期 |
+|---|---|---:|---:|---|
+| 35 ns | 0、1 | 0 | 0 | 同拍复用合法 |
+| 45 ns | 0、1 | 1 | 0 | 选到仍在用的 0，返回反例 |
+
+四行共三次通过、一次失败。将示例副本中的 `available[current]` 改成 `available[saved]` 后，需重新运行仿真并更新日志。用旧日志查询仍会得到旧结果。安装 Icarus 的机器可以运行以下命令重新采集。VCD 文件只记录变化，不能直接推断时钟沿前的全部输入。
+
+```bash
+TOOL="$PWD"
+DEMO="$TOOL/dev/ownership"
+W="$(mktemp -d)"
+(cd "$W" && iverilog -g2012 -u -s tb -o sim "$DEMO/slots.sv" "$DEMO/tb.sv" && vvp sim >sim.txt)
+python3 -IB lens.py query --db "$DB" --capture "$W/slots.vcd" trace_events terms=chosen
+```
+
+### 接入 Claude Code
+
+给原有注册参数增加 `--capture /absolute/path/to/run.jsonl`。需要和原服务共存时用新的名字。以下预览不会更改配置。检查文件、模型和命令后，去掉 `--dry-run` 即可注册。项目根目录、数据库和源清单要与当前构建一致。
+
+```bash
+python3 -IB "$TOOL/register_claude.py" --root /path/to/soc --db /local_scratch/soc.db \
+  -f sim/soc.f --name rtl-lens-run --capture /absolute/path/to/run.jsonl --dry-run
+```
+
+可直接向 Claude 提问。
+
+> 从这次报错追溯第一笔异常数据，用 trace_events 核对时间、事务编号和数据，再查 RTL。给出一条能在正常并发时成立的断言。如果日志有合适的采样行，请用 assertion_check 验证，报告触发数、反例和未知值。
+
+### 运行记录的边界
+
+- `trace_events` 支持 UTF-8 文本、`.jsonl` / `.ndjson` 和 `.vcd`。`terms` 是空格分隔的字面词，最多 16 个，忽略大小写，匹配任一词。日志搜索整行，VCD 搜信号名。`start`、`end` 为含端点的非负十进制字符串，单位按原始数值。VCD 使用原始 tick，`time_unit` 给出 timescale。`tail=true` 取最后的匹配项，结果按文件顺序返回，默认 24 条，最多 64 条。
+- 每次扫描最多 8 MiB 和 120,000 个物理行。长日志的 `tail=true` 从文件尾部截取，行号未知时给字节偏移。VCD 必须先读头部，只能获取开头预算内的变化，最多 8,192 条变量声明、2,048 位、300,000 个词元、120,000 次变化。位向量保留原始比特和 X/Z，不推断边沿。大波形应先导出目标时窗和信号。`partial` 表示扫描有缺口，`truncated` 表示返回内容有裁剪。单行超过 8,192 字节会跳过，长文本最多显示 1,024 字符。
+- `assertion_check` 仅适用于文本和 JSONL。文本用空白分隔 `key=value` 和独立事件标签，或用 `event=ISSUE`。JSONL 每行一个扁平对象，例如 `{"ns":15,"event":"ISSUE","busy":"0x3","chosen":0,"finish":1,"saved":0}`。事件标签和字段名区分大小写。`when` 默认为 1。`predicate` 用无符号十进制、`0x`、`0b`、字段、位选、括号、`!`、`&&`、`||` 和比较构成。字段零扩展到 256 位，方括号只取一个比特，解包数组请展开成独立列。相邻比较须拆开写。缺列和 X/Z 作为未知参与三值逻辑。
+- 只检查同一条采样记录，不执行任意 SV 或 Python。检查从文件开头扫描，最多返回 8 个反例和 8 个未知示例。`violated` 有反例，`inconclusive` 有缺口或未知，`vacuous` 没有触发，`holds_on_samples` 只表示有效样本均满足。运行记录变化时 `stale` 要求重新启动服务。静态索引和采集文件各自核对，文件未变不能证明二者来自同一次构建。
+- 只有在选路、时钟、掩码和所有权写入符合识别模式时才建议具体断言。静态驱动采样超过 1,024 项时省略候选。区分选择时刻、握手时刻、实际释放时刻。占用位本身已经损坏后，还需按接受和退役记录独立维护在途计数。
+
 ## 11 个通用查询工具
 
 命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
@@ -428,4 +483,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.12.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.13.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

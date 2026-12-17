@@ -20,6 +20,10 @@ def _run():
     for action in ("index", "query", "serve"):
         p = sub.add_parser(action)
         p.add_argument("--db", required=True)
+        if action in ("query", "serve"):
+            p.add_argument(
+                "--capture", help="Expose one trusted, completed event log or VCD to this session"
+            )
         if action in ("index", "serve"):
             p.add_argument(
                 "--root",

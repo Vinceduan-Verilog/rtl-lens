@@ -80,6 +80,16 @@ def _build(args):
             command.extend([options[0], value])
     if args.paths:
         command.extend(["--paths", args.paths])
+    if args.capture is not None:
+        # Bind a single explicit file. Claude can re-open this path on a future start.
+        from evidence import Source
+
+        path = args.capture.expanduser()
+        Source(path)
+        path = path.resolve(strict=True)
+        if path == db:
+            raise ValueError("Select a simulation capture separate from the index")
+        command.extend(["--capture", str(path)])
     if args.no_uvm_auto:
         command.append("--no-uvm-auto")
     if args.auto_refresh:
@@ -98,6 +108,11 @@ def _build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--capture",
+        type=Path,
+        help="Share one completed simulation capture with this project's model on every launch",
+    )
     parser.add_argument(
         "--root", type=Path, default=Path.cwd(), help="Project directory (default: cwd)"
     )

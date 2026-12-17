@@ -27,6 +27,12 @@ If `snippet` returns `width_hint`, verify the full declaration and first affecte
 
 At a `debug_checkpoint`, give the strongest supported cause with the trigger, source and a prediction that would falsify it. If the link is still missing, state the uncertainty and seek only evidence that changes this conclusion. These are advisory counts for the current server connection. Follow the user's budget when specified.
 
+## Captures and assertions
+
+If a capture is attached, use `trace_events(tail=true)` to find the last status change, then narrow by time or signal. Cite the record time and line or byte position. Trace a transaction's ID and payload back to the first divergence. Check the time unit, missing windows and reset history. VCD changes alone do not define pre-edge samples.
+
+Treat `cycle_hint.invariant` as a candidate. Check the selected resource at the allocation event and account for all permitted simultaneous releases. An advanced pointer can differ from a stored ID on normal transfers. After ownership is corrupted, independently count accepted transfers and retirements. For an event log, map each term to the actual sampled columns and try `assertion_check`. Require nonzero coverage, inspect unknowns and compare with a healthy run when available.
+
 ## Architecture and connectivity
 
 Use `overview(top=...)` or `hierarchy(grouped=true)`, then inspect `overview(module=...)` for the relevant type. Query `signal` with a base name and inspect each step's basis and instance context. Check `readers=true` for consumers of shared flags. At a register, inspect guards and continue from its inputs. Verify relative wave paths against the instantiated design, especially across generate blocks and arrays.

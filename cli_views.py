@@ -56,6 +56,8 @@ def query(args):
     from navigate import Reader
 
     tools = dict(protocol.TOOLS)
+    if getattr(args, "capture", None) is not None:
+        tools.update(protocol.OBSERVATION)
     for name in ("project_files", "search_file"):
         tools[name] = protocol.EXTRA[name]
     if args.tool not in tools:
@@ -63,6 +65,7 @@ def query(args):
     options = _options(args.arguments, tools[args.tool]["inputSchema"]["properties"])
     reader = Reader(args.db)
     with closing(reader.db):
+        protocol.attach(reader, getattr(args, "capture", None))
         result = protocol.invoke(reader, args.tool, options)
     if (
         not args.json

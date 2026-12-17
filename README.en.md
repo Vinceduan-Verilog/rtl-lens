@@ -8,6 +8,21 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.13.0
+
+- Inspect `cycle_hint.invariant` or `cycle_trace` checks for a candidate SystemVerilog assertion. Verify allocation, actual release IDs and legal same-edge reuse. The [four-station example](dev/ownership/slots.sv) has one deliberate selector error.
+- Optionally pass `--capture FILE` to `serve`, `query` or `register_claude.py`. This exposes one finished log, JSONL or VCD to the connected client. The client can send the returned records to its model provider. A registered path persists across sessions. No capture is loaded by default.
+- Use `trace_events` for changes and `assertion_check` for same-row predicates on sampled text or JSONL. Inspect `partial` and unknown counts. For VCD, times are raw ticks and the scan starts at the header. Reuse schema 7 indexes and restart the server. Allow these tools in explicit client policies as needed.
+
+```sh
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db slots.db
+python3 -IB lens.py query --db slots.db cycle_trace module=slots signal=available
+python3 -IB lens.py query --db slots.db --capture dev/ownership/sample.txt assertion_check \
+  event=ISSUE 'predicate=!busy[chosen] || (finish && saved == chosen)'
+```
+
+The sampled grant at 35 ns is legal. The grant at 45 ns collides with a live station. See the [capture guide](GUIDE.md#用运行记录核对断言).
+
 ## Version 0.12.0
 
 - `debug_start` and `snippet` can show competing status writes in `fault_hint`. Separate the first corrupt data or control value from the reporting branch.
@@ -144,7 +159,7 @@ Filelist entries are relative to the project root by default. Pass `--paths list
 | Inspect factory calls, config_db and analysis connections | `full` | `uvm` |
 | Find likely generators and filelist dependencies | Definitions and script metadata | `origin`, `scripts` |
 
-Managed mode exposes **17 tools**. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
+Managed mode exposes **17 tools** by default, 18 with VCD or 19 with a text or JSONL capture. Start with `index_status`, call `index_refresh` to build or resume, and wait with `index_status` using `wait_seconds=5`. Inspect `overview` for gaps. Use `project_files` to identify large files. `index_focus` promotes one indexed HDL file to `map` or `full`, preserving prior promotions. A direct jump to `full` avoids an extra parse. To stop this session's active job, use `index_cancel`.
 
 - **Default scope.** First-pass RTL indexing records unit locations. Small files with UVM markers can get full detail automatically. Use `--no-uvm-auto` to disable this. Ruby and Perl files are scanned statically.
 - **Size.** The default per-file promotion cap is 256 MiB. Change it with `--focus-mib`. Literal search covers up to 32 MiB per page. Resume at `next_line` even if the current page is empty.

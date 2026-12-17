@@ -63,6 +63,19 @@ class RegisterTests(unittest.TestCase):
         self.run_cli.assert_not_called()
         self.which.assert_not_called()
 
+    def test_capture_is_explicit_and_single_file(self):
+        capture = self.base / "sample log.txt"
+        args = self.cmd + ["--dry-run", "--capture", str(capture)]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            register.main(args)
+        capture.write_text("ns=1 ISSUE active=1\n", encoding="utf8")
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            self.assertEqual(register.main(args), 0)
+        command = shlex.split(stream.getvalue().splitlines()[-1])
+        self.assertEqual(command[-2:], ["--capture", str(capture)])
+        self.run_cli.assert_not_called()
+
     def test_debug_budget(self):
         for value in ("0", "10", "10000"):
             stream = io.StringIO()

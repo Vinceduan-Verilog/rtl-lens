@@ -8,6 +8,12 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.13.0 用实测记录核对断言
+
+- 对能识别的资源分配逻辑，`cycle_trace`、`debug_start` 和 `snippet` 可以给出带行号的 SystemVerilog 断言候选。检查分配时所选的资源，允许同一拍真正释放的编号被复用。
+- 默认不接触运行记录。用 `--capture` 显式指定一个已完成的 VCD、文本日志或 JSONL，模型可通过 `trace_events` 按时间和信号查记录。文本和 JSONL 还能用 `assertion_check` 对同一行的采样值统计反例、未知值和触发次数。
+- [四槽示例](GUIDE.md#用运行记录核对断言)展示同拍复用和错误选槽的区别。沿用 0.7.0 到 0.12.0 的 schema 7 索引，更新后重启 MCP 即可。显式限制工具的客户端需按需放行新增工具。
+
 ## 0.12.0 核对错误传播路径
 
 - **只有报错现象**时，`debug_start` 和 `snippet` 可附上 `fault_hint`，列出可能写入同一个状态寄存器的不同分支。应先区分首个错误数据和下游报错，再查能区分这些分支的条件。
@@ -142,7 +148,7 @@ python3 -I -B "$TOOL/register_claude.py" \
 | monitor 连到了哪里？谁设置了配置项？ | `full` | `uvm`，可查 `connect`、`config_set`、`config_get`、`create` 等 |
 | 哪个脚本可能生成了这份 RTL？ | 模块定义与脚本索引 | `origin`、`scripts`，关联文件清单和 Ruby / Perl 读写线索 |
 
-托管模式提供 **17 个工具**。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
+托管模式默认提供 **17 个工具**，附加 VCD 后 18 个，附加文本或 JSONL 后 19 个。`index_refresh` 在后台建立和刷新索引，`index_status` 报告进度。`index_focus` 每次提升一个文件，可以从 `units` 直接到 `full`。已有深度会保留。按需提升默认限制为单文件 256 MiB，可用 `--focus-mib` 调整。仅需查询预建库时可使用[只读模式](GUIDE.md)。
 
 0.9.0 在 Windows x86-64、Python 3.12 上的一次合成测试中，顶层有 **350 万行、100 万处例化**。轻量索引后，分两页找到文件尾部实例用时 74.02 ms。顶层从 `map` 升到 `full` 用时 54.56 s，主库约 561 MiB。索引期间同库查询返回任务状态。详见[测试负载、内存与复测命令](VALIDATION.md)。
 

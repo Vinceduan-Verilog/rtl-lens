@@ -202,8 +202,8 @@ def _finding(base, comb, state, trace, focus, alias):
         "comb_write": comb.describe(),
         "state_write": state.describe(),
         "check": (
-            "At the shared guard, compare both pre-edge indices. Does the combinational "
-            "override predict the bit updated at the edge? Check earlier captures and advances."
+            "Does the pre-edge override predict the actual update? A live index can advance "
+            "before release. Do not assert equality with a saved index."
         ),
     }
     if state.leading != comb.leading:
@@ -246,7 +246,7 @@ def _finding(base, comb, state, trace, focus, alias):
     return None
 
 
-def analyze(rows, focus=(), *, allow_alias=True):
+def analyze(rows, focus=(), *, allow_alias=True, enrich=None):
     """Compare one module/file. Focus on line numbers or exact (line, driver) pairs."""
     focus = set(focus)
     bases, states, definitions, captures, updates = {}, {}, {}, {}, {}
@@ -292,6 +292,8 @@ def analyze(rows, focus=(), *, allow_alias=True):
         trace = () if alias else _trace(comb, state, definitions, captures, updates)
         item = _finding(base, comb, state, trace, focus, alias)
         if item:
+            if enrich and not alias and len(result) < 2:
+                enrich(item, base, comb, state)
             (aliases if alias else result).append(item)
     # Callers return only the first one or two checks.
     return result + aliases

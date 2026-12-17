@@ -1,0 +1,4 @@
+ns=15 ISSUE chosen=0 busy=0x0 finish=0 saved=0 current=0
+ns=25 ISSUE chosen=1 busy=0x1 finish=0 saved=0 current=0
+ns=35 ISSUE chosen=0 busy=0x3 finish=1 saved=0 current=0
+ns=45 ISSUE chosen=0 busy=0x3 finish=1 saved=1 current=0

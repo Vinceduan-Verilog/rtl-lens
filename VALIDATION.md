@@ -1,6 +1,32 @@
-# RTL Lens 0.12.0 测试与复现
+# RTL Lens 0.13.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.13.0 资源复用与运行记录
+
+2026-12-17 在 Windows x86-64、Python 3.12.10、SQLite 3.49.1 运行 `python -I -B selftest.py --all`，392 项中 388 项通过，4 项 Linux 专项跳过。默认工具数保持托管 17 个、预建只读 11 个。附加 VCD 增加 1 个工具，附加文本或 JSONL 增加 2 个。
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_invariants.py' -v
+python3 -B -m unittest discover -s tests -p 'test_evidence.py' -v
+python3 -B -m unittest discover -s tests -p 'test_sample_check.py' -v
+```
+
+[分配条件测试](tests/test_invariants.py)核对直接分配、寄存器提前取号、多路同拍释放、复位、附加写入、歧义连接、过期子模块和采样上限。[采集测试](tests/test_evidence.py)覆盖时标冲突、未定义值、别名、超长记录、前后窗口和文件变更。[断言测试](tests/test_sample_check.py)核对未触发、条件未知、缺列、位选、比较优先级和真实 stdio 工具列表。可在本机运行[四槽示例](GUIDE.md#用运行记录核对断言)。用 Icarus Verilog 13.0 重放该示例，原始四行记录与示例相同，45 ns 有一处反例，替换错误的选择下标并重新仿真后四行均通过。
+
+额外合成试验在同一个 1,000,358 行、含 100 万条无关驱动的现有完整索引上运行。每轮各启动两个只读进程，其中一个附带 10 MiB 合成日志，限制在同一个逻辑处理器。三轮交替次序。每种静态查询预热一次并测三次，取每轮中位数后再取三轮中位数。144 次静态查询去掉采集提示后结果一致。另有 6 次运行记录查询，每个带日志进程各查一次两种工具。表中时间包含本机 stdio，不含建库和模型生成。
+
+| 查询或内存 | 默认 | 附加日志 |
+|---|---:|---:|
+| `cycle_trace` | 18.80 ms | 18.88 ms |
+| `fault_trace` | 18.65 ms | 18.92 ms |
+| 中文 `debug_start` | 20.37 ms | 20.49 ms |
+| 静态查询后进程峰值工作集中位数 | 23.82 MiB | 23.69 MiB |
+| `trace_events` 尾部扫描 | 无 | 551 ms |
+| `assertion_check` 从开头扫描 | 无 | 1,093 ms |
+| 运行记录查询后峰值工作集中位数 | 无 | 30.79 MiB |
+
+两种运行记录查询各扫描了 8 MiB，均报告 `partial`。限制扫描窗口是为了让内存与单次工作量有界。日志断言只统计当前窗口和指定采样点。VCD 返回值变化，无法仅靠变化列表还原所有采样沿。合成实验不代表完整 SoC 上的吞吐量，也不能推断模型诊断准确率。
 
 ## 0.12.0 错误写入与传播路径
 

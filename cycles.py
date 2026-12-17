@@ -113,7 +113,18 @@ class _Scope:
         # out the guard and bitmap writes when a unit is sparse.
         guard_names = set(pairs) | set(pairs.values())
         rows.sort(key=lambda row: (row["name"] not in guard_names, row["line"]))
-        return analyze([self.hydrate(r) for r in rows if r["detail"]], focus, allow_alias=complete)
+
+        def ownership(item, base, comb, state):
+            from invariants import propose
+
+            propose(self, rows, item, base, comb, state)
+
+        return analyze(
+            [self.hydrate(r) for r in rows if r["detail"]],
+            focus,
+            allow_alias=complete,
+            enrich=ownership if complete else None,
+        )
 
 
 def trace(reader, module, signal, depth=4, limit=12):
