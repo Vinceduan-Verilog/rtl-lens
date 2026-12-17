@@ -5,6 +5,7 @@ import os
 import re
 import stat
 from collections import deque
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,6 +15,7 @@ _MAX_BYTES = 8 * 1024 * 1024
 _MAX_LINES = 120000
 _MAX_LINE = 8192
 _MAX_OUTPUT = 10500
+_STALE = "Capture changed or is unavailable. Reopen the service."
 _NUMBER = r"[0-9]{1,32}(?:\.[0-9]{1,18})?"
 _UNITS = ("ns", "ps", "us", "fs", "ms", "s")
 _KEY = r"(?:time_)?[munpf]?s|\$?time|t|ts|timestamp"
@@ -99,27 +101,30 @@ def _timestamp(text, is_json):
     return chosen, unit
 
 
-def _window(f, size, log_tail, warn, stop_on_gap=False):
+def _window(f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None, *, skip=0):
     """A partial suffix has exact byte positions but unknown absolute line numbers."""
-    offset = max(0, size - _MAX_BYTES) if log_tail else 0
-    if offset:
+    offset, number = anchor or (0, 1)
+    if log_tail and size > _MAX_BYTES:
+        offset, number = size - _MAX_BYTES, None
         f.seek(offset - 1)
         boundary = f.read(1) == b"\n"
-    else:
-        boundary = True
-    data = f.read(min(size, _MAX_BYTES))
-    if len(data) != min(size, _MAX_BYTES):
+    elif offset:
+        f.seek(offset)
+    length = min(size - offset, _MAX_BYTES)
+    data = f.read(length)
+    if len(data) != length:
         raise OSError("Short read")
     start, end = 0, len(data)
-    number = 1
-    if offset:
-        number = None
+    if number is None:
         warn("Only the final byte window was scanned. Use byte offsets for positions.")
         if not boundary:
             start = data.find(b"\n") + 1 or end
-    elif end < size:
+    elif offset + end < size:
         end = data.rfind(b"\n") + 1
-        warn("Only the initial byte window was scanned. Later events may be missing.")
+        if cursor is None:
+            warn("Only the initial byte window was scanned. Later events may be missing.")
+        elif not end:
+            warn("Oversize line exceeds the byte window.")
     if log_tail:
         count = data.count(b"\n", start, end) + int(end > start and data[end - 1] != 10)
         if count > _MAX_LINES:
@@ -130,7 +135,14 @@ def _window(f, size, log_tail, warn, stop_on_gap=False):
             start = pos
             if number is not None:
                 number += count - _MAX_LINES
-    for _ in range(_MAX_LINES):
+    # A previously validated prefix needs only a newline search to seek a record.
+    if skip:
+        for _ in range(skip):
+            start = data.find(b"\n", start, end) + 1
+            if not start:
+                return
+        number += skip
+    for _ in range(_MAX_LINES - skip):
         if start >= end:
             return
         stop = data.find(b"\n", start, end)
@@ -152,10 +164,13 @@ def _window(f, size, log_tail, warn, stop_on_gap=False):
         if stop_on_gap and text is None:
             return
         yield number, offset + start, text
-        start = stop + 1
+        start = min(stop + 1, end)
         if number is not None:
             number += 1
-    if start < end:
+        # Advance only after the consumer accepts a complete line, including blanks.
+        if cursor is not None:
+            cursor["byte"], cursor["line"] = offset + start, number
+    if start < end and cursor is None:
         warn("Line budget exhausted. Later events may be missing.")
 
 
@@ -227,7 +242,6 @@ class Source:
                 sample = f.read(min(4096, self._stat.st_size))
                 if b"\0" in sample:
                     raise ValueError
-                self._verify(os.fstat(f.fileno()), opened=True)
         except (OSError, ValueError, RuntimeError, TypeError) as exc:
             raise ValueError("Select a regular UTF-8 log, JSONL or VCD file.") from exc
 
@@ -251,6 +265,7 @@ class Source:
             raise OSError("Capture moved")
         self._verify(self._path.lstat())
 
+    @contextmanager
     def _open(self):
         self._check_path()
         flags = os.O_RDONLY
@@ -259,10 +274,23 @@ class Source:
         fd = os.open(self._path, flags)
         try:
             self._verify(os.fstat(fd), opened=True)
-            return os.fdopen(fd, "rb")
+            stream = os.fdopen(fd, "rb")
         except BaseException:
             os.close(fd)
             raise
+        with stream:
+            yield stream
+            self._verify(os.fstat(stream.fileno()), opened=True)
+            self._check_path()
+
+    def fresh(self):
+        """Check both the path and the open descriptor before reusing cached results."""
+        try:
+            with self._open():
+                pass
+        except (OSError, RuntimeError):
+            return False
+        return True
 
     def summary(self):
         return dict(format=self._format, bytes=self._stat.st_size)
@@ -272,16 +300,100 @@ class Source:
         try:
             with self._open() as f:
                 data = f.read(maximum + 1)
-                self._verify(os.fstat(f.fileno()), opened=True)
-                self._check_path()
             if len(data) > maximum:
                 raise ValueError("Event map exceeds the configuration budget")
             return data.decode("utf-8-sig")
         except (OSError, UnicodeError, RuntimeError) as exc:
             raise ValueError("Expected a stable UTF-8 event map") from exc
 
+    def _validate_anchor(self, anchor):
+        if (
+            self._format == "vcd"
+            or not isinstance(anchor, tuple)
+            or len(anchor) != 2
+            or any(type(x) is not int for x in anchor)
+            or not 0 <= anchor[0] <= self._stat.st_size
+            or not 1 <= anchor[1] <= anchor[0] + 1
+            or (anchor[0] > 0 and anchor[1] == 1)
+        ):
+            raise ValueError("Expected an internal log or JSONL row position.")
+
+    def segment(self, byte, line, visit, unit=None):
+        """Consume one bounded window from a trusted row boundary, starting at (0, 1).
+
+        Pass byte, line and unit forward on success. A gap stops at the rejected
+        row. Discard visitor results if the capture becomes stale during a read.
+        """
+        anchor = byte, line
+        self._validate_anchor(anchor)
+        if not callable(visit) or (unit is not None and not isinstance(unit, str)):
+            raise ValueError("Expected a row visitor and an optional time unit.")
+        cursor = {"byte": byte, "line": line, "unit": unit}
+        units = set() if unit is None else {unit}
+        notes = []
+        try:
+            with self._open() as f:
+                lines = _window(f, self._stat.st_size, False, notes.append, True, anchor, cursor)
+                for row in _logs(lines, self._format == "jsonl", notes.append, units.add, True):
+                    if len(units) > 1:
+                        notes.append("Mixed units. Stopped before the first conflicting row.")
+                        break
+                    if visit(row) is False:
+                        notes.append("Record visitor stopped before the end.")
+                        break
+                    if cursor["unit"] is None and units:
+                        cursor["unit"] = next(iter(units))
+        except (OSError, RuntimeError):
+            return {
+                "status": "stale",
+                "partial": True,
+                "warnings": [_STALE],
+                "byte": byte,
+                "line": line,
+                "eof": False,
+                "unit": unit,
+            }
+        return dict(
+            cursor,
+            status="partial" if notes else "ok",
+            partial=bool(notes),
+            warnings=notes,
+            eof=cursor["byte"] == self._stat.st_size,
+        )
+
+    def locate(self, anchor, target_line):
+        """Resolve a previously scanned record within one trusted segment."""
+        self._validate_anchor(anchor)
+        if type(target_line) is not int or not 0 <= target_line - anchor[1] < _MAX_LINES:
+            raise ValueError("Line outside the selected segment.")
+        try:
+            with self._open() as f:
+                lines = _window(
+                    f,
+                    self._stat.st_size,
+                    False,
+                    lambda _: None,
+                    True,
+                    anchor,
+                    skip=target_line - anchor[1],
+                )
+                found = next(lines, None)
+        except (OSError, RuntimeError) as exc:
+            raise OSError(_STALE) from exc
+        if found is None or not found[2].strip():
+            raise ValueError("No such record in the selected segment.")
+        return found[1], target_line
+
     def query(
-        self, terms="", start="", end="", limit=24, tail=False, visit=None, stop_on_gap=False
+        self,
+        terms="",
+        start="",
+        end="",
+        limit=24,
+        tail=False,
+        visit=None,
+        stop_on_gap=False,
+        anchor=None,
     ):
         """OR-match literal tokens. Bounds are inclusive. The callback gets complete log rows."""
         lo, hi = _instant(start), _instant(end)
@@ -295,6 +407,10 @@ class Source:
         vcd = self._format == "vcd"
         if visit is not None and (vcd or not callable(visit)):
             raise ValueError("A row visitor requires a log or JSONL capture.")
+        if anchor is not None:
+            self._validate_anchor(anchor)
+            if tail:
+                raise ValueError("Cannot combine a row position and tail.")
         notes = {}
         units = set()
         rows = deque(maxlen=limit)
@@ -302,7 +418,7 @@ class Source:
         warn = notes.setdefault
         try:
             with self._open() as f:
-                lines = _window(f, self._stat.st_size, tail and not vcd, warn, stop_on_gap)
+                lines = _window(f, self._stat.st_size, tail and not vcd, warn, stop_on_gap, anchor)
                 if vcd:
                     records = changes(lines, warn, units.add)
                 else:
@@ -323,13 +439,16 @@ class Source:
                         if (lo is not None and tick < lo) or (hi is not None and tick > hi):
                             continue
                     matched += 1
+                    if anchor is not None and visit is None and matched > limit:
+                        # A targeted context read should not parse another 120k
+                        # rows just to count matches. Predicates still visit all.
+                        warn("Context page full. The match count is a lower bound.")
+                        break
                     if tail or len(rows) < limit:
                         rows.append(row)
                     if visit is not None and visit(row) is False:
                         warn("Record visitor stopped before the end.")
                         break
-                self._verify(os.fstat(f.fileno()), opened=True)
-                self._check_path()
         except (OSError, RuntimeError):
             return dict(
                 self.summary(),
@@ -339,7 +458,7 @@ class Source:
                 matched=0,
                 partial=True,
                 truncated=False,
-                warnings=["Capture changed or is unavailable. Reopen the service."],
+                warnings=[_STALE],
             )
         time_unit = next(iter(units), "ticks" if vcd else "")
         if len(units) > 1:

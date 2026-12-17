@@ -110,6 +110,11 @@ def _run():
                 help="Optional single-file cap. By default HDL is streamed, scripts capped at 12 MiB",
             )
         if action == "query":
+            p.add_argument(
+                "--scan-all",
+                action="store_true",
+                help="Follow transaction windows in one local process, optionally to an evidence line",
+            )
             p.add_argument("tool", help="Read-only query name, e.g. overview or signal")
             p.add_argument("arguments", nargs="*", help="key=value pairs or one JSON object")
             p.add_argument("--json", action="store_true", help="Print compact JSON on one line")

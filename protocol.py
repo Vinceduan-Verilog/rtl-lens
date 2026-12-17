@@ -95,6 +95,12 @@ def register(name, desc, args=None, required=(), managed=False, write=False, obs
 TIME_WINDOW = {
     "start": dict(STR, description="Inclusive decimal time string, in raw recorded units."),
     "end": dict(STR, description="Inclusive decimal time string, in raw recorded units."),
+    "from_line": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "Start one raw window at a physical line in the scanned transaction prefix. Same session. Omit tail.",
+    },
 }
 register(
     "trace_events",
@@ -112,7 +118,9 @@ register(
 )
 register(
     "transaction_trace",
-    "Reconstruct a sampled transaction log from its beginning. Use after trace_events for "
+    "Reconstruct a sampled transaction log. Follow top-level next_call until scan.complete or "
+    "a hard stop. Each segment scans up to 8 MiB or 120000 rows. Repeating a query reuses "
+    "the current prefix. Use after trace_events for "
     "ID reuse, stale payloads or early replay. Compare picks, accepted owners and actual "
     "retirements separately. RETURN is FIFO per full id. REPLAY and RETIRE are ordered per "
     "stream. Group equal timestamps. Inspect witness.timeline and use its next_call to check "
@@ -121,6 +129,17 @@ register(
     "REPLAY(slot,stream[,data,last]), RETIRE(slot,stream), RESET or FLUSH. last defaults to 1. "
     "Use the configured event map when present. No wave or path input.",
     {
+        "cursor": dict(
+            STR,
+            maxLength=32,
+            description="Resume with the returned cursor on this connection. Only segments can accompany it.",
+        ),
+        "segments": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "Maximum new windows per call. Default 1. Use more for large captures.",
+        },
         "slot": {
             "type": "integer",
             "minimum": 0,
@@ -389,7 +408,7 @@ EXTRA["search_file"]["inputSchema"].update(
     }
 )
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.14.0"}
+INFO = {"name": "rtl-lens", "version": "0.15.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
@@ -428,6 +447,8 @@ def validate(name, args, managed=False, observed=False):
         tools = {**tools, **OBSERVATION}
     if not isinstance(name, str) or name not in tools or not isinstance(args, dict):
         raise ValueError("Expected a known tool and a JSON object")
+    if name == "transaction_trace" and "cursor" in args and set(args) - {"cursor", "segments"}:
+        raise ValueError("Use cursor with segments only. The initial filters are retained.")
     spec = tools[name]["inputSchema"]
     if set(args) - spec["properties"].keys() or not set(spec["required"]).issubset(args):
         raise ValueError("Expected parameters: " + str(spec))
@@ -547,7 +568,11 @@ def attach(reader, path, event_map=None):
 
 
 def _observation(capture, name, args):
-    if name == "trace_events":
+    if name in ("trace_events", "assertion_check") and "from_line" in args:
+        from transaction_scan import events
+
+        result = events(capture, assertion=name == "assertion_check", **args)
+    elif name == "trace_events":
         result = capture.query(**args)
     elif name == "transaction_trace":
         from transaction_trace import trace
@@ -558,6 +583,8 @@ def _observation(capture, name, args):
 
         result = check(capture, **args)
     stale = result["status"] == "stale"
+    if stale:
+        capture.transaction_scan = None
     result["freshness"] = {"status": "stale" if stale else "verified", "checked": 1}
     return result
 

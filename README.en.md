@@ -8,11 +8,17 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.15.0
+
+Follow transactions across large, completed text and JSONL captures. In MCP, follow the top-level `next_call` on the same connection until `scan.complete` or a hard stop. Counts are cumulative. The last timestamp can span windows. A repeated request reuses the current prefix. Use `witness.next_call` for the original replay row and `assertion_check(from_line=...)` for a local check.
+
+Each segment covers up to 8 MiB or 120,000 physical lines. Request 1 to 8 per call. The CLI supports `--scan-all` to follow continuations in one process. Checkpoints are memory-only. Restart after changing the capture. Existing schema 7 indexes work unchanged. See [examples](dev/ownership/README.md) and the [large log benchmark](dev/transaction_bench.md).
+
 ## Version 0.14.0
 
 Use `transaction_trace` to investigate stale reads even when the busy bit has already cleared. It pairs responses by full ID, tracks replay and retirement separately for each stream, and tests for overlap by physical slot. Follow `witness.timeline` to the relevant rows, then check the actual memory writes and consumer. A missing response leaves replay timing unconfirmed.
 
-The [worked example](dev/ownership/README.md) shows one slot returning `0x42` a clock after replaying `0x7b`. Use `--event-map` to translate existing columns. Attach only a completed, single-clock log that starts empty. Inspect channel coverage, `partial` and `issues`. A query scans up to 8 MiB and 120,000 lines from the start. The client may send records to its model provider. VCD supports change queries only.
+The [worked example](dev/ownership/README.md) shows one slot returning `0x42` a clock after replaying `0x7b`. Use `--event-map` to translate existing columns. Attach only a completed, single-clock log that starts empty. Inspect channel coverage, `partial` and `issues`. The client may send records to its model provider. VCD supports change queries only.
 
 ```sh
 python3 -IB lens.py index --root dev/ownership --source slots.sv --db slots.db

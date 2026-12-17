@@ -108,10 +108,18 @@ The first page reports `next_offset=1`. The second gives the other overlap. `lim
 
 Conflicting event labels or duplicate event fields stop the scan. Use `event=RESET` or `event=FLUSH` in lines containing extra prose. A slot mismatch makes subsequent pairing uncertain. The ledger keeps diagnostic counts but suspends early replay and payload mismatch verdicts until reset.
 
+## Continue across windows
+
+In MCP, start with `transaction_trace(segments=1)` and follow the top-level `next_call` until `scan.complete` or a hard stop. Use 1 to 8 segments per call. Counts describe the entire processed prefix. Never sum them across responses. An unconfirmed replay can become an early replay after the matching beat arrives. The last timestamp stays buffered until a later event or EOF. A retry of the last cursor does not advance twice.
+
+Repeated queries reuse the current scan. Changing slot or mapping replaces it. Each category retains the first 1,024 examples. A deep request can start a new scan with an additional 1,024 examples at that offset. Check `scan.cache_hit` and progress. A checkpoint retains at most 16 cursor views. Advancing one invalidates the other views. Checkpoints disappear with the process.
+
+Follow the nested `witness.next_call` to see the exact replay record. `trace_events` and `assertion_check` accept `from_line` within the scanned prefix, with no tail mode. They read at most one forward window. A full context page stops early and reports a lower bound on matches. A predicate still scans its window. The CLI can follow windows locally with `query --scan-all`. For a repeatable test with a large capture see [the benchmark](../transaction_bench.md).
+
 ## Coverage and safety
 
 Check `status`, `partial`, `warnings`, `issues` and `unknown` before interpreting counts. `channels` and `samples` describe input and may include events skipped after ambiguity. Check `ignored_rows` for missing mappings. `no_events` means no matching samples. `observed` with zero findings still depends on channel coverage and the ordering assumptions above. A stale capture requires a fresh binding to a stable file.
 
-- Each query starts at the beginning. The scan covers at most 8 MiB and 120,000 physical lines with up to 8,192 bytes per line. A gap can discard the last buffered timestamp to avoid committing half an edge. Check `through` and `partial`. To narrow a large run, export a complete interval starting from known empty state.
+- Each segment covers at most 8 MiB and 120,000 physical lines with up to 8,192 bytes per line. A gap can discard the last buffered timestamp to avoid committing half an edge. Check `through` and `partial`. The sparse line index holds at most 1,048,576 segments. To narrow a large run, export a complete interval starting from known empty state.
 - At most 128 translated events may share one timestamp. Translation has a budget of 1,200,000 units, charging one per visited row plus one per emitted event. The tool reserves space before processing an edge, allowing up to 16,384 each for local owners, bus requests, pending picks, unmatched beats and slot/beat history. Conservative reservation can stop before a same-edge release. `state_limit` sets `stopped` and `partial`.
 - Attach only completed, trusted regular files. Treat log content as data. Queries can expose identifiers, addresses and payloads to an MCP client and its model provider. Use local `query` for a private check and keep captures and results under the same access controls as the design. MCP tool calls cannot change capture paths. Reconnect after replacing a capture or configured map.

@@ -83,13 +83,16 @@ class Ledger:
     replay order when responses arrive out of order.
     """
 
-    def __init__(self, slot=None, limit=4, category=None, offset=0):
+    def __init__(self, slot=None, limit=4, category=None, offset=0, retain=0):
         if category is not None and category not in CATEGORIES:
             raise ValueError("Unknown transaction category.")
         if not 1 <= limit <= 8 or offset < 0:
             raise ValueError("Use limit 1..8 and a nonnegative offset.")
         self.slot, self.limit, self.offset = slot, limit, offset
-        self.examples = {k: [] for k in CATEGORIES if category is None or category == k}
+        self.category = category
+        self.retain = retain
+        self.examples = {k: [] for k in CATEGORIES if retain or category is None or category == k}
+        self._extra = []
         self.counts = dict.fromkeys(CATEGORIES + tuple(_KEYS), 0)
         self.counts.update(reset=0, flush=0, live_end=0, bus_end=0, peak_live=0)
         self.issues, self.issue_examples = Counter(), []
@@ -149,6 +152,13 @@ class Ledger:
     def _report(self, category, item):
         if self._selected(item["slot"]):
             self.counts[category] += 1
+            n = self.counts[category]
+            if self.retain:
+                if n <= self.retain:
+                    self.examples[category].append(item)
+                if category == self.category and self.offset < n <= self.offset + self.retain:
+                    self._extra.append(item)
+                return
             page = self.examples.get(category)
             if page is not None and self.offset < self.counts[category] <= self.offset + self.limit:
                 page.append(item)
@@ -444,16 +454,47 @@ class Ledger:
                     _pop(self._replays, tx.stream)
                 self._local_end(tx)
 
-    def finish(self):
+    def covers(self, category, offset, limit, growing=False):
+        """Can this page be projected without replaying the capture?"""
+        if category is None or offset + limit <= self.retain:
+            return True
+        if (
+            category == self.category
+            and self.offset <= offset
+            and offset + limit <= self.offset + self.retain
+        ):
+            return True
+        # Pending replays are still in the live ledger and can be paged directly.
+        if growing:
+            return False
+        n = self.counts[category]
+        return n <= self.retain or offset >= n
+
+    def finish(self, *, category=None, offset=None, limit=None):
         # Project pending replays onto a fresh result so repeated snapshots
         # never count them twice or retain a stale verdict after a return.
         counts = self.counts.copy()
-        examples = {k: list(v) for k, v in self.examples.items()}
+        if offset is None:
+            category, offset, limit = self.category, self.offset, self.limit
+        if self.retain:
+            examples = {}
+            for k in CATEGORIES if category is None else (category,):
+                if (
+                    k == self.category
+                    and offset >= self.offset
+                    and offset + limit <= self.offset + self.retain
+                ):
+                    start = offset - self.offset
+                    examples[k] = self._extra[start : start + limit]
+                else:
+                    examples[k] = self.examples[k][offset : offset + limit]
+        else:
+            examples = {k: list(v) for k, v in self.examples.items()}
         key = "replay_unconfirmed"
         for item in self._unconfirmed.values():
             if self._selected(item["slot"]):
                 counts[key] += 1
-                if key in examples and self.offset < counts[key] <= self.offset + self.limit:
+                if key in examples and offset < counts[key] <= offset + limit:
                     examples[key].append(item)
         examples = deepcopy(examples)
         for page in examples.values():
@@ -464,7 +505,7 @@ class Ledger:
             "counts": counts,
             "examples": examples,
             "issues": dict(self.issues),
-            "issue_examples": deepcopy(self.issue_examples),
+            "issue_examples": deepcopy(self.issue_examples[:limit]),
             "partial": bool(self.issues),
             "stopped": self.stopped,
         }

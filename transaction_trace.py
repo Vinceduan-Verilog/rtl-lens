@@ -289,7 +289,10 @@ def _witness(item):
         basis="One confirmed early replay. Equal times are simultaneous. The previous "
         "same-slot beat is a candidate source. Check actual RAM enables, address and lanes. "
         "Trace the consumer and first error independently.",
-        next_call=dict(name="trace_events", arguments=dict(start=item["time"], limit=16)),
+        next_call=dict(
+            name="trace_events",
+            arguments=dict(start=item["time"], from_line=item["line"], limit=16),
+        ),
     )
 
 
@@ -341,8 +344,11 @@ def _fit(out, category, offset):
     return out
 
 
-def trace(capture, slot=None, category=None, offset=0, limit=1, mapping=None):
-    from ownership import Ledger, CATEGORIES
+def trace(
+    capture, slot=None, category=None, offset=0, limit=1, mapping=None, cursor=None, segments=1
+):
+    from ownership import CATEGORIES
+    from transaction_scan import resume, stale
 
     fmt = capture.summary()["format"]
     if fmt not in ("log", "jsonl"):
@@ -351,23 +357,40 @@ def trace(capture, slot=None, category=None, offset=0, limit=1, mapping=None):
         raise ValueError("Use one of: " + ", ".join(CATEGORIES))
     if offset and category is None:
         raise ValueError("Specify category when using offset")
+    if type(segments) is not int or not 1 <= segments <= 8:
+        raise ValueError("Use segments=1..8")
+    if cursor is not None and (
+        slot is not None or category is not None or mapping is not None or limit != 1
+    ):
+        raise ValueError("Use cursor with segments only. The initial filters are retained.")
+    if type(limit) is not int or not 1 <= limit <= 6 or type(offset) is not int or offset < 0:
+        raise ValueError("Use limit=1..6 and a nonnegative offset")
     rules = getattr(capture, "event_rules", {})
     source = "configured" if rules else "canonical"
     if mapping is not None:
         rules = parse_map(mapping)
         source = "inline"
-    ledger = Ledger(slot=slot, limit=limit, category=category, offset=offset)
-    stream = _Samples(ledger, fmt, rules)
-    raw = capture.query(limit=1, visit=stream.visit, stop_on_gap=True)
-    if raw["status"] == "stale":
-        return dict(status="stale", partial=True, counts={}, examples={}, warnings=raw["warnings"])
-    notes = stream.errors + list(raw["warnings"])
-    if not raw["partial"]:
-        stream.commit()
-    elif stream.events:
+    result = resume(capture, cursor, segments, slot, rules, source, (category, offset, limit))
+    if result is None:
+        return stale(capture)
+    scan, (category, offset, limit), hit = result
+    stream = scan.stream
+    ledger = stream.ledger
+    notes = stream.errors + scan.warnings
+    out = ledger.finish(category=category, offset=offset, limit=limit)
+    # Budget the longer spelling of the flag on both cold and warm pages.
+    out["scan"] = scan.progress(capture, False)
+    if scan.resumable:
+        notes.append(
+            "Prefix only. Continue with next_call in this session. The last edge may still be buffered."
+        )
+        out["next_call"] = dict(
+            name="transaction_trace",
+            arguments=dict(cursor=scan.cursor_for((category, offset, limit)), segments=segments),
+        )
+    elif scan.failed and stream.events:
         notes.append("Omitted the last buffered timestamp because it may be incomplete.")
-    out = ledger.finish()
-    out["partial"] = bool(out["partial"] or raw["partial"] or stream.unknown or stream.errors)
+    out["partial"] = bool(out["partial"] or not scan.complete or stream.unknown or stream.errors)
     if out.get("stopped"):
         notes.append("Ownership state budget reached.")
     if any(key.startswith("ambiguous_") for key in out["issues"]):
@@ -393,9 +416,9 @@ def trace(capture, slot=None, category=None, offset=0, limit=1, mapping=None):
         status = "observed"
     out.update(
         status=status,
-        slot=slot,
-        time_unit=raw["time_unit"],
-        mapping=source,
+        slot=ledger.slot,
+        time_unit=scan.unit or "",
+        mapping=scan.source,
         through=stream.committed,
         samples=stream.groups,
         channels=dict(stream.channels),
@@ -406,4 +429,6 @@ def trace(capture, slot=None, category=None, offset=0, limit=1, mapping=None):
         "ordered retirement. Distinguish selection risk from accepted overlap. Missing channels "
         "cannot prove safety. Use category and offset to page examples, trace_events for raw rows.",
     )
-    return _fit(out, category, offset)
+    out = _fit(out, category, offset)
+    out["scan"]["cache_hit"] = hit
+    return out

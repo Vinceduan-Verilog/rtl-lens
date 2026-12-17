@@ -1,0 +1,183 @@
+"""One bounded, process-local transaction scan per attached capture."""
+
+from array import array
+from bisect import bisect_right
+from secrets import token_hex
+
+from ownership import Ledger
+
+# Keep a prefix for normal drill-down and one extra block for deep pages.
+_RETAIN = 1024
+_MAX_SEGMENTS = 1 << 20
+
+
+def stale(capture):
+    capture.transaction_scan = None
+    return dict(
+        status="stale",
+        partial=True,
+        counts={},
+        examples={},
+        warnings=["Capture changed or is unavailable. Reopen the service."],
+    )
+
+
+class Scan:
+    """The live ledger is the checkpoint. Uncommitted events stay on their edge."""
+
+    def __init__(self, fmt, rules, source, slot, view):
+        from transaction_trace import _Samples
+
+        category, offset, limit = view
+        ledger = Ledger(slot=slot, limit=6, category=category, offset=offset, retain=_RETAIN)
+        self.stream = _Samples(ledger, fmt, rules)
+        self.source = source
+        self.view = view
+        self.unit = None
+        self.byte = 0
+        self.line = 1
+        self.complete = False
+        self.failed = False
+        self.warnings = []
+        self.previous = None
+        self.views = {}
+        # Sparse absolute positions. At most 16 MiB for both arrays combined.
+        self.lines = array("Q")
+        self.offsets = array("Q")
+
+    def accepts(self, slot, source, rules, view):
+        return (
+            self.stream.ledger.slot == slot
+            and self.source == source
+            and self.stream.rules == rules
+            and self.stream.ledger.covers(*view, growing=self.resumable)
+        )
+
+    @property
+    def resumable(self):
+        return not (self.complete or self.failed)
+
+    def cursor_for(self, view):
+        # A prefix may be inspected with several different page sizes and
+        # categories before choosing which one to carry to the next window.
+        for token, saved in self.views.items():
+            if saved == view:
+                return token
+        if len(self.views) >= 16:
+            del self.views[next(iter(self.views))]
+        token = token_hex(16)
+        self.views[token] = view
+        return token
+
+    def anchor(self, line):
+        if not 1 <= line < self.line:
+            raise ValueError("from_line must be in the scanned transaction prefix")
+        pos = bisect_right(self.lines, line) - 1
+        return self.offsets[pos], self.lines[pos]
+
+    def advance(self, capture, segments):
+        stream = self.stream
+        self.views.clear()
+        for _ in range(segments):
+            stream.work = 0
+            raw = capture.segment(self.byte, self.line, stream.visit, self.unit)
+            if raw["status"] == "stale":
+                return False
+            self.lines.append(self.line)
+            self.offsets.append(self.byte)
+            before = self.byte
+            self.byte, self.line, self.unit = raw["byte"], raw["line"], raw["unit"]
+            self.warnings.extend(raw["warnings"])
+            if raw["partial"] or stream.errors or stream.ledger.stopped:
+                self.failed = True
+                break
+            if raw["eof"]:
+                stream.commit()
+                self.failed = stream.ledger.stopped
+                self.complete = not self.failed
+                break
+            if self.byte <= before or len(self.lines) >= _MAX_SEGMENTS:
+                self.failed = True
+                self.warnings.append("Scan stopped at the segment limit or a non-advancing window.")
+                break
+        return True
+
+    def progress(self, capture, cache_hit):
+        return dict(
+            complete=self.complete,
+            resumable=self.resumable,
+            cache_hit=cache_hit,
+            segments=len(self.lines),
+            lines=self.line - 1,
+            bytes=self.byte,
+            total_bytes=capture.summary()["bytes"],
+            buffered_time=self.stream.time if self.resumable and self.stream.events else None,
+        )
+
+
+def resume(capture, cursor, segments, slot, rules, source, view):
+    """Return (checkpoint, requested view, cache hit) or None after a stale read."""
+    current = getattr(capture, "transaction_scan", None)
+    if current is not None and not capture.fresh():
+        return None
+    if cursor is not None:
+        if (
+            not isinstance(cursor, str)
+            or current is None
+            or (cursor not in current.views and cursor != current.previous)
+        ):
+            raise ValueError("Expired or unknown cursor. Retry without cursor on this connection.")
+        if cursor == current.previous:
+            return current, current.view, True
+        current.previous = cursor
+        current.view = view = current.views[cursor]
+    elif current is not None and current.accepts(slot, source, rules, view):
+        return current, view, True
+    else:
+        current = Scan(capture.summary()["format"], rules, source, slot, view)
+
+    # An exception during translation must never publish a half-advanced state.
+    capture.transaction_scan = None
+    if not current.advance(capture, segments):
+        return None
+    capture.transaction_scan = current
+    return current, view, False
+
+
+def events(capture, from_line, assertion=False, **options):
+    scan = getattr(capture, "transaction_scan", None)
+    if scan is None or options.get("tail"):
+        raise ValueError(
+            "from_line requires a previous transaction_trace on this connection and no tail"
+        )
+    try:
+        anchor = capture.locate(scan.anchor(from_line), from_line)
+    except OSError:
+        stale(capture)
+        if assertion:
+            return dict(
+                status="stale",
+                partial=True,
+                counterexamples=[],
+                warnings=["Capture changed. Reopen the service."],
+            )
+        return dict(
+            capture.summary(),
+            status="stale",
+            rows=[],
+            matched=0,
+            partial=True,
+            truncated=False,
+            time_unit="",
+            warnings=["Capture changed. Reopen the service."],
+        )
+    if assertion:
+        from sample_check import check
+
+        out = check(capture, anchor=anchor, **options)
+    else:
+        out = capture.query(anchor=anchor, **options)
+    out["from_line"] = from_line
+    if out["status"] == "stale":
+        capture.transaction_scan = None
+    return out

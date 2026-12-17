@@ -1,6 +1,28 @@
-# RTL Lens 0.14.0 测试与复现
+# RTL Lens 0.15.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.15.0 分段、缓存和按行回查
+
+2026-12-17 在 Windows x86-64、Python 3.12.10、SQLite 3.49.1 上运行 `python -I -B selftest.py --all`。443 项中 439 项通过，跳过 4 项 Linux 专项。新增测试覆盖跨窗口 CRLF 和 UTF-8、末行没有换行符、同一时刻拆分、乱序时间、跨段单位冲突、重复游标、文件被替换、分页切换、上下文定位和 CLI 整段扫描。
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_capture_windows.py' -v
+python3 -B -m unittest discover -s tests -p 'test_transaction_scan.py' -v
+python3 -IB dev/transaction_bench.py
+python3 -IB dev/transaction_bench.py --lines 2000000
+```
+
+下表取[合成负载](dev/transaction_bench.md)每组一次实测，服务通过 stdio 处理请求。各用例新开进程，计时包含请求传输和 JSON 处理，不含日志生成、初始化或模型推理。各行保持 96 字节。每次请求处理一段，首扫耗时合计包括全部续扫。峰值是服务进程的工作集高水位。
+
+| 行数 | 场景 | 段数 | 首扫合计 | 同一查询命中缓存 | 峰值 |
+|---:|---|---:|---:|---:|---:|
+| 250,000 | 正常 | 3 | 3.556 s | 0.985 ms | 28.56 MiB |
+| 250,000 | 故障 | 3 | 3.647 s | 1.416 ms | 28.25 MiB |
+| 2,000,000 | 正常 | 23 | 28.971 s | 1.424 ms | 28.52 MiB |
+| 2,000,000 | 故障 | 23 | 27.695 s | 1.472 ms | 28.40 MiB |
+
+200 万行故障组在第 1,922,379 行观察到第二拍重放，对应返回在下一段。上一段显示一次待确认，最终确认为一次早重放和一次数据不符。回查原文耗时 15.223 ms，字节偏移 184,548,288。两页交叠样例均命中缓存，分别用时 1.033 ms 和 0.961 ms。正常组无交叠。每组最多三个同时存活的请求，内存结果仅适用于这一并发度。更深的队列和高密度异常会增加状态占用。
 
 ## 0.14.0 跨周期事务追踪
 

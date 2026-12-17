@@ -1,4 +1,4 @@
-# RTL Lens 0.14.0 使用指南
+# RTL Lens 0.15.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
@@ -349,6 +349,30 @@ python3 -I -B lens.py query --db "$DB" fault_trace module=thermal_alarm signal=a
 
 [英文示例](dev/ownership/README.md)给出可直接运行的单拍与多拍命令、日志格式、`--event-map` 字段映射、证据分页和状态上限。以下示例使用的 `sample.txt` 只记录分配时的信号，跨周期示例另用 `transactions.txt`。
 
+### 分段扫描大日志
+
+`transaction_trace` 适用于已经写完的文本和 JSONL。先保证日志从已知空闲或复位状态开始，完整记录同一时钟域的握手。跨时钟事件应分开核对。VCD 仍只适合查询变化。
+
+1. 在一次 MCP 连接中先调用 `transaction_trace()`。默认一段，可用 `segments=4` 一次推进最多四段，取值 1 至 8。每段先达到 8 MiB 或 120,000 个物理行就停在完整行边界。日志较密或客户端超时较短时，保持默认值。
+2. 看顶层 `next_call`。若存在，用其 `name` 和 `arguments` 继续。`cursor` 只可与 `segments` 一起传，沿用原选择条件。重发刚用过的游标会得到当前结果。所有计数都是累计值，不要相加。直接重复首条查询只会读取当前进度。
+3. `scan.lines` 与 `scan.bytes` 表示已经处理的输入范围。`through` 表示最后提交的采样时刻。`scan.buffered_time` 可能还缺下一段中的同拍事件。`replay_unconfirmed` 在后续收到匹配响应时可能减少。
+4. `scan.complete=true` 表示已读到文件末尾。此时仍需检查 `partial`、`issues`、未知值和通道是否齐全。`complete=false` 且 `resumable=false` 表示此次扫描已停止，不能据此排除后续故障。遇到乱序、混合单位、坏行或状态超限，请按告警定位缺口。`stale` 表示源文件变化，已丢弃快照，需重新启动并绑定。
+5. 优先按 `witness.next_call` 查看重放原始行。`trace_events(from_line=...)` 和 `assertion_check(from_line=...)` 可从已扫描范围内的绝对行号开始，最多向后读取一个窗口。不能同时用 `tail=true`。原文页满时会提前停下，`matched` 为下界。断言仍检查整个选定窗口。局部检查通过只适用于该窗口。
+
+同一连接只保留一份内存快照，断开后消失，不产生磁盘缓存。每次复用会复核文件身份、大小和时间戳。改变 `slot` 或字段映射会从头开始。每类保留前 1,024 个例子，深分页可另留一组从请求偏移开始的 1,024 个例子。超出范围可能重新扫描，请看 `scan.cache_hit`、`scan.complete` 和 `next_call`。同一进度最多保留 16 个分页视图的游标，推进后其它旧游标失效。稀疏行号表最多记录 1,048,576 段。
+
+CLI 调用各自启动新进程。加 `--scan-all` 会在本进程连续推进到末尾或明确的停止点。按行查询时会先用同样的映射扫描至目标行，重复探索优先使用常驻 MCP。以下命令从仓库或 ZIP 根目录执行。
+
+```bash
+DB="$(mktemp -d)/slots.db"
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db "$DB"
+python3 -IB lens.py query --db "$DB" --capture dev/ownership/transactions.txt --scan-all transaction_trace
+python3 -IB lens.py query --db "$DB" --capture dev/ownership/transactions.txt --scan-all trace_events from_line=13 limit=2
+python3 -IB lens.py query --db "$DB" --capture dev/ownership/transactions.txt --scan-all assertion_check from_line=13 event=REPLAY 'predicate=data==0x42'
+```
+
+第 13 行重放值为 `0x7b`，最后一条命令应返回一个反例。可用[大日志基准](dev/transaction_bench.md)检查游标、跨段同拍复用、回查位置和峰值内存。
+
 ### 先看一条合法复用和一条反例
 
 [示例设计](dev/ownership/slots.sv)有四个工位。第 18 行按当前指针预告一个空位，第 26 行按已保存的编号实际释放。下面的命令在仓库根目录执行，使用新的示例库。无需仿真器。
@@ -395,9 +419,9 @@ python3 -IB "$TOOL/register_claude.py" --root /path/to/soc --db /local_scratch/s
 ### 运行记录的边界
 
 - `trace_events` 支持 UTF-8 文本、`.jsonl` / `.ndjson` 和 `.vcd`。`terms` 是空格分隔的字面词，最多 16 个，忽略大小写，匹配任一词。日志搜索整行，VCD 搜信号名。`start`、`end` 为含端点的非负十进制字符串，单位按原始数值。VCD 使用原始 tick，`time_unit` 给出 timescale。`tail=true` 取最后的匹配项，结果按文件顺序返回，默认 24 条，最多 64 条。
-- 每次扫描最多 8 MiB 和 120,000 个物理行。长日志的 `tail=true` 从文件尾部截取，行号未知时给字节偏移。VCD 必须先读头部，只能获取开头预算内的变化，最多 8,192 条变量声明、2,048 位、300,000 个词元、120,000 次变化。位向量保留原始比特和 X/Z，不推断边沿。大波形应先导出目标时窗和信号。`partial` 表示扫描有缺口，`truncated` 表示返回内容有裁剪。单行超过 8,192 字节会跳过，长文本最多显示 1,024 字符。
+- 每个窗口最多 8 MiB 和 120,000 个物理行。长日志的 `tail=true` 从文件尾部截取，行号未知时给字节偏移。VCD 必须先读头部，只能获取开头预算内的变化，最多 8,192 条变量声明、2,048 位、300,000 个词元、120,000 次变化。位向量保留原始比特和 X/Z，不推断边沿。大波形应先导出目标时窗和信号。`partial` 表示扫描有缺口，`truncated` 表示返回内容有裁剪。单行超过 8,192 字节会跳过，长文本最多显示 1,024 字符。
 - `assertion_check` 仅适用于文本和 JSONL。文本用空白分隔 `key=value` 和独立事件标签，或用 `event=ISSUE`。JSONL 每行一个扁平对象，例如 `{"ns":15,"event":"ISSUE","busy":"0x3","chosen":0,"finish":1,"saved":0}`。事件标签和字段名区分大小写。`when` 默认为 1。`predicate` 用无符号十进制、`0x`、`0b`、字段、位选、括号、`!`、`&&`、`||` 和比较构成。字段零扩展到 256 位，方括号只取一个比特，解包数组请展开成独立列。相邻比较须拆开写。缺列和 X/Z 作为未知参与三值逻辑。
-- 只检查同一条采样记录，不执行任意 SV 或 Python。检查从文件开头扫描，最多返回 8 个反例和 8 个未知示例。`violated` 有反例，`inconclusive` 有缺口或未知，`vacuous` 没有触发，`holds_on_samples` 只表示有效样本均满足。运行记录变化时 `stale` 要求重新启动服务。静态索引和采集文件各自核对，文件未变不能证明二者来自同一次构建。
+- 只检查同一条采样记录，不执行任意 SV 或 Python。检查默认从文件开头扫描一个窗口，提供 `from_line` 可改变起点，最多返回 8 个反例和 8 个未知示例。`violated` 有反例，`inconclusive` 有缺口或未知，`vacuous` 没有触发，`holds_on_samples` 只表示有效样本均满足。运行记录变化时 `stale` 要求重新启动服务。静态索引和采集文件各自核对，文件未变不能证明二者来自同一次构建。
 - 只有在选路、时钟、掩码和所有权写入符合识别模式时才建议具体断言。静态驱动采样超过 1,024 项时省略候选。区分选择时刻、握手时刻、实际释放时刻。占用位本身已经损坏后，还需按接受和退役记录独立维护在途计数。
 
 ## 11 个通用查询工具
@@ -491,4 +515,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.14.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.15.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

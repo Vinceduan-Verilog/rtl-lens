@@ -51,6 +51,42 @@ def _options(tokens, properties):
     return values
 
 
+def _query_capture(reader, name, options, scan_all):
+    import protocol
+
+    # Continuations live in a server process. A CLI invocation must advance
+    # its own checkpoints, never print a cursor that cannot be used again.
+    if name == "transaction_trace" and isinstance(options, dict) and "cursor" in options:
+        raise ValueError("Cursors require the same MCP session. Use query --scan-all.")
+    line = options.get("from_line") if isinstance(options, dict) else None
+    anchored = name in ("trace_events", "assertion_check") and line is not None
+    if scan_all and name != "transaction_trace" and not anchored:
+        raise ValueError("--scan-all requires transaction_trace or a log query with from_line")
+    if anchored and not scan_all:
+        raise ValueError("Use --scan-all to locate from_line in a fresh CLI process")
+    if anchored:
+        protocol.validate(name, options, False, protocol._enabled(reader, name))
+    if scan_all:
+        request = options if name == "transaction_trace" else {}
+        while True:
+            result = protocol.invoke(reader, "transaction_trace", request)
+            if anchored and result.get("scan", {}).get("lines", 0) >= line:
+                return protocol.invoke(reader, name, options)
+            if "next_call" not in result:
+                if anchored:
+                    raise ValueError(
+                        "Could not reach from_line. Check the transaction scan and mapping."
+                    )
+                return result
+            request = result["next_call"]["arguments"]
+    result = protocol.invoke(reader, name, options)
+    if name == "transaction_trace" and result.pop("next_call", None):
+        result["scan"]["resumable"] = False
+        result["warnings"] = [w for w in result["warnings"] if not w.startswith("Prefix only.")]
+        result["warnings"].append("Prefix only. Rerun this local query with --scan-all.")
+    return result
+
+
 def query(args):
     import protocol
     from navigate import Reader
@@ -66,7 +102,7 @@ def query(args):
     reader = Reader(args.db)
     with closing(reader.db):
         protocol.attach(reader, getattr(args, "capture", None), getattr(args, "event_map", None))
-        result = protocol.invoke(reader, args.tool, options)
+        result = _query_capture(reader, args.tool, options, getattr(args, "scan_all", False))
     if (
         not args.json
         and args.tool == "overview"

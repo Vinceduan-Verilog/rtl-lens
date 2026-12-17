@@ -140,7 +140,7 @@ def _fields(text, event, fmt):
     return pairs if event in words else None
 
 
-def check(capture, event, predicate, when="1", start="", end="", limit=3):
+def check(capture, event, predicate, when="1", start="", end="", limit=3, anchor=None):
     fmt = capture.summary()["format"]
     if fmt not in ("log", "jsonl"):
         raise ValueError("Select a sampled event log. VCD changes are not clock samples.")
@@ -193,7 +193,12 @@ def check(capture, event, predicate, when="1", start="", end="", limit=3):
             )
 
     raw = capture.query(
-        terms=event if fmt == "log" else "", start=start, end=end, limit=1, visit=visit
+        terms=event if fmt == "log" else "",
+        start=start,
+        end=end,
+        limit=1,
+        visit=visit,
+        anchor=anchor,
     )
     if raw["status"] == "stale":
         return dict(status="stale", partial=True, counterexamples=[], warnings=raw["warnings"])
