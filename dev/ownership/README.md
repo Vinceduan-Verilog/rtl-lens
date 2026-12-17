@@ -163,6 +163,20 @@ In Claude Code, start with `transaction_chain()`. The default search scans to co
 
 Remove the TAKE record or the map and observe `consume_observed=false`. Only a uniquely matched final beat on the retirement edge can support that flag. A matched transform and report describe a correlation under the map. Check actual memory writes, handshake enables, widths and register updates in the RTL. A report observed before an edge can reflect a register written on the preceding edge. The [chain benchmark](../chain_bench.md) covers missing transfers and legal simultaneous releases across process restarts.
 
+### Check the identity of a request
+
+With a configured consumer map, look for `transaction_evidence` on an unfiltered tail query, `debug_start`, `fault_trace` or a violated `assertion_check`. The candidate can be unrelated to the queried failure. To verify it, pass a `claims` object to `transaction_chain`. Use the same variables as above.
+
+```bash
+python3 -IB lens.py query --db "$DB" --capture "$DEMO/chain.txt" \
+  --chain-map "$DEMO/chain.map" --scan-all transaction_chain \
+  'claims={"previous_accept_line":10,"current_addr":"0x180","consume_time":"22","physical_writer_accept_line":4}' --json
+```
+
+Inspect `proof.claims`. Line 10 belongs to the current request. The previous owner's acceptance is on line 4, so the first claim is `contradicted`. The address and transfer time are `supported`. The physical writer stays `unknown` even when the replay matches an earlier response. Inspect `proof.unproven` and confirm the RTL write enables and byte selection. Claims check the selected chain and never filter it.
+
+Cold captures over 1 MiB require an explicit scan. Continue any ongoing filtered query using its original cursor. Automatic evidence can be condensed or omitted to keep the original result within the byte budget. Use `python3 -IB dev/guidance_bench.py` to measure the cutoff locally.
+
 ## Coverage and safety
 
 Check `status`, `partial`, `warnings`, `issues` and `unknown` before interpreting counts. `channels` and `samples` describe input and may include events skipped after ambiguity. Check `ignored_rows` for missing mappings. `no_events` means no matching samples. `observed` with zero findings still depends on channel coverage and the ordering assumptions above. A stale capture requires a fresh binding to a stable file.

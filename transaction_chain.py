@@ -297,6 +297,14 @@ def _finish(out, item, stages, raw):
     return out
 
 
+def _remember(scan, key, result):
+    # Keep misses too. A later advance clears all prefix-dependent views.
+    if len(scan.chain_cache) >= 4:
+        del scan.chain_cache[next(iter(scan.chain_cache))]
+    scan.chain_cache[key] = deepcopy(result)
+    return deepcopy(result)
+
+
 def chain(capture, time=None, slot=None, segments=1, cursor=None):
     if slot is not None and (type(slot) is not int or not 0 <= slot < 1 << 53):
         raise ValueError("Use a nonnegative slot identifier")
@@ -363,7 +371,7 @@ def chain(capture, time=None, slot=None, segments=1, cursor=None):
         out["gaps"].append(
             "No confirmed early replay or mismatch selected. This does not establish correct consumption."
         )
-        return out
+        return _remember(scan, key, out)
     context = _ownership_context(ledger, item)
     if context:
         out["release_context"] = context
@@ -385,9 +393,4 @@ def chain(capture, time=None, slot=None, segments=1, cursor=None):
             out["gaps"] = state["warnings"][:-1][:3]
             out["partial"] = bool(out["gaps"] or not scan.complete or ledger.stopped)
     out["gaps"].extend(gaps)
-    result = _finish(out, item, stages, raw)
-    # An advance clears all prefix-dependent views.
-    if len(scan.chain_cache) >= 4:
-        del scan.chain_cache[next(iter(scan.chain_cache))]
-    scan.chain_cache[key] = deepcopy(result)
-    return deepcopy(result)
+    return _remember(scan, key, _finish(out, item, stages, raw))

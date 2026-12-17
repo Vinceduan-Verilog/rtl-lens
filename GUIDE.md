@@ -1,10 +1,10 @@
-# RTL Lens 0.17.0 使用指南
+# RTL Lens 0.18.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.17.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.18.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
 ## Linux 快速开始
 
@@ -367,6 +367,37 @@ python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/chain.txt \
 
 第 13 行于 20 ns 重放 `0x7b`。它与前一个所有者的返回一致。本笔返回 `0x42` 在 21 ns 才到。第 16 行在 22 ns 观察到下游接受 `0x7b`。随后处理级记录相同输入和索引 8，24 ns 的报告同时匹配索引 8 和地址 `0x180`。行号和原始数值是观测事实，仍需核对 RTL 才能确定实际写入源、字节通道和报错寄存器更新沿。
 
+#### 核对事务身份和时刻
+
+同一个槽和 ID 可能先后分给不同的请求。先检查 `proof.requests` 中的槽、流、ID 和接受行。`released` 是较早退役的请求，`remaining` 是当时仍存活的请求，`previous` 是本次重放之前的所有者，`current` 是本笔请求。下例的第 2 行和第 10 行都用了 ID 4。第 4 行的 ID 5 才是返回旧值的那笔请求。
+
+沿用上面的数据库和示例日志。故意将前一笔接受行填成第 10 行，观察工具怎样核对。
+
+```bash
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/chain.txt \
+  --chain-map dev/ownership/chain.map --scan-all transaction_chain \
+  'claims={"previous_accept_line":10,"current_addr":"0x180","consume_time":"22","physical_writer_accept_line":4}' --json
+```
+
+| `proof.claims` 中的判断 | 结果 | 原因 |
+|---|---|---|
+| `previous_accept_line` | `contradicted` | 实际是第 4 行。第 10 行是本笔请求 |
+| `current_addr` | `supported` | 第 10 行地址是 `0x180` |
+| `consume_time` | `supported` | 第 16 行采到了真实接收 |
+| `physical_writer_accept_line` | `unknown` | 返回值相同无法证明存储阵列实际写使能和字节通道 |
+
+MCP 调用中将 `claims` 作为 JSON 对象传入。每次最多核对 16 项，只针对本次选中的事务。可用 `time` 或 `slot` 限定范围。`claims` 不参与选择。续查时原样使用显式查询返回的 `next_call`，它会保留待核对的字段。`proof.links` 给出关系，`proof.unproven` 列出证据缺口。若 `partial=true`，结论仅限已处理的记录。`unknown` 不能证明一个事件从未发生。
+
+- 对 `previous`、`current`、`released`、`remaining` 可追加 `_slot`、`_stream`、`_id`、`_addr`、`_accept_line`、`_accept_time`。
+- 对 `previous_return`、`previous_retire`、`release`、`pick`、`replay`、`return`、`retire`、`consume`、`transform`、`report` 可追加 `_line` 或 `_time`。行号是从 1 开始的整数，时间建议用采样单位下的十进制字符串。地址可用 `"0x180"`。大于 2⁵³−1 的无符号数请用字符串提交。事务证据里的这类数值会以字符串返回，以免 JavaScript 客户端舍入。
+- 布尔项 `same_as_previous_return` 核对幸存者与先前返回者的请求身份，`replay_before_return` 核对本笔重放是否早于对应拍的返回。`physical_writer_accept_line` 保留为未知，需要另外采集阵列写入证据。
+
+#### 自动附带的事务证据
+
+显式配置 `--chain-map` 后，`debug_start`、`fault_trace`、无筛选的 `trace_events(tail=true)` 和发现反例的 `assertion_check` 会在剩余空间附带 `transaction_evidence`。这是一次全局候选选择，和触发当前查询的源码位置或反例可能无关。先核对 `steps` 和 `requests`，再用 `transaction_chain` 查完整证据。`payload_views` 的低位和十进制表示仅用于比较，位宽、符号、单位、运算条件和采样沿都要查 RTL。
+
+冷日志最多自动处理 1 MiB，仍受单次扫描行数等限制。更大的日志返回 `deferred` 提示，显式扫描完成后可复用默认查询缓存。若已经在进行分页或过滤查询，请沿原查询的游标继续，避免切换范围。预算紧时摘要会缩短或省略，保留本次查询原有结果。配置了 `--snapshot-dir` 时自动扫描也可保存快照。日志字段和数据可能随普通诊断结果传给模型，限使用获准的采样和后端。
+
 #### 让 Claude Code 使用自己的运行记录
 
 给注册助手或 `serve` 传 `--capture` 和 `--chain-map`。如果上游事件不是标准字段，再传 `--event-map`。下面的命令仅预览，注册真实工程时替换示例路径并去掉 `--dry-run`。
@@ -606,4 +637,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.17.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.18.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

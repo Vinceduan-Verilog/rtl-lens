@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.18.0
+
+With a completed text or JSONL capture and an explicit `--chain-map`, `debug_start` and an unfiltered `trace_events(tail=true)` can include a candidate transaction timeline. Cold captures above 1 MiB require an explicit `transaction_chain` call. Follow the returned continuation if a scan needs more work.
+
+Reused IDs can make an unrelated response look convincing. Check the accepting line, address and transfer time with `transaction_chain(claims=...)`. The [example](dev/ownership/README.md#check-the-identity-of-a-request) exercises all three verdicts, including an unknown physical write source. Existing schema 7 databases work unchanged.
+
 ## Version 0.17.0
 
 Use `transaction_chain()` when the bus completed normally but the consumer saw stale data. Start with an empty argument object or supply a recorded time and optional slot. The result links ownership history, prior data, replay and the paired response. Provide an explicit `--chain-map` to check the receiving handshake and correlate later events by value and transaction key. Retirement alone leaves consumption unconfirmed.
