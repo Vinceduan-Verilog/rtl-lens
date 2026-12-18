@@ -2,7 +2,9 @@
 import json
 import re
 
+import assertion_timing
 import capture_review
+from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
 from sample_check import _number
 
@@ -20,7 +22,24 @@ SCHEMA = {
     "additionalProperties": False,
     "minProperties": 1,
     "properties": {
-        "draft": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "draft": {"type": "string", "minLength": 1, "maxLength": 4096,
+                  "description": "Paste the proposed Markdown evidence table with physical log line, "
+                                 "time (unit) and exact field=value columns, or short numeric claims."},
+        "anchor": dict(_LINE, description="Earliest abnormal FIFO acceptance or post-state line. "
+                       "Trace back from this sample, not the latest transaction."),
+        "channels": {
+            "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": True,
+            "description": "Verify named acceptances independently, including multiple on one line. "
+                           "Use default for bare valid/ready, b for bvalid/bready or b_fire, "
+                           "term for term_valid/term_ready, write_beat for write_beat_paired.",
+            "items": {
+                "type": "object", "additionalProperties": False, "required": ["line", "channel"],
+                "properties": {"line": _LINE, "channel": {
+                    "type": "string", "pattern": "^" + CHANNEL_PATTERN + "$"
+                }},
+            },
+        },
+        "assertion": assertion_timing.SCHEMA,
         "lines": dict(_LINES, description="Physical log lines cited in the explanation."),
         "consume_lines": dict(_LINES, description="Proposed acceptance edges, not post-state rows."),
         "values": {
@@ -46,7 +65,24 @@ def _line(x):
 
 def validate(args):
     if not isinstance(args, dict) or not args or args.keys() - SCHEMA["properties"].keys():
-        raise ValueError("Use answer_review with draft, lines, consume_lines or values.")
+        raise ValueError("Provide one or more answer_review properties.")
+    if "anchor" in args and not _line(args["anchor"]):
+        raise ValueError("Use a positive physical anchor line.")
+    if "assertion" in args:
+        assertion_timing.validate(args["assertion"])
+    if "channels" in args:
+        channels = args["channels"]
+        if not isinstance(channels, list) or not 1 <= len(channels) <= 16:
+            raise ValueError("Provide 1..16 channel selections.")
+        seen = set()
+        for item in channels:
+            if (not isinstance(item, dict) or item.keys() != {"line", "channel"}
+                    or not _line(item["line"]) or not isinstance(item["channel"], str)
+                    or not re.fullmatch(CHANNEL_PATTERN, item["channel"])):
+                raise ValueError("Use a physical line and channel prefix.")
+            seen.add((item["line"], item["channel"].lower()))
+        if len(seen) != len(channels):
+            raise ValueError("Duplicate line and channel.")
     if "draft" in args:
         text = args["draft"]
         if type(text) is not str or not 1 <= len(text) <= 4096 or not text.strip():
@@ -57,6 +93,8 @@ def validate(args):
             if (not isinstance(lines, list) or not 1 <= len(lines) <= 32
                     or not all(map(_line, lines)) or len(set(lines)) != len(lines)):
                 raise ValueError(f"{key} must be 1..32 distinct positive physical line numbers.")
+    if len(args.get("consume_lines", [])) + len(args.get("channels", [])) > 32:
+        raise ValueError("At most 32 combined consumption claims.")
     if "values" in args:
         values = args["values"]
         if not isinstance(values, list) or not 1 <= len(values) <= 8:
@@ -130,7 +168,31 @@ def _evidence(data, lines, claims, result=None):
     return out
 
 
-def review(capture, args):
+def _bounded(out, maximum):
+    """Drop optional detail first, preserving every contrary status and exact field diff."""
+    def fits():
+        return len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()) <= maximum - 128
+
+    if fits():
+        return out
+    out["reduced"] = []
+    for key in ("chain", "numbers", "table", "reverse", "consumption", "assertion"):
+        if key not in out:
+            continue
+        part = out[key]
+        out[key] = {name: part[name] for name in (
+            "status", "checked", "unchecked", "matched", "partial", "counts", "comparison",
+            "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
+        ) if name in part}
+        out["reduced"].append(key)
+        if fits():
+            return out
+    # Unreachable with current input bounds. Never let transport truncation imply success.
+    return {"status": out["status"], "partial": True, "reduced": list(out),
+            "scope": "Resubmit smaller independent claims for details."}
+
+
+def review(capture, args, maximum=14500):
     from answer_numbers import check
 
     validate(args)
@@ -141,8 +203,12 @@ def review(capture, args):
     refs = args.get("lines", [])
     consume = args.get("consume_lines", [])
     values = args.get("values", [])
-    cited = sorted(set(refs) | set(consume) | {x["line"] for x in values})
     claims = [{"line": n, "role": "consume"} for n in consume]
+    claims.extend(dict(item, role="consume") for item in args.get("channels", []))
+    anchor = args.get("anchor")
+    timing = args.get("assertion")
+    cited = sorted(set(refs) | {x["line"] for x in claims + values}
+                   | ({anchor} if anchor else set()) | ({timing["line"]} if timing else set()))
     out = _evidence(data, cited, claims)
     tail = page.get("confidence", {}).get("unterminated")
     reliable = not page["partial"] and page["time_unit"] != "mixed"
@@ -153,11 +219,35 @@ def review(capture, args):
         and not on_final_edge(tail, row["line"], row["time"])
     }
     out["unverified_lines"] = [n for n in cited if n not in live]
+    samples = list(live.values())
     if "draft" in args:
+        from table_review import check as review_table
+
         out["numbers"] = check(args["draft"])
+        if "|" in args["draft"]:
+            table = review_table(args["draft"], samples)
+            if table["tables"]:
+                out["table"] = table
+    if timing:
+        out["assertion"] = assertion_timing.derive(samples, timing, page["time_unit"])
+    if anchor or (cited and data[0].get("sampled_cdc")):
+        from reverse_transaction import trace
+
+        unmapped = not (hasattr(capture, "chain_rules") or hasattr(capture, "event_rules"))
+        reverse = trace(rows, cited, anchor=anchor) if reliable and unmapped else {}
+        if anchor or reverse:
+            out["reverse"] = reverse or {
+                "status": "partial", "partial": True,
+                "gaps": ["Need an unmapped log, reliable physical rows and a single time unit."],
+            }
+            # Never present the last observed crossing as if it belonged to the selected anchor.
+            if "chain" in out:
+                out["chain"]["selection"] = "Latest window hints only. Use reverse for the selected transaction."
     if values:
         out["values"] = _values(live, values)
     conflicts = (out.get("numbers", {}).get("status") == "contradicted"
+                 or out.get("table", {}).get("status") == "contradicted"
+                 or out.get("assertion", {}).get("status") == "contradicted"
                  or out.get("consumption", {}).get("status") == "contradicted"
                  or any(x["status"] == "contradicted" for x in out.get("values", [])))
     out["status"] = "contradicted" if conflicts else "review_required"
@@ -170,7 +260,7 @@ def review(capture, args):
         "time, pre-edge acceptance, next state and the first enabled checker. "
         "Correct conflicts and name unobserved steps. No automatic access to the final answer."
     )
-    return out
+    return _bounded(out, maximum)
 
 
 def supplement(capture, steps, result, maximum):

@@ -1,16 +1,57 @@
-# RTL Lens 0.28.0 使用指南
+# RTL Lens 0.29.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.28.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.29.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="answer-review-029"></a>
+
+### 0.29.0 从异常行回查 FIFO，核对通道、表格和断言时刻
+
+第 3 行读走的数据来自哪一笔写入？第 5 行能同时算 B 和 AW 握手吗？把下面七行虚构记录保存为带末尾换行的 `events.log`，用 `--capture events.log` 附加，不配置映射。物理行号从 1 起算。
+
+```text
+ps=1 WRITE scope=node.rx domain=s sample=pre wp=0 valid=1 ready=1 data=33
+ps=2 READ scope=node.rx domain=d sample=pre rp=0 valid=1 ready=0 data=33
+ps=3 READ scope=node.rx domain=d sample=pre rp=0 valid=1 ready=1 data=33
+ps=3 STATE scope=node domain=d sample=post done=1
+ps=4 BUS scope=node clock=d sample=pre bvalid=1 bready=1 awvalid=1 awready=0 addr=0x100009
+ps=6 WRITE scope=node.rx domain=s sample=pre wp=1 valid=1 ready=1 data=5
+ps=7 READ scope=node.rx domain=d sample=pre rp=1 valid=1 ready=1 data=5
+```
+
+向 `transaction_chain` 单独提交以下 MCP 参数。本例故意漏引前两行，写错地址，还声称两条通道都已握手，且断言后件在 4 ps 检查。
+
+```json
+{"answer_review":{
+  "anchor":3,
+  "lines":[3,4],
+  "channels":[{"line":5,"channel":"b"},{"line":5,"channel":"aw"}],
+  "draft":"|日志行|时刻(ps)|addr|\n|---|---|---|\n|5|4|0x10009|",
+  "assertion":{"line":5,"operator":"|=>","period":3,"claimed_time":4}
+}}
+```
+
+本例返回 `status=contradicted`。按以下顺序读结果。
+
+1. **回查指定事务。** `anchor` 选异常消费沿或沿后状态的物理行。`reverse` 给出第 1 行候选写入、第 2 行等待、第 3 行消费和第 4 行沿后状态，`missing_lines=[1,2]`。`chain` 可能指向窗口里更新的第 6、7 行。检查 `basis` 和 `gaps`，结合 RTL 核实槽位复用、同步和沿后使能。相同数据或相同时刻无法确认归属。
+2. **分通道确认。** `consumption.edges` 中 B 的 `valid=ready=1`，AW 的 `ready=0`。按 `channel` 查看各项。裸 `valid/ready` 用 `default`，`term_valid/term_ready` 用 `term`。`channels` 最多 16 项，同一行同一通道去重，与 `consume_lines` 合计最多 32 项。
+3. **核对原表。** `table.matched=1` 表示时刻匹配。`table.issues` 指向草稿第 3 行、日志第 5 行，实际地址为 `0x100009`。建议每行写一个物理行号、明确时间单位、原始字段名及无符号值。期望与实测分列。`resolved_rows` 统计引用齐全的表格行。多行引用须全部可查，阶段或数值有歧义时查看 `unchecked`。表格里的行号不会自动加入 `lines`。
+4. **推算断言检查沿。** 假设第 5 行是单时钟前件的最后一个采样沿，周期已确认为 3 ps。`|=>` 多等一拍，`assertion.evaluation_time` 为 7 ps，`claimed_time_matches=false`。未检查后件字段，`comparison=unknown`。要判断是否真的失败，还需核实前件、时钟连续性、复位、禁用条件和实际报错。
+
+`assertion` 必填 `line`、`operator`。`|->` 从同拍开始，`|=>` 从下一拍开始。额外的固定 `##N` 填 `delay`（0 至 1024）。若 `line` 对应非阻塞赋值安排使能更新的那一拍，且下一拍才采到新使能，填 `enable_after=1`。跨拍时提供正数 `period`，不从相邻日志推测周期。`period` 和 `claimed_time` 沿用日志单位，整数直接写，小数用十进制字符串，不带单位。可成对提供 `field`、`expected` 核对同实例同一时钟的沿前值。`conditional_failure_time` 仅表示在上述条件成立时采样值不符。
+
+若没有提供周期，工具可尝试按同一作用域和时钟下显式记录的 `cycle` 计数查找目标采样沿。请先核实该计数每拍递增。计数不可信或记录不足时，只使用相对拍数，不能用相邻两条日志的时间差代替周期。
+
+可按需组合这些字段与[原有参数](#answer-review)。复核最多覆盖日志末尾 512 条记录。检查 `window.limited` 和 `unverified_lines`。若 `reduced` 列出某项，拆小请求再看明细。更正后把实际交稿的表格再查一次。`review_required` 仍需人工复核。
 
 <a id="answer-review"></a>
 
 ### 0.28.0 作答前复核数字、消费沿和引用
 
-用 `--capture` 附加文本日志或 JSONL 后，在交稿前向 `transaction_chain` 单独传 `answer_review`。下表四项至少填一项，省略未用字段。物理行号从 1 开始，可用 `trace_events` 查找。每个行号列表内不得重复。工具合并 `lines`、`consume_lines` 和 `values` 中的行号核对引用，不从草稿推断引用关系。
+用 `--capture` 附加文本日志或 JSONL 后，在交稿前向 `transaction_chain` 单独传 `answer_review`。下表是 0.28.0 的四个基础字段，0.29.0 也可单独传 `anchor`、`channels` 或 `assertion`。至少填一项，省略未用字段。物理行号从 1 开始，可用 `trace_events` 查找。每个行号列表内不得重复。工具合并各结构化参数中的行号核对引用。
 
 | 字段 | 提交内容 |
 | --- | --- |
@@ -900,4 +941,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.28.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.29.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

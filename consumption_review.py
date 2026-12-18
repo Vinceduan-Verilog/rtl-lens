@@ -9,6 +9,7 @@ import re
 from collections import Counter, defaultdict, deque
 from decimal import Decimal
 
+import channel_review
 from evidence import _unique
 from sample_check import _number
 from sampled_cdc import _DECIMAL, _NAME as _PATH, _RESET, _UNKNOWN_TAG
@@ -19,16 +20,24 @@ _SUPPORTED = "supported_on_samples"
 _UNKNOWN = "unknown"
 _CONFLICT = "contradicted"
 _PAIR = re.compile(r"(r_?)?(valid|ready)")
-_OTHER_CHANNEL = re.compile(r"(?:\w+_|ar|aw|r|w|b)?(?:valid|ready|pop|empty|fire)", re.IGNORECASE)
+_OTHER_CHANNEL = re.compile(
+    r"(?:\w+_|ar|aw|r|w|b)?(?:valid|ready|pop|empty|fire|paired)", re.IGNORECASE
+)
 _CONTROL = {"fire", "pop", "empty"}
 _ASSERTION = {"antecedent", "consequent"}
-_REPORT = {"ERROR", "FATAL", "UVM_ERROR", "UVM_FATAL", "ASSERT_FAIL", "ASSERTION_FAILED"}
+_REPORT = re.compile(
+    r"(?:^|[_.:-])(?:ERROR|FATAL|REPORT|UVM_(?:INFO|WARNING)|ASSERT(?:ION)?|SVA)(?:$|[_.:-])",
+    re.IGNORECASE,
+)
+_FLUSH = re.compile(r"(?:\w+_)?flush(?:_?i)?", re.IGNORECASE)
 _ROLES = ("source", "step", "sync", "terminal", "consume")
 
 
 def _columns(text):
     """Accept only unambiguous monitor rows, including unlabeled key=value logs."""
     if not isinstance(text, str) or not text or len(text) > 8192:
+        return None, {}
+    if "\n" in text.rstrip() or "\r" in text.rstrip():
         return None, {}
     if text.lstrip().startswith("{"):
         fields = json.loads(text, parse_int=str, object_pairs_hook=_unique)
@@ -57,22 +66,51 @@ def _columns(text):
 
 def _assertion(event, fields):
     labels = set(re.split(r"[_.:-]", event.lower()))
-    for key in ("phase", "sample", "stage"):
-        if isinstance(fields.get(key), str):
-            labels.add(fields[key].lower())
-    return sorted(_ASSERTION.intersection(labels | fields.keys()))
+    for key, value in fields.items():
+        labels.add(key.lower())
+        if key.lower() in ("phase", "sample", "stage") and isinstance(value, str):
+            labels.add(value.lower())
+    return sorted(_ASSERTION.intersection(labels))
+
+
+def _phases(fields):
+    phases = [fields[k] for k in ("sample", "phase") if k in fields]
+    # Extra metadata can invalidate a sample but cannot supply the required pre tag.
+    if "post" not in phases and any(
+        k.lower() in ("sample", "phase", "stage")
+        and isinstance(v, str) and v.lower() in ("post", "post_nba", "post-nba")
+        for k, v in fields.items()
+    ):
+        phases.append("post")
+    return phases
+
+
+def _inhibited(event, fields):
+    if _RESET.fullmatch(event) or _FLUSH.fullmatch(event):
+        return "Reset or flush may inhibit acceptance."
+    for key, value in fields.items():
+        reset = _RESET.fullmatch(key)
+        if reset and _number(value) != int(bool(reset[1])):
+            return "Active or unknown reset."
+        if _FLUSH.fullmatch(key) and _number(value) != 0:
+            return "Active or unknown flush."
 
 
 def _transfer(fields):
-    """A partial handshake or a bare pop request cannot establish acceptance."""
+    """Keep unqualified claims restricted to the original single-interface forms."""
     pairs = [m for name in fields if (m := _PAIR.fullmatch(name))]
     other = fields.keys() - _CONTROL - {m[0] for m in pairs}
     if len({m[1] for m in pairs}) > 1 or any(_OTHER_CHANNEL.fullmatch(k) for k in other):
-        return _UNKNOWN, "Ambiguous valid/ready channels. Sample one interface."
+        return _UNKNOWN, "Ambiguous valid/ready channels. Specify one channel."
     bits = {k: _number(fields[k]) for k in _CONTROL.intersection(fields)}
     bits.update({m[2]: _number(fields[m[0]]) for m in pairs})
+    return _gates(bits)
+
+
+def _gates(bits):
+    """A partial handshake or a bare pop request cannot establish acceptance."""
     if any(v not in (0, 1) for v in bits.values()):
-        return _UNKNOWN, "Unknown or non-bit transfer control. Check X/Z and widths."
+        return _UNKNOWN, "Unknown or ambiguous transfer control. Check aliases, X/Z and widths."
     if bits.get("empty") == 1:
         return _CONFLICT, "empty=1. Visible data cannot establish a FIFO read."
     if bits.get("pop") == 0:
@@ -81,14 +119,18 @@ def _transfer(fields):
         return _CONFLICT, "valid=1 ready=0. Data visible under backpressure, no transfer."
     if bits.get("fire") == 0:
         return _CONFLICT, "fire=0. No transfer on this edge."
-    if len(pairs) == 1:
+    if bits.get("paired") == 0:
+        return _CONFLICT, "paired=0. No pairing on this edge."
+    if ("valid" in bits) != ("ready" in bits):
         return _UNKNOWN, "Incomplete valid/ready pair. Capture both before the edge."
-    if pairs:
+    if "valid" in bits:
         if not bits["valid"]:
             return _CONFLICT, "valid=0. Bus data may be visible without a valid item."
         return _SUPPORTED, "Pre-edge valid=1 ready=1."
     if bits.get("fire") == 1:
         return _SUPPORTED, "Pre-edge fire=1. Verify the fire predicate in RTL."
+    if bits.get("paired") == 1:
+        return _SUPPORTED, "Pre-edge paired=1. Verify the pairing predicate in RTL."
     if bits.get("pop") == 1 and bits.get("empty") == 0:
         return _SUPPORTED, "Pre-edge pop=1 empty=0."
     if "pop" in bits:
@@ -114,11 +156,26 @@ def _verify_fields(claim, fields):
     return None
 
 
-def _conflicts(records, selected):
+def _probes(fields, channels):
+    if None in channels and fields.get("scope") is not None:
+        bits = {
+            key: _number(value)
+            for key, value in fields.items()
+            if key in _CONTROL or _PAIR.fullmatch(key)
+        }
+        if bits:
+            yield None, bits, _transfer(fields)[0]
+    if channels != {None}:
+        for name, bits in channel_review.groups(fields).items():
+            if name in channels:
+                yield name, bits, _gates(bits)[0]
+
+
+def _conflicts(records, selected, channels):
     """Other pre samples can disqualify an edge, never supply its missing gates."""
     by_time = defaultdict(list)
     for line, row in records.items():
-        if not row or row.get("clipped") or row.get("weak_time_field") or row.get("unterminated"):
+        if not row or row.get("weak_time_field"):
             continue
         time = row.get("time")
         if isinstance(time, str) and _DECIMAL.fullmatch(time):
@@ -128,6 +185,7 @@ def _conflicts(records, selected):
         if len(lines) < 2 or selected.isdisjoint(lines):
             continue
         probes = defaultdict(list)
+        inhibited = set()
         for line in lines:
             try:
                 event, fields = _columns(records[line].get("text"))
@@ -135,29 +193,37 @@ def _conflicts(records, selected):
                 continue
             scope = fields.get("scope")
             clock = _clock(fields)
-            phases = [fields[k] for k in ("sample", "phase") if k in fields]
-            if not isinstance(scope, str) or not clock or not phases or any(
-                p != "pre" for p in phases
-            ):
+            phases = _phases(fields)
+            if scope is not None and not isinstance(scope, str):
                 continue
-            bits = {
-                key: _number(value)
-                for key, value in fields.items()
-                if key in _CONTROL or _PAIR.fullmatch(key)
-            }
-            if bits:
-                status, _ = _transfer(fields)
+            if not clock or not phases or any(p != "pre" for p in phases):
+                continue
+            domain = scope, clock
+            if _inhibited(event, fields):
+                # Reset can be logged under its own event on the same sampled clock.
+                inhibited.add(domain)
+                continue
+            for name, bits, status in _probes(fields, channels):
                 if status != _UNKNOWN:
                     bits["accepted"] = int(status == _SUPPORTED)
-                probes[scope, clock, event].append((line, bits))
-        for peers in probes.values():
+                elif name and (bits.get("valid") == 0 or bits.get("ready") == 0):
+                    # A lone low gate can disqualify a peer's fire, never prove a transfer.
+                    bits["accepted"] = 0
+                probes[domain, event, name].append((line, bits))
+        for (domain, _, channel), peers in probes.items():
+            blocked = domain in inhibited
+            if not blocked and len(peers) == 1:
+                continue
             seen = defaultdict(set)
+            uncertain = False
             for _, bits in peers:
                 for key, value in bits.items():
                     if value in (0, 1):
                         seen[key].add(value)
-            if any(len(values) > 1 for values in seen.values()):
-                conflicts.update(line for line, _ in peers)
+                    elif channel:
+                        uncertain = True
+            if blocked or uncertain or any(len(v) > 1 for v in seen.values()):
+                conflicts.update((line, channel) for line, _ in peers)
     return conflicts
 
 
@@ -170,6 +236,8 @@ def _assess(point, claim, event, fields):
             return _CONFLICT, "Proposed time differs."
     if claim.get("event", event) != event:
         return _CONFLICT, "Proposed event differs."
+    if _UNKNOWN_TAG.fullmatch(event):
+        return _UNKNOWN, "Unknown event label."
     scope = fields.get("scope")
     if "scope" in fields:
         if (
@@ -193,7 +261,7 @@ def _assess(point, claim, event, fields):
         point["clock"] = clock
         if claim.get("clock", clock) != clock:
             return _CONFLICT, "Proposed clock differs."
-    phases = [fields[k] for k in ("phase", "sample") if k in fields]
+    phases = _phases(fields)
     if "post" in phases:
         if "pre" in phases:
             return _UNKNOWN, "Conflicting pre/post sampling phases."
@@ -204,7 +272,11 @@ def _assess(point, claim, event, fields):
     if assertion:
         kind = "/".join(assertion)
         return _UNKNOWN, f"Assertion {kind}. Check trigger, delay and transfer separately."
-    if event.upper() in _REPORT:
+    if _REPORT.search(event) or any(
+        k.lower() in ("event", "severity", "level", "kind", "type")
+        and isinstance(v, str) and _REPORT.search(v)
+        for k, v in fields.items()
+    ):
         return _UNKNOWN, "A checker report cannot establish the transfer edge."
     if "clock" not in point:
         return _UNKNOWN, "Missing or ambiguous clock. Polarity alone is insufficient."
@@ -212,13 +284,16 @@ def _assess(point, claim, event, fields):
         return _UNKNOWN, "Need an explicit pre-edge sample. Verify NBA timing."
     if claim.get("sample", "pre") != "pre":
         return _CONFLICT, "Proposed phase differs from pre-edge sample."
-    if _RESET.fullmatch(event) or event.lower() == "flush" or _number(fields.get("flush", 0)) != 0:
-        return _UNKNOWN, "Reset or flush may inhibit acceptance."
-    for key, value in fields.items():
-        reset = _RESET.fullmatch(key)
-        if reset and _number(value) != int(bool(reset[1])):
-            return _UNKNOWN, "Active or unknown reset."
-    status, reason = _transfer(fields)
+    inhibited = _inhibited(event, fields)
+    if inhibited:
+        return _UNKNOWN, inhibited
+    if "channel" in point:
+        bits = channel_review.groups(fields).get(point["channel"])
+        if not bits:
+            return _UNKNOWN, "No gates for the selected channel in this record."
+        status, reason = _gates(bits)
+    else:
+        status, reason = _transfer(fields)
     if status == _CONFLICT and claim["role"] != "consume":
         return "not_consumed", reason
     if status == _SUPPORTED:
@@ -230,15 +305,20 @@ def _point(claim, row, provisional, conflicts):
     line = claim["line"]
     role = claim.get("role")
     point = {"line": line, "time": None, "role": role}
+    channel = channel_review.normalize(claim.get("channel"))
+    if "channel" in claim:
+        if role != "consume" or not channel:
+            return dict(point, status=_UNKNOWN, reason="Invalid consume channel.")
+        point["channel"] = channel
     time = row.get("time") if row else None
     if isinstance(time, str) and _DECIMAL.fullmatch(time):
         point["time"] = time
     if not row or not point["time"]:
         result = _UNKNOWN, "Missing or ambiguous physical row or timestamp."
-    elif row.get("clipped") or row.get("weak_time_field") or Decimal(time) in provisional:
+    elif row.get("weak_time_field") or Decimal(time) in provisional:
         result = _UNKNOWN, "Clipped, provisional or weakly timed record."
-    elif line in conflicts:
-        result = _UNKNOWN, "Conflicting pre-edge controls for the same scope, clock and event."
+    elif (line, channel) in conflicts:
+        result = _UNKNOWN, "Conflicting pre-edge controls or reset on this scope and clock."
     else:
         try:
             event, fields = _columns(row.get("text"))
@@ -254,6 +334,10 @@ def _point(claim, row, provisional, conflicts):
                 return None
             else:
                 result = _assess(point, claim, event, fields)
+                if role == "consume" and result[0] == _UNKNOWN:
+                    names = channel_review.suggestions(channel_review.groups(fields))
+                    if names:
+                        point["available_channels"] = names
         except (ValueError, RecursionError):
             result = _UNKNOWN, "Invalid or ambiguous record or field."
     status, reason = result
@@ -269,7 +353,9 @@ def check(rows, claims):
         if type(line) is int:
             records[line] = None if line in records else row
         time = row.get("time")
-        if row.get("unterminated") and isinstance(time, str) and _DECIMAL.fullmatch(time):
+        if (row.get("unterminated") or row.get("clipped") or row.get("truncated")) and (
+            isinstance(time, str) and _DECIMAL.fullmatch(time)
+        ):
             provisional.add(Decimal(time))
     points = []
     counts = Counter()
@@ -277,7 +363,10 @@ def check(rows, claims):
     selected = {
         c["line"] for c in claims[:32] if isinstance(c, dict) and type(c.get("line")) is int
     }
-    conflicts = _conflicts(records, selected)
+    channels = {
+        channel_review.normalize(c.get("channel")) for c in claims[:32] if isinstance(c, dict)
+    }
+    conflicts = _conflicts(records, selected, channels)
     for claim in claims[:32]:
         line = claim.get("line") if isinstance(claim, dict) else None
         if (

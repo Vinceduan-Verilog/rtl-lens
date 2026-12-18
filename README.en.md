@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.29.0
+
+One sample can show a B transfer while AW is stalled. With a log attached, call `transaction_chain` with `answer_review` alone. Use `channels` to check each handshake separately. Set `anchor` to a FIFO read or post-state line to trace the selected transaction back through stalls to a candidate write.
+
+Paste the Markdown table into `draft` to check times and field values against physical log lines. Use `assertion` with a verified clock period to calculate when a single-clock implication checks its consequent. Confirm any actual failure in the simulation report. [Try all four checks on seven synthetic records](GUIDE.md#answer-review-029).
+
 ## Version 0.28.0
 
 Does seeing `0x1c` on a read port mean the consumer accepted it? With a text or JSONL capture attached, call `transaction_chain(answer_review={...})` on its own before answering. Check bit positions, base conversions and time units in the draft. Supply physical line numbers to check handshakes, sampled values and gaps in the cited evidence. Try the [three-row example](GUIDE.md#answer-review).

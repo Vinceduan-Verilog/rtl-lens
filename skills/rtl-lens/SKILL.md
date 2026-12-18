@@ -76,7 +76,14 @@ With a text or JSONL capture attached and `answer_review` available (0.28.0+), c
 - `lines` lists up to 32 physical log lines actually cited. `consume_lines` lists up to 32 proposed acceptance lines. Use 1-based line numbers from `trace_events` and deduplicate each list.
 - `values` holds up to eight unsigned sample claims such as `{"line":3,"field":"rdata","value":"0x1c"}`. Use strings for wide integers.
 
-Inspect `numbers.issues`, `numbers.unchecked`, `chain.groups`, `consumption.edges`, `values` and `unverified_lines` when present. Review covers at most the last 512 records. Only unmapped plain text supports automatic extraction of clock crossings and error reports. Check any `review_evidence` from `self_check` on small raw logs.
+On 0.29.0+ check the available schema and add the relevant evidence to the same `answer_review` call.
+
+- Paste the intended Markdown table into `draft` with a physical line column (`日志行` or `line`), `时刻(ps)` or another explicit unit, and exact log keys such as `addr`. Separate expectations from observations. Check `table.issues`, `resolved_rows` and `unchecked`. Also pass cited lines in `lines`.
+- Set `anchor` to the physical line of the first abnormal FIFO acceptance or post-state. Inspect `reverse.write`, `not_consumed`, `consume`, `post`, `missing_lines` and `gaps`. Verify slot reuse and clock crossings in RTL. The latest `chain` can describe a different transaction.
+- Use `channels` for named transfers, e.g. `[{"line":5,"channel":"b"},{"line":5,"channel":"aw"}]`. Inspect each edge separately. Use `default` for bare valid/ready. Limit to 16 named claims and 32 total including `consume_lines`.
+- For a single-clock implication, pass `assertion` with `line` at the final antecedent sample, `operator` (`|->` or `|=>`), verified `period` and proposed `claimed_time` in log units. Use `enable_after=1` if the supplied line schedules an enable first sampled next cycle. Add only the extra fixed `##N` in `delay`. Optionally supply both `field` and `expected`. Verify the antecedent, reset, disable and actual failure report separately.
+
+Inspect `numbers.issues`, `numbers.unchecked`, `chain.groups`, `consumption.edges`, `values` and `unverified_lines` when present. Review covers at most the last 512 records. Only unmapped plain text supports automatic extraction of clock crossings and error reports. Check any `review_evidence` from `self_check` on small raw logs. If `reduced` lists a section, resubmit fewer claims for detail.
 
 Resolve contradictions and verify gaps, disputed samples and ambiguous statements against raw evidence and RTL. `status=review_required` leaves causality open. Recheck affected claims after editing. RTL Lens cannot intercept the final API response.
 

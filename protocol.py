@@ -208,9 +208,9 @@ register(
 )
 register(
     "transaction_chain",
-    "Before answering call answer_review alone with draft (short numeric claims), lines and "
-    "consume_lines. Check missing samples and correct contradictions. For rigorous path checks "
-    "use self_check alone. "
+    "Before answering, call answer_review alone with anchor (first abnormal FIFO or post-state "
+    "line), channels, draft (Markdown log table) and assertion (trigger and timing). Check "
+    "missing samples and correct contradictions. For rigorous path checks use self_check alone. "
     "Resolve numeric_diff (bit 0 = LSB) before drawing conclusions. "
     "Use physical line numbers, original labels and fields from trace_events. "
     "For slot ownership assertions use monitor alone to generate SystemVerilog, then verify bindings in RTL. "
@@ -508,14 +508,17 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.28.0"}
+INFO = {"name": "rtl-lens", "version": "0.29.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Start with debug_start using the original symptom, "
     "preserving Chinese text. Put inferred translations and guesses in terms. "
-    "Before the final answer for a sampled log, call transaction_chain(answer_review="
-    "{draft,lines,consume_lines}) with your proposed numbers and physical log lines, "
-    "then correct conflicts. Cite missing evidence or explicitly mark it unknown. "
+    "Before reporting, call transaction_chain(answer_review={anchor,channels,draft,assertion}) "
+    "on sampled logs. Select the earliest affected transaction. Cite enqueue, blocked reads, "
+    "acceptance, post-state and first enabled checker separately. For each transfer show both "
+    "gates or actual fire and time. Check your Markdown table with columns 日志行 | 时刻(ps) | "
+    "事件 (use the capture unit, exact field=value). Verify assertion trigger, NBA enable and "
+    "failure edge separately. Unchecked values and unknown gates remain unverified. "
     "For capture_review.sampled_cdc cite the write, visible-but-blocked samples and acceptance "
     "with clock and time. Check source trigger, post-edge state and downstream consumer separately. "
     "Resolve numeric_diff by checking differing bits. An unequal number is not a base conversion. "
@@ -803,7 +806,7 @@ def _observation(capture, name, args, project=None):
             "freshness": {"status": "unchecked", "checked": 0},
         }
     elif name == "transaction_chain" and "answer_review" in args:
-        result = answer_review.review(capture, args["answer_review"])
+        result = answer_review.review(capture, args["answer_review"], MAX_BYTES)
     elif name == "transaction_chain" and "self_check" in args:
         from transaction_selfcheck import self_check
 
@@ -918,8 +921,9 @@ def invoke(reader, name, args):
             out["capture"]["next"] += (
                 " Check the proposed source, actual consumption and terminal observations with "
                 "transaction_chain(self_check=[...]) using raw line numbers and fields. "
-                "Before answering, run transaction_chain(answer_review={draft,lines,consume_lines}) "
-                "with short numeric sentences. For ledger events use transaction_at(time=...) or transaction_trace."
+                "Before answering use transaction_chain(answer_review={anchor,channels,draft,assertion}) "
+                "to check the first affected transaction, named transfers, raw numeric table and "
+                "evaluation edge. For ledger events use transaction_at(time=...) or transaction_trace."
             )
             if hasattr(capture, "event_rules"):
                 out["capture"]["event_map"] = "configured"
