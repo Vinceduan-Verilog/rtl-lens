@@ -8,6 +8,52 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.25.0 从异常现象查到实际握手
+
+`wave_plan` 可从组合信号找同模块下游寄存器，给出可核对的采样沿和动态下标。`wave_scopes` 传 `scope` 与数组基名可列出已转储的元素。`wave_read` 在短窗口内按需补查，返回 `recovery` 或可重试参数。用 `clock` 和 `accept=["valid","ready"]` 区分请求刚出现与真正握手。升级时请用本站 SDK 重新编译读取助手。[示例与限制](FSDB.md)
+
+## 0.24.0 从可疑 RTL 写入查一小段 FSDB
+
+不知道信号名时，先用 `debug_start` 从现象找候选。`wave_plan` 根据局部赋值选出时钟、复位、使能、下标和数据。确认实例后，`wave_read` 仅请求所选信号与时间窗，可返回逐次变化或时钟沿前后值。默认每次最多 8 条信号，独立读取进程限制在 4096 MiB 虚拟地址空间。时钟也按窗口读。
+
+这是可选的实验功能。需要在 Linux 上用本站 Verdi FsdbReader 编译助手，普通索引和日志查询仍然只用 Python 标准库。当前已验证模拟接口，实际 SDK 和大波形内存需要在目标机核验。[安装、Claude Code 配置与边界](FSDB.md) · [小型仿真验收](dev/fsdb/README.md)
+
+## 0.23.0 生成事务断言，核对逐拍证据
+
+当设备已经把占用位清零，依赖这一个位的断言可能漏掉重复分配。`transaction_chain(monitor={})` 会生成独立的 SystemVerilog 计数器和断言。把接受和最终退役的信号接入后，可以同时检查选槽、接受和合法同沿复用。没有索引或日志时也可以用 `python3 -IB lens.py monitor` 输出模板。
+
+对一条拟议的传播链，先从 `trace_events` 取物理行号，再用 `transaction_chain(self_check=[...])` 核对时刻、握手、相邻事务身份和载荷。缺少跨域证据会保留疑点。用 `python3 -IB dev/ownership/check_path.py` 在本地跑四种结果。[接线、示例和判断边界](GUIDE.md#transaction-checks)
+
+## 0.22.0 从第一笔异常追到终止握手
+
+配置 `--capture` 和 `--chain-map` 后，索引就绪时的 `index_status` 会给出可以直接执行的 `capture.next_call`。从 `transaction_chain(review=true)` 查第一笔异常、实际消费和跨时钟域样本，再用 `transaction_chain(check=true)` 检查所有已记账事务。普通 `overview()` 也会在空间允许时附上候选链。
+
+遇到首错已锁存、软件却过了很多拍才读到错误的情况，可以查看 `terminal_control`。它列出首错捕获、排空条件、仲裁和 FIFO 写使能的候选源码，区分直接采样与推断。无筛选的尾页为早期异常保留空间。需要更多原始行时，用具体时间或关键词过滤。[使用方法和限制](GUIDE.md#terminal-control)
+
+## 0.21.0 从采样核对因果链
+
+> 检查第一笔有风险的选槽是否真的引发交叠。把被选中请求的重放、自己的返回、消费者握手、状态更新和软件读数分开。哪些有日志支持，哪些还要查 RTL？
+
+附加采样日志后，从现有 `transaction_chain` 工具选择两种查询。
+
+| 需求 | 参数 | 重点看 |
+|---|---|---|
+| 检查某笔异常从哪里开始，哪一步缺证据 | `{"review":true}` | `scan_examples_only`、`selected`、`clock_samples`、`completeness` |
+| 验证拟提交的时间或数值 | `{"review":true,"claims":{"consume_time":"22"}}` | `proof.claims` 中哪些矛盾或未知，`untested_times` 中还有哪些未核对 |
+| 检查所有已记账请求，有多少反例 | `{"check":true}` | 六条规则的触发、违例、未知及首个反例 |
+
+`review` 依据事件映射，消费和跨时钟阶段需要对应的采样。`check` 使用已记账的请求和拍序，能把同槽的不同请求分开。它不会运行任意 SystemVerilog 代码。见[可复现实例](GUIDE.md#chain-review)。
+
+头文件新增 `macro_ref`、`config_define`、`type_ref`，可以从宏调用查定义位置，查看清单配置，并区分有多个同名候选的类型。升级后重新启动服务并刷新索引，旧格式 7 库首次刷新会补扫 HDL。旧事务快照缺少新计数，重新扫描后才能复用。
+
+## 0.20.0 从头文件查类型、枚举和宏
+
+> 帮我找 `pkt_t` 的定义、状态枚举 `WAIT_RSP` 属于哪个类型，再找出哪些文件引用了这个头文件。回答时给出原始路径和行号。
+
+默认 `units` 模式会沿字面路径的 `include` 查找项目内的 `.svh` 和 `.vh`。支持嵌套引用、`-I`、`+incdir+`，无须把每个头文件列进 `.f`。用 `overview(file="inc/types.svh")` 看声明和宏预览，用 `find(kind="enum_member", name="WAIT_RSP")` 查所属类型。升级后重启服务并执行一次 `index_refresh`。已有格式 7 索引可继续用，首次刷新会重扫旧的 `units` 文件和头文件。
+
+声明保留原始文件和行号。条件编译各分支都可能出现，不展开宏，也不把独立头文件的声明自动归入包含方。详见[头文件示例和边界](GUIDE.md#svh)。
+
 ## 0.19.0 从请求复用追到软件读数
 
 > 设备返回的数据都正常，软件最后却读到了错误位。请找出第一笔真正交叠的请求、错误数据被接收的时刻，以及软件看到错误之前各级发生了什么。标出缺少采样的地方。

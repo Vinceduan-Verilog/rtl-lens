@@ -1,0 +1,218 @@
+"""Bounded selections and fail-closed recovery for a source-verified local plan."""
+
+from fsdb_reader import ReadFailure, parse_time, valid_leaf
+
+
+class ReadHint(ValueError):
+    """An optional corrected call. The client chooses whether to retry it."""
+
+    def __init__(self, message, retry):
+        super().__init__(message)
+        self.retry = retry
+
+
+def _allowed(name, candidates):
+    return valid_leaf(name) and (name in candidates or name.partition("[")[0] in candidates)
+
+
+def _unique(items):
+    return list(dict.fromkeys(name for name in items if name))
+
+
+def planned_call(wave, plan, args, *, retry=False):
+    """Build a fresh, source-bounded suggestion. Never consult the capture here."""
+    candidates = plan["signals"]
+    limit = wave.max_signals
+    proposed = dict(args)
+    sampling = plan.get("sampling", {})
+    clock = proposed.get("clock") or sampling.get("clock")
+    if retry and "clock" not in args and "accept" not in args:
+        clock = None
+    if not _allowed(clock, candidates) or limit < 2:
+        if "clock" in args:
+            return None
+        clock = None
+    accept = proposed.get("accept", [] if retry else sampling.get("accept", []))
+    if not clock or not all(_allowed(n, candidates) and n != clock for n in accept):
+        if "accept" in args:
+            return None
+        accept = []
+    names = [n for n in proposed.get("select", []) if _allowed(n, candidates)]
+    target = args["signal"]
+    if not _allowed(target, candidates):
+        return None
+    # An explicitly indexed request takes precedence over the matching base.
+    words = {n.partition("[")[0] for n in names if "[" in n}
+    first = [target] if target not in words else [n for n in names if n.startswith(target + "[")][:1]
+    if len(_unique(first + [clock] + accept)) > limit:
+        if "accept" in args:
+            return None
+        accept = []
+    selected = _unique(first + [clock] + accept + names + ([] if retry and names else candidates))
+    selected = [n for n in selected if n not in words and _allowed(n, candidates)][:limit]
+    if not selected or not set(accept).issubset(selected) or (clock and clock not in selected):
+        return None
+    for key in ("clock", "edge", "accept", "select"):
+        proposed.pop(key, None)
+    if clock and clock in selected:
+        proposed["clock"] = clock
+        default_edge = "posedge" if "clock" in args else sampling.get("edge", "posedge")
+        proposed["edge"] = args.get("edge", default_edge)
+        if accept and set(accept).issubset(selected):
+            proposed["accept"] = accept
+    if "select" in args or len(candidates) > limit:
+        proposed["select"] = selected
+    return proposed
+
+
+def _reject(wave, plan, args, message):
+    suggestion = planned_call(wave, plan, args, retry=True)
+    if suggestion and suggestion != args:
+        raise ReadHint(message + " Review the proposed selection and sampling conditions.", suggestion)
+    raise ValueError(message)
+
+
+def _selection(wave, plan, args):
+    candidates = plan["signals"]
+    must = _unique([args.get("clock"), *args.get("accept", [])])
+    selected = args.get("select")
+    explicit = selected is not None
+    if not explicit:
+        selected = _unique([args["signal"], *must, *candidates])[: wave.max_signals]
+    unknown = [n for n in _unique(selected + must) if not _allowed(n, candidates)]
+    if unknown or len(selected) > wave.max_signals:
+        detail = " Outside plan: " + ", ".join(unknown[:3]) + "." if unknown else ""
+        _reject(wave, plan, args, f"Select up to {wave.max_signals} planned signals." + detail)
+    if args.get("accept") and not args.get("clock"):
+        _reject(wave, plan, args, "Supply the sampling clock for accept.")
+    if args.get("clock") in args.get("accept", []):
+        _reject(wave, plan, args, "The clock cannot be an acceptance condition.")
+    missing = [n for n in must if n not in selected]
+    if missing:
+        _reject(wave, plan, args, "Missing clock or condition: " + ", ".join(missing))
+    return selected, must
+
+
+def _interval(wave, args):
+    info = wave.info()
+    left, right = [parse_time(args[key], info["time_unit"]) for key in ("start", "end")]
+    if left > right:
+        raise ValueError("Reversed time window. Check start and end.")
+    begin = max(left, int(info.get("first_tick") or 0))
+    stop = min(right, int(info.get("last_tick") or right), begin + wave.max_ticks)
+    if begin > stop:
+        raise ReadFailure("range")
+    if begin != left or stop != right:
+        raise ReadHint(
+            "Window exceeds the recording or tick budget. Retry the proposed intersection "
+            "in ticks, then continue from its end if needed.",
+            dict(args, start=str(begin), end=str(stop)),
+        )
+
+
+def _index_words(wave, args, base, selected, refs):
+    # An observed selector prioritizes probes. It cannot prove a transfer.
+    indices = {row["index"] for row in refs if row["base"] == base}
+    if len(indices) != 1 or not indices.issubset(selected):
+        return []
+    index = indices.pop()
+    _, _, _, data = wave.read(
+        args["scope"], [index], args["start"], args["end"], min(16, args.get("changes", 32))
+    )
+    signal = data[index]
+    if signal["width"] > 32:
+        return []
+    values = [signal["initial"]] + [value for _, value in signal["changes"]]
+    return _unique(
+        f"{base}[{int(bits, 2)}]" for bits in values
+        if bits and set(bits) <= {"0", "1"}
+    )
+
+
+def _recover_array(wave, args, base, selected, protected, plan):
+    """Try only concrete dumped words. Keep the original clock, predicates and target."""
+    words, cut = wave.elements(args["scope"], base)
+    if not words:
+        return None
+    observed = []
+    if len(words) > 2 or cut:
+        observed = _index_words(wave, args, base, selected, plan.get("indexed", []))
+        ranked = [word for word in observed if valid_leaf(word) and (cut or word in words)]
+        words = _unique(ranked + words)
+    # Never evict an explicitly selected neighbour. A sampled subset has no
+    # implied ownership. Keep the source order when choosing among words.
+    free = wave.max_signals - len(selected) + 1
+    evict = []
+    if "select" not in args:
+        for name in reversed(selected[1:]):
+            if free >= min(len(words), 2):
+                break
+            if name != base and name not in protected and "[" not in name:
+                evict.append(name)
+                free += 1
+    chosen = [w for w in words if w not in selected][:min(2, free)]
+    if not chosen:
+        return None
+    updated = []
+    for name in selected:
+        if name not in evict:
+            updated.extend(chosen if name == base else [name])
+    return updated, dict(
+        base=base, sample=chosen, omitted=evict, more=cut or len(words) > len(chosen),
+        selector_matches=[word for word in chosen if word in observed],
+        next="Verify the index. Use wave_scopes with scope and base signal for more words.",
+    )
+
+
+def read_window(wave, plan, args):
+    selected, must = _selection(wave, plan, args)
+    _interval(wave, args)
+    explicit = "select" in args
+    scope = args["scope"]
+    indexed = {row["base"] for row in plan.get("indexed", [])}
+    important = {"clock", "reset", "write_index", "index"}
+    # A direct enable can stand in for its redundant upstream operands.
+    # Explicitly selected predicates are never evicted.
+    fire = set(plan.get("sampling", {}).get("accept", ()))
+    if not fire or not fire.issubset(selected):
+        important.add("handshake")
+    protected = set(must) | indexed | fire | {
+        name for name, roles in plan["roles"].items() if important.intersection(roles)
+    }
+    recovery = []
+    if not explicit:
+        omitted = [n for n in plan["signals"] if n not in selected]
+        if omitted:
+            recovery.append(dict(omitted=omitted, reason="signal budget"))
+    # Two distinct bases at most. No retry of stale, ambiguous, timeout,
+    # recording-gap, helper, protocol, or resource errors.
+    for attempt in range(3):
+        try:
+            result = wave.read(scope, selected, args["start"], args["end"], args.get("changes", 32))
+            return result, recovery
+        except ReadFailure as exc:
+            if exc.kind != "missing" or exc.index is None or not 0 <= exc.index < len(selected):
+                raise
+            name = selected[exc.index]
+            reason = f"{exc} Check {name}."
+            if name in must or "[" in name or attempt >= 2:
+                raise ValueError(reason) from None
+            if name in indexed or name == args["signal"]:
+                fixed = _recover_array(wave, args, name, selected, protected, plan)
+                if fixed:
+                    selected, note = fixed
+                    recovery.append(note)
+                    continue
+            if name == args["signal"] or "clock" in plan["roles"].get(name, []):
+                raise ValueError(reason) from None
+            rest = [n for n in selected if n != name]
+            if not rest:
+                raise ValueError(reason) from None
+            if explicit:
+                keep = [n for n in args["select"] if n != name]
+                if not keep or keep == args["select"]:
+                    raise ValueError(reason) from None
+                raise ReadHint(reason + " Retry without this net.", dict(args, select=keep)) from None
+            selected = rest
+            recovery.append(dict(omitted=[name], reason="not dumped"))
+    raise AssertionError("unreachable recovery state")

@@ -7,6 +7,8 @@ hint, never a claim about the active path or whether an offer was accepted.
 import re
 
 _TOPICS = (
+    (r"槽位|槽号|\bslots?\b", "slot retire reserved release alloc"),
+    (r"回放|重放|\breplay(?:ed|ing)?\b", "replay"),
     (r"时间戳|\btime[ _-]?stamp\b", "timestamp stamp time"),
     (r"快照|\bsnapshot\b", "snapshot snap capture"),
     (r"循环冗余|(?<![a-z])crc(?![a-z])", "crc"),

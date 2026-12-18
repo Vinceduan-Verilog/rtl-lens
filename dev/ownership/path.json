@@ -1,0 +1,5 @@
+{"self_check":[
+  {"line":1,"time":"10","event":"ISSUE","role":"source","fields":{"id":7,"data":"0x42"}},
+  {"line":2,"time":"20","event":"TAKE","role":"consume","fields":{"tag":7,"valid":1,"ready":1},"link":{"id":"tag"},"value":{"data":"word"}},
+  {"line":3,"time":"30","event":"DONE","role":"terminal","fields":{"ok":1},"link":{"tag":"id"},"value":{"word":"data"}}
+]}

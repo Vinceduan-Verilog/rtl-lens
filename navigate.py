@@ -4,6 +4,7 @@ import collections
 import json
 import re
 import sqlite3
+import sv_semantics
 from pathlib import Path
 from catalog import SCHEMA
 from lex_sv import IDENT, identifiers
@@ -28,7 +29,18 @@ UVM = (
     "bind_directive",
 )
 SCRIPTS = ("script_def", "script_dep", "script_file", "script_call")
-DEFS = ("module", "program", "interface", "package", "class", "define", "method", "script_def")
+DEFS = (
+    "module",
+    "program",
+    "interface",
+    "package",
+    "class",
+    "define",
+    "method",
+    "script_def",
+    "typedef",
+    "enum_member",
+)
 COLUMNS = "f.kind,f.scope,f.name,f.target,f.detail,s.path AS file,s.tier,f.first AS line,f.last AS end,f.controls"
 NOTE = "Static source candidates only. Includes inactive branches. Verify configuration, generates, indices, macros and runtime behavior."
 
@@ -162,6 +174,8 @@ class Reader:
         kinds = UVM if category == "uvm" else SCRIPTS if category == "scripts" else ()
         if kind and kinds and kind not in kinds:
             raise ValueError("Allowed: " + ", ".join(kinds))
+        if kind == "config_define":
+            return sv_semantics.configured(self, name, scope, contains, file, limit, offset)
         kinds = (kind,) if kind else kinds
         tests, params = [], []
         if kind == "guard":
@@ -200,6 +214,7 @@ class Reader:
             )
             params.append(contains)
         rows = self.facts(" AND ".join(tests), params, limit + 1, offset)
+        sv_semantics.enrich(self, rows[:limit])
         return {"items": rows[:limit], "next_offset": offset + limit if len(rows) > limit else None}
 
     def origin(self, module):
@@ -551,7 +566,19 @@ class Reader:
                         "Inspect the sampled status writes with fault_trace and check the "
                         "first failing observation. No direct symptom matches were found."
                     )
-        result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
+        if tool == "find" and kwargs.get("kind") == "config_define":
+            result["freshness"] = {
+                "status": "unchecked",
+                "checked": 0,
+                "scope": "Indexed filelist options. Refresh after editing the filelist.",
+            }
+        else:
+            if tool in ("overview", "find"):
+                for item in result.get("items", ()):
+                    for candidate in item.get("candidates", ()):
+                        if candidate["kind"] != "config_define":
+                            definition_paths[candidate["file"]] = None
+            result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
         if result["freshness"]["status"] == "stale":
             result.pop("width_hint", None)
             result.pop("cycle_hint", None)

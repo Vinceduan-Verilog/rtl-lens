@@ -24,21 +24,38 @@ _EVENTS = (
 _FLAGS = ("same_as_previous_return", "replay_before_return")
 _ALIASES = {"accept_line": "current_accept_line", "accept_time": "current_accept_time"}
 _CLOCK_EVENTS = (
+    "source_pre",
     "source_post",
+    "capture_pre",
     "capture_post",
     "write_pre",
+    "write_post",
+    "sync1",
+    "sync2",
+    "visible",
     "read_pre",
     "update_post",
+    "poll_busy",
     "poll_done",
     "poll_error",
 )
+_MILESTONES = {
+    "first_pick_time": ("first_pick_risk", "time"),
+    "first_handoff_time": ("first_pick_risk", "new_accept"),
+    "first_overlap_time": ("first_overlap", "time"),
+    "first_overlap_retire_time": ("first_overlap", "old_retire"),
+    "prior_release_time": ("prior_release", "time"),
+}
+_PAYLOADS = ("previous_return", "replay", "return", "consume", "transform")
 CLAIM_FIELDS = frozenset(
     [role + "_" + name for role in _ROLES for name in _REQUEST_FIELDS]
     + [event + "_" + name for event in _EVENTS for name in ("line", "time")]
     + list(_FLAGS)
     + list(_ALIASES)
+    + list(_MILESTONES)
+    + [role + "_data" for role in _PAYLOADS]
     + [phase + "_time" for phase in _CLOCK_EVENTS]
-    + ["poll_done_data", "poll_error_data"]
+    + ["poll_busy_data", "poll_done_data", "poll_error_data"]
     + ["physical_writer_accept_line"]
 )
 
@@ -137,8 +154,12 @@ def _links(requests, events):
     return links
 
 
-def _verdicts(claims, requests, events, links, clock):
-    facts = {name: links[name] for name in _FLAGS}
+def _facts(requests, events, selected):
+    facts = {}
+    lifecycle = selected.get("ownership_lifecycle", {})
+    for name, (stage, field) in _MILESTONES.items():
+        facts[name] = lifecycle.get(stage, {}).get(field)
+    clock = selected.get("clock_crossing", {})
     if clock.get("status") == "complete" and clock.get("anchored"):
         for phase in _CLOCK_EVENTS:
             sample = clock["events"].get(phase, {})
@@ -149,6 +170,23 @@ def _verdicts(claims, requests, events, links, clock):
         for role, fields in group.items():
             for field, value in fields.items():
                 facts[role + "_" + field] = value
+    return facts
+
+
+def unchecked_times(selected, audit):
+    """Reuse exactly the names, aliases and evidence available to the claim checker."""
+    facts = _facts(audit["requests"], audit["events"], selected)
+    proposed = {_ALIASES.get(k, k) for k in audit["claims"]}
+    return [
+        k
+        for k, v in facts.items()
+        if k.endswith("_time") and k in CLAIM_FIELDS and v is not None and k not in proposed
+    ]
+
+
+def _verdicts(claims, requests, events, links, selected):
+    facts = _facts(requests, events, selected)
+    facts.update({name: links[name] for name in _FLAGS})
     results = {}
     for name, expected in claims.items():
         observed = facts.get(_ALIASES.get(name, name))
@@ -221,7 +259,5 @@ def proof(chain: dict, claims=None) -> dict:
         "events": events,
         "links": links,
         "unproven": unproven,
-        "claims": _verdicts(
-            claims or {}, requests, events, links, selected.get("clock_crossing", {})
-        ),
+        "claims": _verdicts(claims or {}, requests, events, links, selected),
     }

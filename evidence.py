@@ -15,6 +15,8 @@ _MAX_BYTES = 8 * 1024 * 1024
 _MAX_LINES = 120000
 _MAX_LINE = 8192
 _MAX_OUTPUT = 10500
+# Keep room for the first anomaly and its owner history on mapped tail pages.
+_MAPPED_TAIL_OUTPUT = 7700
 _STALE = "Capture changed or is unavailable. Reopen the service."
 _NUMBER = r"[0-9]{1,32}(?:\.[0-9]{1,18})?"
 _UNITS = ("ns", "ps", "us", "fs", "ms", "s")
@@ -195,10 +197,10 @@ def _logs(lines, is_json, warn, unit, stop_on_gap=False):
         yield dict(line=line, byte=byte, time=time, text=text)
 
 
-def _page(rows, tail, words):
+def _page(rows, tail, words, *, reserve_path=False):
     """Keep a contiguous prefix or suffix, including any clipped-row markers."""
     page = []
-    room = _MAX_OUTPUT
+    room = min(_MAPPED_TAIL_OUTPUT, _MAX_OUTPUT) if reserve_path else _MAX_OUTPUT
     for item in reversed(rows) if tail else rows:
         text = item.get("text", "")
         if len(text) > 1024:
@@ -464,7 +466,13 @@ class Source:
         if len(units) > 1:
             time_unit = "mixed"
             warn("Mixed units. Comparisons use raw numbers without conversion.")
-        page = _page(rows, tail, words)
+        reserve_path = (
+            tail
+            and not vcd
+            and not (terms or start or end or visit or stop_on_gap)
+            and hasattr(self, "chain_rules")
+        )
+        page = _page(rows, tail, words, reserve_path=reserve_path)
         return dict(
             self.summary(),
             status="found" if matched else "no_match",

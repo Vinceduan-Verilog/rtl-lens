@@ -15,10 +15,9 @@ import time
 from pathlib import Path
 
 import lex_sv
-import rtl_scan
 import script_scan
-import uvm_scan
 import stream_sv
+import sv_semantics
 from input_paths import lang_of, validate_input_dirs
 
 SKIP = {
@@ -36,7 +35,11 @@ SKIP = {
     "work.lib++",
 }
 SCHEMA = "7"
-TABLES = """
+HEADER_INDEX = """CREATE INDEX IF NOT EXISTS ix_header_outline ON fact(fid,first)
+    WHERE kind IN ('module','interface','program','package','class','method','script_def','define',
+                   'typedef','enum_member','parameter','localparam','include','type_ref','macro_ref','undef','ifdef','ifndef','elsif','else','endif','undefineall','dynamic_include')"""
+TABLES = (
+    """
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS src(id INTEGER PRIMARY KEY, path TEXT UNIQUE, lang TEXT,
                                 mtime INTEGER, size INTEGER, lines INTEGER, digest TEXT, tier TEXT);
@@ -52,6 +55,9 @@ CREATE INDEX IF NOT EXISTS ix_headers ON fact(fid,name) WHERE kind='include';
 CREATE INDEX IF NOT EXISTS ix_file ON fact(fid);
 CREATE INDEX IF NOT EXISTS ix_outline ON fact(fid,first)
     WHERE kind IN ('module','interface','program','package','class','method','script_def','define');
+"""
+    + HEADER_INDEX
+    + """;
 CREATE INDEX IF NOT EXISTS ix_name ON fact(name,kind);
 CREATE INDEX IF NOT EXISTS ix_scope ON fact(scope,kind,name);
 CREATE INDEX IF NOT EXISTS ix_inst ON fact(target) WHERE kind='instance';
@@ -64,6 +70,7 @@ CREATE INDEX IF NOT EXISTS ix_parent ON repeat_sites(parent);
 CREATE INDEX IF NOT EXISTS ix_child ON repeat_sites(child);
 CREATE INDEX IF NOT EXISTS ix_sites_file ON repeat_sites(fid);
 """
+)
 
 
 def contained(path, root):
@@ -73,20 +80,11 @@ def contained(path, root):
         return None
 
 
-def emit(text, lang):
+def emit(text, lang, warn=None):
     if lang != "sv":
         yield from script_scan.extract(text, lang)
         return
-    tokens, lines = lex_sv.tokenize(text)
-    for results in (rtl_scan.extract(tokens, lines), uvm_scan.extract(tokens, lines)):
-        for k, s, n, t, d, i, j in results:
-            yield k, s, n, t, d, lines[i], lines[j]
-    for i, v in enumerate(tokens):
-        if i + 1 == len(tokens):
-            break
-        if v in ("`include", "`define", "`ifdef", "`ifndef", "`elsif"):
-            n = tokens[i + 1].strip('"')
-            yield v[1:], "", n, "", "", lines[i], lines[i + 1]
+    yield from stream_sv.small_file(text, warn)
 
 
 def drop_source(db, fid):
@@ -125,7 +123,12 @@ def write_facts(db, fid, source):
             wires.clear()
         rows.clear()
 
+    branches = None
     for k, s, n, t, d, a, b in source:
+        if k in sv_semantics.EVENTS:
+            if branches is None:
+                branches = sv_semantics.Branches(db, fid)
+            branches.record(k, n, a)
         if k == "guard":
             guards.append((t, d))
             continue
@@ -410,7 +413,13 @@ class Sources:
 
         for line, option, token in _filelist_entries(raw, warn):
             if option == "-D":
-                self.defs.add(token.split("=", 1)[0])
+                name, _, value = token.partition("=")
+                self.defs.add(name)
+                if len(name) <= 256 and lex_sv.IDENT.fullmatch(name):
+                    self.db.execute(
+                        "INSERT INTO config_define VALUES(?,?,?,?)",
+                        (name, value[:500], manifest, line),
+                    )
                 continue
             if option == "-y":
                 warn(line, "library lookup not simulated; use --source to include explicitly")
@@ -449,13 +458,20 @@ class Sources:
             else:
                 self.add(path)
 
-    def includes(self, p, fid):
+    def includes(self, p, fid, tier):
         for (name,) in self.db.execute(
             "SELECT name FROM fact WHERE fid=? AND kind='include'", (fid,)
         ):
+            # The quick pass only adds literal HDL header dependencies. Retain the
+            # existing map/full rules for project-specific include suffixes.
+            if tier == "units" and Path(name).suffix.lower() not in stream_sv.HEADERS:
+                continue
             for d in [p.parent] + self.inc:
                 dest = d / name
-                if contained(dest, self.root) is not None and dest.is_file():
+                rel = contained(dest, self.root)
+                if rel is None or (tier == "units" and rel.suffix.lower() not in stream_sv.HEADERS):
+                    continue
+                if dest.is_file():
                     self.add(dest, "sv")
                     break
             else:
@@ -496,9 +512,21 @@ def _prepare_index(db, root, profile, focus):
         )
     if focus and meta.get("state") != "ready":
         raise ValueError("Run index_refresh before selecting files.")
+    sv_semantics.prepare(db)
+    prior = db.execute("SELECT sql FROM sqlite_master WHERE name='ix_header_outline'").fetchone()
+    if not prior or "macro_ref" not in prior[0]:
+        db.execute("DROP INDEX IF EXISTS ix_header_outline")
+        db.execute(HEADER_INDEX)
     # Schema 7 readers can continue to use existing databases. Only mark
     # sources actually parsed with support for parameter and process facts.
     db.execute("CREATE TABLE IF NOT EXISTS card_sources(fid INTEGER PRIMARY KEY)")
+    # An old units entry may have no record of its included headers. Upgrade
+    # those entries once on refresh without invalidating unrelated full RTL.
+    db.execute("CREATE TABLE IF NOT EXISTS header_sources(fid INTEGER PRIMARY KEY)")
+    db.execute(
+        "CREATE TRIGGER IF NOT EXISTS header_drop AFTER DELETE ON src "
+        "BEGIN DELETE FROM header_sources WHERE fid=OLD.id; END"
+    )
     # Older schema 7 writers also delete and reinsert sources, reusing rowids.
     # Invalidate optional data even when such a writer performs the refresh.
     db.execute(
@@ -520,6 +548,7 @@ def _discover_project(src, profile):
     db, root, args = src.db, src.root, src.args
     db.execute("DELETE FROM issue")
     db.execute("DELETE FROM listing")
+    db.execute("DELETE FROM config_define")
     for entry in args.filelist:
         path = root / entry
         src.filelist(path)
@@ -588,7 +617,9 @@ def _extract_file(src, fid, path, size, lang, tier):
     def warn(message):
         src.db.execute("INSERT INTO diagnostics VALUES(?,?)", (fid, message))
 
-    if lang == "sv" and (tier == "units" or size > 1024**2):
+    if lang == "sv" and (
+        tier == "units" or size > 1024**2 or path.suffix.lower() in stream_sv.HEADERS
+    ):
         stream = stream_sv.Blocks(path, warn, src.progress)
         write_facts(src.db, fid, stream_sv.extract(stream, tier))
         src.db.executemany(
@@ -603,7 +634,7 @@ def _extract_file(src, fid, path, size, lang, tier):
     if "\ufffd" in text:
         warn("invalid UTF-8 characters replaced")
     nlines = text.count("\n") + int(bool(text) and not text.endswith("\n"))
-    source = emit(text, lang)
+    source = emit(text, lang, warn)
     if tier == "map":
         source = (item for item in source if item[0] in stream_sv.KEEP or item[0] == "include")
     write_facts(src.db, fid, source)
@@ -612,7 +643,17 @@ def _extract_file(src, fid, path, size, lang, tier):
 
 def _store_file(src, rel, stat, tier, old):
     db, path, lang = src.db, src.root / rel, src.paths[rel]
-    if _fresh(src, path, stat, lang, tier, old):
+    header_pass = lang == "sv" and (tier == "units" or path.suffix.lower() in stream_sv.HEADERS)
+    if (
+        _fresh(src, path, stat, lang, tier, old)
+        and (
+            lang != "sv" or db.execute("SELECT 1 FROM sv_sources WHERE fid=?", (old.id,)).fetchone()
+        )
+        and (
+            not header_pass
+            or db.execute("SELECT 1 FROM header_sources WHERE fid=?", (old.id,)).fetchone()
+        )
+    ):
         if old.mtime != stat.st_mtime_ns:
             db.execute("UPDATE src SET mtime=? WHERE id=?", (stat.st_mtime_ns, old.id))
         return old.id, True
@@ -624,6 +665,10 @@ def _store_file(src, rel, stat, tier, old):
         (rel, lang, stat.st_mtime_ns, stat.st_size, tier),
     ).lastrowid
     nlines, digest = _extract_file(src, fid, path, stat.st_size, lang, tier)
+    if lang == "sv":
+        db.execute("INSERT INTO sv_sources VALUES(?)", (fid,))
+    if header_pass:
+        db.execute("INSERT INTO header_sources VALUES(?)", (fid,))
     if lang == "sv" and tier != "units":
         db.execute("INSERT INTO card_sources VALUES(?)", (fid,))
     check = path.stat()
@@ -756,7 +801,7 @@ class _IndexWork:
             for (why,) in db.execute("SELECT reason FROM diagnostics WHERE fid=?", (fid,)):
                 src.warn(rel, why)
             if src.paths[rel] == "sv" and not self.focus:
-                src.includes(src.root / rel, fid)
+                src.includes(src.root / rel, fid, tier)
             db.execute("RELEASE file_work")
         except (OSError, stream_sv.InputTooLong) as exc:
             if self.focus:

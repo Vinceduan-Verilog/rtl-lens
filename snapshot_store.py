@@ -37,6 +37,7 @@ def directory(path, create=False):
 
 def _identity(capture):
     import evidence
+    from snapshot_codec import _VERSION
     from transaction_scan import _RETAIN
 
     st = capture._stat
@@ -53,6 +54,7 @@ def _identity(capture):
         evidence._MAX_BYTES,
         evidence._MAX_LINES,
         _RETAIN,
+        _VERSION,
     )
     h = hashlib.sha256(json.dumps(state, sort_keys=True).encode())
     # Additional content checks without re-reading a multi-gigabyte prefix.

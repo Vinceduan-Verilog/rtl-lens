@@ -30,6 +30,10 @@ dist/
 *.rls
 .rtl-lens-*.tmp
 *.log
+*.fsdb
+*.fsdb.*
+novas.*
+verdiLog/
 rtl_mcp_*/
 rtl-many-*/
 rtl_resume_*/

@@ -4,6 +4,22 @@ Use `assertion_check` when one sampled row contains everything needed to test a 
 
 Run the Bash commands below in the same shell from the repository or unpacked ZIP root. The examples use Python 3 and a temporary index. They require no simulator or model connection.
 
+## Generate a checker and test a proposed path
+
+Run `python3 -IB lens.py monitor` to see the SystemVerilog module-body template. For an explicit binding, use the command below with local names from your design. Check the assumptions printed with `--json`, then omit that flag to print only source.
+
+```bash
+python3 -IB lens.py monitor --json - <<'EOF'
+{"slots":16,"clock":"clk","reset_n":"rst_n","pick":"pick_fire","pick_slot":"pick_slot",
+ "accept":"req_fire","accept_slot":"req_slot","busy":"busy",
+ "retire":[{"fire":"take[0]","slot":"saved[0]"},{"fire":"take[1]","slot":"saved[1]"}]}
+EOF
+```
+
+Insert the source once after the local declarations in a simulation copy. Assert active-low reset on a rising edge before traffic. The checker samples before nonblocking updates. Each retirement pulse must describe the final release of the saved slot. A response alone need not release an owner. Use `pause` only if all monitored traffic freezes. `flush` discards every owner. An invalid history needs another reset or flush. The monitor checks counts. Verify the identity of retiring requests separately. The default branch emits concurrent assertions and covers. Icarus uses immediate assertions on the same predicates. Define `RTL_LENS_TRACE` for pick and accept samples.
+
+For log review, compare [three samples](path.txt) with the [proposed transfers](path.json). The `link` entries compare ownership identifiers between adjacent rows. The `value` entries compare payload fields on those rows. The middle sample must transfer. Run `python3 -IB dev/ownership/check_path.py` to repeat the check under backpressure, a data mismatch and a missing terminal event. No external tools are needed.
+
 ## Check a single edge
 
 [slots.sv](slots.sv) selects a station using `available[current]` but releases `busy[saved]`. [tb.sv](tb.sv) prints the values sampled before the clocked updates. [sample.txt](sample.txt) contains four issue events.

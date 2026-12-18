@@ -1,10 +1,16 @@
-# RTL Lens 0.19.0 使用指南
+# RTL Lens 0.25.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.19.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.23.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+### 0.25.0 可选的 FSDB 直读
+
+升级时重新编译助手。先用 `wave_plan` 定位赋值。若有 `sampling`，核对该时钟、复位和其他写分支。选定 `clock` 时可用 `accept` 传入实际握手条件。以沿前值和事务索引确认消费，检查 `recovery` 是否替换了未展开的数组基名、是否遗漏信号。在 `wave_scopes` 上用 `scope` 查精确实例下的数组元素，用 `prefix` 查实例候选，两者不能同时用。
+
+可沿用格式 7 的数据库。`serve`、`query` 和 `register_claude.py` 增加 `--fsdb` 与 `--fsdb-reader`，一起使用时额外开放 `wave_info`、`wave_scopes`、`wave_plan`、`wave_read`。单挂 FSDB 时托管模式共 21 个工具，只读模式共 15 个。可与 `--capture` 日志或 VCD 并用。通过源码计划确定候选后，读取器才会请求局部波形值。程序不会自动把 FSDB 转为 VCD。参见[工程部署、提示词与查询示例](FSDB.md)。
 
 ## Linux 快速开始
 
@@ -217,11 +223,39 @@ python3 -B -m unittest discover -s tests
 
 | 模式 | HDL 收录范围 | 推荐使用处 |
 |---|---|---|
-| units | 显式 module、interface、package、program 的名字、文件和行号，可读附近原文 | 全工程的初始定位。没有 UVM 类、端口或信号图 |
+| units | 显式 module、interface、package、program 的名字、文件和行号，字面引用及 .svh/.vh 的声明 | 全工程的初始定位。UVM 类、端口和信号图需更高档位 |
 | map | 增加端口、例化、部分 generate 信息 | 重点顶层或子系统，按类型汇总上百万处重复例化 |
 | full | 增加端口绑定、驱动、条件、UVM 及连接分析 | 需要追踪的 RTL 文件和相关 UVM 目录 |
 
-Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。units 不沿 include 递归查找头文件。对仅由 include 引入的 UVM 头文件，可把入口所在文件和头文件目录一起设为 full，或用 --source 显式补充。
+Ruby、Perl 脚本不受以上 HDL 模式限制，均按静态脚本处理。
+
+<a id="svh"></a>
+### SystemVerilog 头文件
+
+0.21.0 可以继续用格式 7 的索引。重启服务后运行 `index_refresh`，预建库则按原选择再执行 `index`。第一次刷新会补扫缺少语义标记的 HDL，之后按文件增量复用。仅改清单宏值后也需刷新，未变 HDL 可复用。旧事务快照缺少新计数，首次日志查询需要重扫。大工程请为升级留出顺序读取时间。
+
+例如清单里写 `+incdir+inc` 和 `rtl/top_pkg.sv`。包内写 `` `include "types.svh" ``，头文件可再引用同目录下的 `widths.vh`。先按引用文件所在目录、再按配置顺序查找，遇到循环引用时同一物理路径只索引一次。`units` 只自动跟随项目内的 `.svh` 和 `.vh` 字面路径，扩展名不区分大小写。只给出 `-I` 或 `+incdir+` 不会扫描整个目录。未引用的头文件可通过 `--source inc` 纳入。
+
+| 想查的内容 | MCP 工具 | 参数 |
+|---|---|---|
+| 头文件的声明、行号和预览 | overview | `{"file":"inc/types.svh"}` |
+| 引用该文件名的源码位置 | find | `{"kind":"include","contains":"types.svh"}` |
+| 宏调用与定义候选 | find | `{"kind":"macro_ref","name":"BUS_W"}` |
+| 清单中声明的宏和取值 | find | `{"kind":"config_define","name":"BUS_W"}` |
+| 类型的引用位置与候选定义 | find | `{"kind":"type_ref","name":"pkt_t"}` |
+| 参数化宏与多行定义 | find | `{"kind":"define","name":"BUS_W"}` |
+| 结构体、联合体、枚举、数组及其他类型别名 | find | `{"kind":"typedef","name":"pkt_t"}` |
+| 枚举成员的所属类型和显式表达式 | find | `{"kind":"enum_member","name":"WAIT_RSP"}` |
+| 常量及参数 | find | `{"kind":"localparam","name":"DEPTH"}` 或 `{"kind":"parameter","name":"W"}` |
+| 独立函数或任务的声明头 | find | `{"kind":"method","name":"pack_header"}` |
+
+`overview` 按物理行分页，预览最多 120 个字符。长宏请按起止行用 `snippet` 查看。`find(kind="include")` 查的是源码拼写，多个目录可能有同名文件。独立头文件不假设调用方的包、类或模块作用域，文件内显式声明的包和类才提供相应作用域。解析不计算枚举隐含值、不执行预处理，不跟随宏拼接的文件名。宏体里面的声明不会当成已展开的源码。查 UVM 类、类方法、断言及连接时使用 `full`，托管模式会按上面的规则自动识别常见 UVM 头文件。
+
+#### 从引用回到定义
+
+假设 `use.svh` 写了 `typedef p::word_t port_t;`，两个包 `p` 和 `r` 都有同名类型。查 `find(kind="type_ref",name="word_t",file="use.svh")`，显式限定 `p::` 的引用只列作用域 `p` 的候选。若写的是 `word_t counter;`，两个候选都会保留。`resolution` 分为 `unresolved`、`candidate`、`ambiguous`，最多列 3 个候选，更多看 `more_candidates`。候选不保证实际编译时可见。检查 import、配置和编译次序。普通 SV 文件在 map/full 主要识别包内类型定义、显式限定名及 `_t` 命名。头文件三档都可查。
+
+查 `macro_ref` 时，出现在另一个宏体内的调用会在 `target` 标出外层宏名。`config_define` 另外给出 filelist 里每条配置的位置和最多 500 字符的值预览。值为 0 仍表示宏已定义。`conditions` 给出所在分支的要求，`config_state` 分为 `enabled`、`disabled`、`unknown`。未配置的宏、include 后失去确定性的宏、条件内改写、复杂表达式或超过 32 项条件时保留未知。所有分支都可查询。检查 `conditions_truncated` 后再据此筛选。
 
 ```bash
 ROOT=/absolute/path/to/repo
@@ -256,7 +290,7 @@ inventory 只查文件元数据，默认不读源码、不写文件。--structur
 - 支持行末反斜杠续行，包括嵌套 `-f` 和分行的 `+incdir+` 列表。`-timescale 1ns/1ps`、`-o simv` 和 `-l compile.log` 等已知仿真选项会连同值一起跳过。未知开关仍有提示，缺失的 HDL 文件也会报告。普通无路径、无源码扩展名的未解析单词会被忽略。
 - 默认按 `--root` 解析所有清单里的相对路径。如果基准是各个清单自身目录，加 `--paths list`。两种模式都对 `-f` 和 `-F` 使用同一个基准。混用基准时，优先导出由仿真构建流程解析过的绝对路径清单。原脚本和清单不会修改。
 - 支持普通源码行、嵌套 `-f/-F`、`-v`、`-I`、`+incdir+`、常见环境变量。通过显式路径和发现的 include 补头文件。`-y`、复杂仿真选项和脚本语法不会按仿真器规则执行。检查 overview 的 issues 和建库警告。警告数不能代表整体解析覆盖率。
-- `-D`、`+define+` 仅记录名称。源码扫描保留条件宏各分支，不展开宏、参数、generate 或 interface modport。重复定义、宏拼接、整段加密、被 include 到模块体内的片段都可能漏报或多报。含冲突的配置尽量分库。
+- 清单中的 `-D`、`+define+` 记录宏名、值预览、清单位置，保留重复项。源码扫描保留条件宏各分支，不展开宏、参数、generate 或 interface modport。重复定义、宏拼接、整段加密、被 include 到模块体内的片段都可能漏报或多报。含冲突的配置尽量分库。
 - 只收录根目录内的文件。外部共享 IP 和越界符号链接会跳过，可将根设为允许访问的共同父目录，配合明确的文件清单收窄范围。脚本默认按扩展名识别 .rb/.rake/.erb、.pl/.pm/.t 等，另识别 Rakefile、Gemfile。无扩展名脚本可能漏掉。
 - 没有清单时，可用 `--source rtl --source tb --scripts tools`。没有 `-f` 和 `--source` 会扫描根目录，`--exclude` 可重复指定跳过的目录名。大项目先避免全根扫描。`--scripts` 用于补充脚本。HDL 默认不再设 12 MiB 文件上限，超过 1 MiB 时按块扫描。脚本默认仍限制 12 MiB。手动指定 --max-mib 对全部输入生效。
 - 重新执行**同一条** index 命令，会复用大小和纳秒修改时间相同的文件，删除不再属于当前输入的旧记录。担心时间戳没变时加 `--verify` 对比 SHA-256。同一格式的手动库可加 `--rebuild` 重新解析。不要多个写进程共用同一库。更新后重连 MCP，检查 `overview` 的构建时间和输入统计。
@@ -393,9 +427,110 @@ MCP 调用中将 `claims` 作为 JSON 对象传入。每次最多核对 16 项�
 - 对 `previous_return`、`previous_retire`、`release`、`pick`、`replay`、`return`、`retire`、`consume`、`transform`、`report` 可追加 `_line` 或 `_time`。行号是从 1 开始的整数，时间建议用采样单位下的十进制字符串。地址可用 `"0x180"`。大于 2⁵³−1 的无符号数请用字符串提交。事务证据里的这类数值会以字符串返回，以免 JavaScript 客户端舍入。
 - 布尔项 `same_as_previous_return` 核对幸存者与先前返回者的请求身份，`replay_before_return` 核对本笔重放是否早于对应拍的返回。`physical_writer_accept_line` 保留为未知，需要另外采集阵列写入证据。
 
+<a id="chain-review"></a>
+#### 0.21.0 逐段核对和事务断言
+
+用已有示例可以直接运行下列命令。第一条建立临时索引，第二条检查一个刻意写错的消费时刻，第三条核对全部请求。时间用日志原单位。
+
+```bash
+W=$(mktemp -d)
+python3 -IB lens.py index --root dev/ownership --source slots.sv --db "$W/demo.db"
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/crossing.txt \
+  --chain-map dev/ownership/chain.map --scan-all transaction_chain review=true \
+  'claims={"replay_time":"20","consume_time":"20","sync2_time":"30","poll_error_data":"0x4"}' --json
+python3 -IB lens.py query --db "$W/demo.db" --capture dev/ownership/crossing.txt \
+  --scan-all transaction_chain check=true --json
+```
+
+1. 先看 `scan_examples_only`。全局最早的危险选槽与交叠是独立样例。旧主在新握手同沿退役时，危险选择未必变成实际交叠。
+2. 以 `selected` 中的接受行标识各笔请求。沿前读到的旧完成位与沿后清位可能共存。`independent` 列出需排除的同槽其他请求和其他早读。`timeline` 在 review 视图中只保留消费、变换和报告原始片段。要查全量结构化时间线，用默认查询。
+3. 以 `clock_samples` 比对源域沿前与沿后、上下文捕获、写入、同步、读有效、实际握手、位图更新和软件读取。只有带锚点且阶段完整的记录才归入该请求。缺测看 `clock_gaps`，不通过时间接近或数据相同自行关联。
+4. 在本例中重放发生在 20 ns，真实消费在 22 ns，因此 `proof.claims.consume_time` 是 `contradicted`。`completeness.claim_status` 只针对本次提交的值。`unknown` 表示缺乏可验证证据。`untested_times` 仅列本次没有提交的可核对时刻，跨调用不累计。
+5. `selected_path=sampled` 和 `through_software=sampled` 分别检查选中路径和软件读出所需的样本。它们不证明 RTL 根因、写使能、物理写者或 CDC 安全。`transform_data` 是变换输入。计算逻辑、排空条件及终止握手仍要对照 RTL。
+
+新增可测字段包括 `first_pick_time`、`first_handoff_time`（对应首个危险选择的新请求接受时刻）、`first_overlap_time`、`first_overlap_retire_time`、`prior_release_time`，以及 `previous_return`、`replay`、`return`、`consume`、`transform` 后加 `_data`。跨域增加 `source_pre_time`、`capture_pre_time`、`write_post_time`、`sync1_time`、`sync2_time`、`visible_time`、`poll_busy_time` 和 `poll_busy_data`。
+
+`transaction_chain(check=true)` 单独使用，可带 `segments` 和 `cursor`。检查范围由 `assertions.count_slot` 和 `through` 决定，前者为空表示全部槽。每条规则统计 `triggers`、`violations`、`unknown` 和最早反例 `first_failure`。可判定次数等于触发数减去未知数。晚到的响应可能确认先前的一次失败。没有触发、缺少复位、日志截断或配对失败时，不能将零违例解释为通过。
+
+| 规则 | 触发点和违例条件 |
+|---|---|
+| `pick_free`、`accept_free` | 分别在选槽和接受沿，扣除所有同沿合法退役，仍有旧主人存活 |
+| `replay_after_return` | 按请求及拍序配对，重放早于本笔返回。同沿允许，实际旁路或 NBA 可见性需另查 |
+| `replay_data` | 对应拍两侧均有已知数据，整值不同。字节裁剪或移位需使用一致的观测口径 |
+| `retire_after_return` | 末拍返回晚于退役 |
+| `retire_after_replay` | 已开始重放但退役时还未重放末拍。从未看到重放时为未知 |
+
+`violated` 说明有反例。`inconclusive` 说明有覆盖缺口且尚无反例。`observed` 仅描述已观察的账本。可同时出现 `violated` 和 `partial=true`。`cover.other_slot_debt_excluded` 表示本拍已返回、但同一槽仍有其他请求欠响应的重放次数。完整 ID 对应的返回顺序、同一流内的顺序以及未标 LAST 时按单拍处理，均须符合采样协议。这里只检查记录，不执行 SVA。
+
+<a id="transaction-checks"></a>
+#### 0.23.0 从事务断言到逐拍自检
+
+**生成独立的槽所有权断言。** 有些设计提前清了占用位，单看当前位图就会误认为槽可以复用。在故障副本中，用独立计数器记录已接受且尚未最终释放的主人数量。每个上升沿从旧计数扣掉所有同沿真实退役，再检查新选槽和新接受，最后把接受计入下一拍。计数为 2 的槽本拍只退役 1 个，仍不允许复用。计数为 1 且恰好退役 1 个时，允许选中和接收下一笔。
+
+MCP 附上采样日志后，向 `transaction_chain` 单独传 `monitor`。空对象生成模板，显式接线须一次填全必需字段。以下例子检查 16 个槽和两条退役通路。
+
+```json
+{"monitor":{
+  "slots":16, "clock":"clk", "reset_n":"rst_n", "busy":"busy",
+  "pick":"pick_fire", "pick_slot":"pick_slot",
+  "accept":"req_fire", "accept_slot":"req_slot",
+  "retire":[{"fire":"take[0]","slot":"saved[0]"},{"fire":"take[1]","slot":"saved[1]"}]
+}}
+```
+
+取 `monitor.source` 放在仿真副本内的信号声明之后，同一模块内只插入一次。`generated` 表示已生成代码，工具不会修改工程、执行仿真或校验名字是否存在。命令行可脱离工程运行，`python3 -IB lens.py monitor --json` 查看模板和假设。将上例中的内部接线对象保存为 `bindings.json`，用 `python3 -IB lens.py monitor - < bindings.json > ownership.svh` 输出可包含的片段。重定向由本地 shell 执行。
+
+| 接线 | 需要核实的设计语义 |
+|---|---|
+| `clock`、`reset_n` | 同一时钟域的上升沿采样，复位低有效。开始检查前至少采到一次复位或清空 |
+| `slots`、`max_owners` | 1 至 4096 个槽，从 0 编号。每槽计数上限可选，默认 65535 |
+| `pick`、`accept` | 每拍各至多一个。前者是选槽脉冲，后者是实际握手。只有接受才会新增主人 |
+| `retire` | 1 至 4 路最终退役。用事务自身保存的槽号。若响应返回后仍要重放，就不能以响应到达作为退役 |
+| `busy` | 可选的占用位图，宽度等于槽数。沿前仍有主人但占用位已经清零会报告异常 |
+| `flush`、`pause` | 均可省略。前者高时丢弃全部历史。后者仅适合所有被观察事件都停止的情况。若暂停期间仍在排空，请省略 |
+
+只接受简单局部名字和常量索引或切片。复杂表达式需先在仿真副本中接到局部信号。非法事件、退役下溢或计数溢出会使后续历史失效，需重新采到复位或清空。默认生成并发断言及覆盖点，Icarus 分支用相同判定式做即时检查。定义 `RTL_LENS_TRACE` 可核对选槽和接受的触发次数。另查退役身份、重放顺序及数据内容，独立计数无法识别同槽内两个主人互换。
+
+**核对逐拍说法。** `transaction_chain(review=true)` 中的 `completeness.timing_audit` 将本次声明是否相符与还有多少已观测时间未核对分开。即使 `claim_status=supported`，未提交的时刻仍会列为 `unchecked`，分次调用不会自动累计。需要核对日志原字段时，从 `trace_events` 取物理行号，单独传 `self_check`。无需事件映射。下面的调用对应[原始记录](dev/ownership/path.txt)。
+
+```json
+{"self_check":[
+  {"line":1,"time":"10","event":"ISSUE","role":"source","fields":{"id":7,"data":"0x42"}},
+  {"line":2,"time":"20","event":"TAKE","role":"consume","fields":{"tag":7,"valid":1,"ready":1},"link":{"id":"tag"},"value":{"data":"word"}},
+  {"line":3,"time":"30","event":"DONE","role":"terminal","fields":{"ok":1},"link":{"tag":"id"},"value":{"word":"data"}}
+]}
+```
+
+`fields` 是期望值，可以用明确进制或 `mask[slot]`。`link` 从前一行到本行核对事务标识，`value` 单独核对原始载荷。同一个 ID 可能被复用，仍需检查是否为同一次接受。中间若有变换，不要假定两端数据相等，要用 RTL 验证变换。普通日志的消费点应有 `fire=1` 或 `valid=1 ready=1`。若配置了 `--chain-map`，还会核对相应阶段的使能、顺序和共享字段。
+
+按顺序提交 1 至 32 个采样点。完整的候选至少包括首项 `source`、实际握手 `consume` 和末项 `terminal`，另可加 `step` 或 `sync`。记录时给出 `domain`、`clock` 或 `clk`，同沿用 `sample=pre`、`sample=post` 区分非阻塞赋值前后。跨域需要独立核对同步器与目的域握手，单写 `sync` 不能证明交接。时间沿用原始单位，分数写成字符串。
+
+- `consistent_on_samples` 仅表示提交的检查项与采样一致，不能证明没有漏拍或排除其他写入者。
+- `contradicted` 表示存在反例。逐项看 `issues` 的行号、矛盾字段和未确认处。
+- `inconclusive` 表示缺证据，例如采样缺失、未知值、跨复位或身份未连通。`stale` 要重新附加文件。
+- 自检从已有扫描锚点或文件头读取，最多两段。远处样本先在同一连接用 `transaction_trace` 推进，命令行可用 `--scan-all` 定位第一条。范围过宽时拆分并保留交接点，不能把多次检查自动拼成完整证明。
+
+在仓库根目录运行 `python3 -IB dev/ownership/check_path.py`，可以看到正常握手、背压、数据错配和缺少末端四种结果。
+
+<a id="terminal-control"></a>
+#### 0.22.0 终止控制和查询顺序
+
+如果异常有采样记录，但还不知道故障信号，可以先按下面的顺序取证。
+
+1. 托管索引就绪且有 `--chain-map` 时，`index_status` 返回 `capture.next_call`，无需额外扫描日志。只读预建库可以先看 `overview()`。若已有未完成的扫描，应按原来的游标继续。
+2. 执行 `transaction_chain(review=true)`。对照最早的风险和实际交叠，按 `selected` 中的原始行号确认目标请求。区分响应、重放和消费者真正接受的三个时刻。查 `clock_samples` 中的时钟域、沿前值、沿后值和软件读值。
+3. 对带捕获和写握手的已关联错误样本，查看 `terminal_control.sampled` 和 `terminal_control.rtl`。前者列出采样，附近的总线活动未必属于同一事件。后者按文件和行号给出控制表达式候选。先确认该实例和时钟，再核对首错保存、在途请求排空、终止仲裁、接收条件和 FIFO 写使能。`[guard: ...]` 为索引提取的内层条件，用 `snippet` 检查外围条件。
+4. 执行 `transaction_chain(check=true)`，核对首个反例、触发数和未知数。跨请求性质应使用事务账本。只用 `assertion_check` 检查单行可判定的条件。最终答案中的时间和数据可以通过 `claims` 再核对。
+
+`terminal_control` 仅提供线索，`partial=true` 表示仍需核对。存在写握手不能单独证明特定源获选，更不能据此断言先前经历过仲裁等待或背压。仅凭输出侧握手也无法确认每个排空条件曾在哪里转换。`completeness` 反映映射样本是否齐全，不能代替这些源码检查。
+
+控制查询从已命中的变换或报错列名查找索引候选，检查本模块或唯一直接父实例的具名连接。只查询 `full`，参与查找的单个文件上限 1 MiB，每个作用域最多读取 768 条相关驱动、例化和连接事实，最多保留 32 个源码位置。额外总线样例最多跨 512 行。未索引、源文件变化、命名不匹配、歧义或预算不足时可能显示 `unresolved`、裁剪或省略该字段。此限制只影响自动补充的终止控制线索。仍可用 `signal`、`search_file`、`snippet` 核对超大模块。`snippet.also` 最多 5 行，超限会附上可重试的首批参数。
+
 #### 自动附带的事务证据
 
-显式配置 `--chain-map` 后，`debug_start`、`fault_trace`、无筛选的 `trace_events(tail=true)` 和发现反例的 `assertion_check` 会在剩余空间附带 `transaction_evidence`。这是一次全局候选选择，和触发当前查询的源码位置或反例可能无关。先核对 `steps` 和 `requests`，再用 `transaction_chain` 查完整证据。`payload_views` 的低位和十进制表示仅用于比较，位宽、符号、单位、运算条件和采样沿都要查 RTL。
+显式配置 `--chain-map` 后，普通 `overview()`、`debug_start`、`fault_trace`、无筛选的 `trace_events(tail=true)` 和发现反例的 `assertion_check` 会在剩余空间附带 `transaction_evidence`。这是一次全局候选选择，和触发当前查询的源码位置或反例可能无关。优先核对 `path.scan_examples_only`、`path.selected` 和 `path.clock_samples`，再用 `transaction_chain` 查完整证据。`payload_views` 的低位和十进制表示仅用于比较，位宽、符号、单位、运算条件和采样沿都要查 RTL。
+
+无筛选的映射日志尾页把原始行的预算从 10500 字节调到 7700 字节，按完整记录保留连续后缀。`limit` 为条数上限，检查 `truncated` 判断有无遗漏。传入 `start`、`end` 或 `terms` 后使用原始行预算，不自动附摘要。需要主动继续扫描时按返回的 `next_call` 操作。
 
 冷日志最多自动处理 1 MiB，仍受单次扫描行数等限制。更大的日志返回 `deferred` 提示，显式扫描完成后可复用默认查询缓存。若已经在进行分页或过滤查询，请沿原查询的游标继续，避免切换范围。预算紧时摘要会缩短或省略，保留本次查询原有结果。配置了 `--snapshot-dir` 时自动扫描也可保存快照。日志字段和数据可能随普通诊断结果传给模型，限使用获准的采样和后端。
 
@@ -682,4 +817,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.19.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.25.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

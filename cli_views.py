@@ -2,10 +2,9 @@
 
 import json
 import os
+import sys
 from contextlib import closing
 from pathlib import Path
-import sys
-
 
 CLIENTS = {
     "claude": ".mcp.json",
@@ -23,6 +22,24 @@ def _json(data, compact=False):
 
 def _print(text):
     sys.stdout.buffer.write((text + "\n").encode("utf-8", "backslashreplace"))
+
+
+def monitor(args):
+    """Generate source without an index, attached log or simulator."""
+    from transaction_monitor import emit_monitor, validate_monitor
+
+    raw = args.bindings
+    if raw == "-":
+        raw = sys.stdin.buffer.read(16385).decode("utf-8-sig")
+    if len(raw.encode("utf8")) > 16384:
+        raise ValueError("Monitor bindings exceed 16 KiB.")
+    try:
+        bindings = json.loads(raw)
+    except RecursionError:
+        raise ValueError("JSON argument nesting is too deep") from None
+    validate_monitor(bindings)
+    result = emit_monitor(bindings)
+    _print(_json(result, compact=True) if args.json else result["source"].rstrip())
 
 
 def _options(tokens, properties):
@@ -62,7 +79,10 @@ def _query_capture(reader, name, options, scan_all):
         and "cursor" in options
     ):
         raise ValueError("Cursors require the same MCP session. Use query --scan-all.")
-    if name in ("transaction_at", "transaction_chain"):
+    path_check = (
+        name == "transaction_chain" and isinstance(options, dict) and "self_check" in options
+    )
+    if name in ("transaction_at", "transaction_chain") and not (scan_all and path_check):
         result = protocol.invoke(reader, name, options)
         while result.get("status") in ("indexing", "seeking") and result.get("next_call"):
             if not scan_all:
@@ -74,11 +94,15 @@ def _query_capture(reader, name, options, scan_all):
         return result
     line = options.get("from_line") if isinstance(options, dict) else None
     anchored = name in ("trace_events", "assertion_check") and line is not None
+    if path_check:
+        protocol.validate(name, options, False, protocol._enabled(reader, name))
+        line = min(step["line"] for step in options["self_check"])
+        anchored = True
     if scan_all and name != "transaction_trace" and not anchored:
         raise ValueError("--scan-all requires transaction_trace or a log query with from_line")
     if anchored and not scan_all:
         raise ValueError("Use --scan-all to locate from_line in a fresh CLI process")
-    if anchored:
+    if anchored and not path_check:
         protocol.validate(name, options, False, protocol._enabled(reader, name))
     if scan_all:
         request = options if name == "transaction_trace" else {}
@@ -87,6 +111,9 @@ def _query_capture(reader, name, options, scan_all):
             if anchored and result.get("scan", {}).get("lines", 0) >= line:
                 return protocol.invoke(reader, name, options)
             if "next_call" not in result:
+                if path_check:
+                    # Preserve unknown/stale evidence instead of reporting a missing from_line.
+                    return protocol.invoke(reader, name, options)
                 if anchored:
                     raise ValueError(
                         "Could not reach from_line. Check the transaction scan and mapping."
@@ -108,6 +135,8 @@ def query(args):
     tools = dict(protocol.TOOLS)
     if getattr(args, "capture", None) is not None:
         tools.update(protocol.OBSERVATION)
+    if getattr(args, "fsdb", None) is not None:
+        tools.update(protocol.WAVE)
     for name in ("project_files", "search_file"):
         tools[name] = protocol.EXTRA[name]
     if args.tool not in tools:
@@ -115,13 +144,7 @@ def query(args):
     options = _options(args.arguments, tools[args.tool]["inputSchema"]["properties"])
     reader = Reader(args.db)
     with closing(reader.db):
-        protocol.attach(
-            reader,
-            getattr(args, "capture", None),
-            getattr(args, "event_map", None),
-            getattr(args, "snapshot_dir", None),
-            getattr(args, "chain_map", None),
-        )
+        protocol.attach_options(reader, args)
         result = _query_capture(reader, args.tool, options, getattr(args, "scan_all", False))
     if (
         not args.json

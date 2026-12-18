@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 MAX_BYTES = 64 << 20
 _ROW = 256 << 10
 _RECORDS = 512 << 10
-_VERSION = "rtl-lens-scan-1"
+_VERSION = "rtl-lens-scan-2"
 _ISSUES = {
     "busy_without_owner",
     "last_mismatch",
@@ -163,6 +163,7 @@ def dumps(scan: "Scan", light=False) -> bytes:
         ),
         (ledger.counts, ledger.issues, [] if light else ledger.issue_examples),
         (ledger.stopped, ledger._halted, ledger._ambiguous, ledger._uncertain),
+        ledger.checks.snapshot(),
     )
     if not light:
         _check(len(scan.lines) == len(scan.offsets) == len(scan.ranges))
@@ -307,7 +308,7 @@ def _scalar(key, value, last_line):
 def _header(row, light):
     from transaction_scan import Scan
 
-    version, mode, config, position, samples, totals, flags = row
+    version, mode, config, position, samples, totals, flags, checks = row
     is_json, rules, source, slot, window, view = _list(config, 6)
     unit, byte, line, complete, failed, warnings = _list(position, 6)
     events, time, committed, groups, unmapped, errors, unknown, channels, work = _list(samples, 9)
@@ -362,6 +363,7 @@ def _header(row, light):
                 _scalar(key, value, line)
     _check(counts.keys() == ledger.counts.keys())
     ledger.counts = {k: _int(v) for k, v in counts.items()}
+    ledger.checks.restore(checks, ledger.counts, line, _check, _int, _bool, _time)
     ledger.issues = _counter(issues, _ISSUES)
     ledger.issue_examples = _list(examples, 0 if light else ledger.limit)
     _check(light or len(examples) == min(sum(issues.values()), ledger.limit))
@@ -463,6 +465,7 @@ def _restore(file, light):
             if not done:
                 ledger._bus[tx.id].append(tx)
                 ledger._owed += 1
+                ledger._slot_debt[tx.slot] += 1
             if live:
                 ledger._order[tx.stream].append(tx)
                 ledger._owners[tx.slot][tx] = None

@@ -6,17 +6,17 @@ without invoking Claude or writing any files.
 
 import argparse
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wave_tools
 from input_paths import validate_input_dirs
-
 
 _REPEAT = (
     ("-f", "--filelist"),
@@ -36,6 +36,28 @@ def _argument(value):
             "Expected a path or pattern; prefix leading dashes with ./"
         )
     return value
+
+
+def _wave_options(args):
+    path, reader, supplied = wave_tools.options(args)
+    if path is None:
+        return []
+    from fsdb_reader import Fsdb
+
+    path = Path(path).expanduser()
+    reader = Path(reader).expanduser()
+    # Check the original file and absolute executable before resolving links.
+    # Construction verifies file identity and limits without launching the reader.
+    Fsdb(path, reader, **{wave_tools.LIMITS[key]: value for key, value in supplied.items()})
+    options = [
+        "--fsdb",
+        str(path.resolve(strict=True)),
+        "--fsdb-reader",
+        str(reader.resolve(strict=True)),
+    ]
+    for key, value in supplied.items():
+        options.extend(["--" + key.replace("_", "-"), str(value)])
+    return options
 
 
 def _build(args):
@@ -76,10 +98,11 @@ def _build(args):
                 try:
                     (root / value).resolve().relative_to(root)
                 except ValueError:
-                    raise ValueError("{} path outside --root: {!r}".format(options[0], value))
+                    raise ValueError(f"{options[0]} path outside --root: {value!r}") from None
             command.extend([options[0], value])
     if args.paths:
         command.extend(["--paths", args.paths])
+    command.extend(_wave_options(args))
     if args.event_map is not None and args.capture is None:
         raise ValueError("--event-map requires --capture")
     if args.snapshot_dir is not None and args.capture is None:
@@ -91,6 +114,10 @@ def _build(args):
         from evidence import Source
 
         path = args.capture.expanduser()
+        if path.suffix.lower() == ".fsdb":
+            raise ValueError(
+                "Use --fsdb and --fsdb-reader for FSDB. --capture is for logs and VCD."
+            )
         source = Source(path)
         path = path.resolve(strict=True)
         if path == db:
@@ -132,6 +159,7 @@ def _build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    wave_tools.add_options(parser)
     parser.add_argument(
         "--chain-map", type=Path, help="Downstream transfer, transform and report event map"
     )

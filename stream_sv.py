@@ -6,6 +6,7 @@ import re
 import lex_sv
 import rtl_scan
 import uvm_scan
+import sv_semantics
 
 # Read to a complete line. Oversized physical lines are rejected, never silently split.
 BLOCK = 128 * 1024
@@ -15,6 +16,12 @@ HARD = 524288
 UNITS = ("module", "interface", "package", "program")
 CLOSE = {"end" + k: k for k in UNITS}
 KEEP = {
+    "define",
+    "macro_ref",
+    "type_ref",
+    "typedef",
+    "enum_member",
+    *sv_semantics.EVENTS,
     "parameter",
     "localparam",
     "module",
@@ -26,7 +33,7 @@ KEEP = {
     "instance",
     "bind_directive",
 }
-DIRECTIVE = {"`include", "`define", "`ifdef", "`ifndef", "`elsif"}
+HEADERS = {".svh", ".vh"}
 # Shield comments and string literals from the very fast unit scanner.
 SPECIAL = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\Z)|\\[^\s]+', re.S)
 QUALIFIERS = ("virtual", "extern", "typedef")
@@ -34,7 +41,10 @@ DECL = re.compile(
     r"(?<![\w$`\\])(?:virtual|extern|typedef|(?:end)?(?:module|interface|program|package))(?![\w$])"
 )
 UNIT_NAME = re.compile(r"\s*(\\\S+|[a-zA-Z_][\w$]*)?")
-DEF = re.compile(r"(?m)^[ \t]*`define\b(?:[^\n\\]|\\\r?\n|\\[^\n])*")
+_DIRECTIVE = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\Z)|\\[^\s]+|(?<!`)`([a-zA-Z_][\w$]*)', re.DOTALL)
+_LITERAL = re.compile(r'[ \t]*"([^"\r\n]+)"')
+_COMPOUND = re.compile(r"[ \t]*(?:&&|\|\||->|<->)")
+_MACRO = re.compile(r"[ \t]+([A-Za-z_][\w$]*)")
 
 
 class InputTooLong(ValueError):
@@ -83,10 +93,89 @@ def blank(match):
     return " " + "\n" * match.group().count("\n")
 
 
-def cleaned(stream, units):
+class _Directives:
+    """Keep physical ranges without expanding macros or evaluating branches."""
+
+    def __init__(self):
+        self.pending = None
+
+    def strip(self, text, line, units):
+        parts, rows = [], []
+        pos = start = counted = 0
+        while pos < len(text):
+            if not self.pending:
+                match = _DIRECTIVE.search(text, pos)
+                if match is None:
+                    break
+                pos = match.end()
+                if not match[1]:
+                    # Quoted strings and escaped names are opaque.
+                    continue
+                line += text.count("\n", counted, match.start())
+                counted = match.start()
+                word = match[1]
+                if word not in ("define", "include"):
+                    if not units:
+                        if word in sv_semantics.EVENTS:
+                            arg = (
+                                _MACRO.match(text, pos) if word in sv_semantics.DIRECTIONS else None
+                            )
+                            if arg and _COMPOUND.match(text, arg.end()):
+                                arg = None
+                            rows.append((word, "", arg[1] if arg else "", "", "", line, line))
+                        elif word not in sv_semantics.IGNORE:
+                            rows.append(("macro_ref", "", word, "", "", line, line))
+                    continue
+                parts.append(text[start : match.start()])
+                if match[1] == "include":
+                    arg = _LITERAL.match(text, pos)
+                    if arg:
+                        pos = arg.end()
+                        rows.append(("include", "", arg[1], "", "", line, line))
+                    elif not units:
+                        rows.append(("dynamic_include", "", "", "", "", line, line))
+                    parts.append(" ")
+                    start = pos
+                    continue
+                name = _MACRO.match(text, pos)
+                self.pending = (name[1] if name else "", line, "")
+                if name:
+                    pos = name.end()
+
+            # Each block ends on a physical line. Carry at most one short preview.
+            name, first, detail = self.pending
+            end = text.find("\n", pos)
+            stop = len(text) if end < 0 else end
+            last = stop - int(stop > pos and text[stop - 1] == "\r")
+            more = last > pos and text[last - 1] == "\\"
+            if not units and "`" in text[pos:last]:
+                for ref in _DIRECTIVE.finditer(text, pos, last):
+                    if ref[1] and ref[1] not in sv_semantics.IGNORE:
+                        rows.append(("macro_ref", "", ref[1], name, "macro body", line, line))
+            if not units and len(detail) < 500:
+                fragment = text[pos : min(last - int(more), pos + 500)].strip()
+                detail = (detail + " " + fragment).strip()[:500]
+            if more:
+                self.pending = name, first, detail
+            else:
+                if name and not units:
+                    rows.append(("define", "", name, "", detail, first, line))
+                self.pending = None
+            parts.append("\n" if end >= 0 else " ")
+            line += 1
+            counted = start = pos = stop + 1
+        parts.append(text[start:])
+        return "".join(parts), rows
+
+
+def cleaned(stream, units, warn):
     """Strip comments across input blocks and shield macro bodies before splitting."""
-    comment = macro = quoted = False
+    comment = quoted = False
+    directives = _Directives()
     for text, line in stream:
+        scan = directives.pending or (
+            "`" in text and (not units or "`define" in text or "`include" in text)
+        )
         prefix = ""
         if comment:
             stop = text.find("*/")
@@ -99,7 +188,7 @@ def cleaned(stream, units):
             text = '"' + text
             quoted = False
 
-        def sub(match):
+        def sub(match, hide_strings=units and not scan):
             nonlocal comment, quoted
             val = match.group()
             if val.startswith("/*"):
@@ -111,32 +200,20 @@ def cleaned(stream, units):
                 quoted = len(val) == 1 or not val.endswith('"')
                 if quoted:
                     return blank(match)
-                return blank(match) if units else val
+                return blank(match) if hide_strings else val
             return val
 
         text = prefix + (
             SPECIAL.sub(sub, text) if any(w in text for w in ("/", '"', "\\")) else text
         )
-        if macro:
-            cut = 0
-            for part in text.splitlines(True):
-                cut += len(part)
-                if not part.rstrip("\r\n").endswith("\\"):
-                    macro = False
-                    break
-            text = "\n" * text.count("\n", 0, cut) + text[cut:]
-        if "`define" in text:
-
-            def replace(m):
-                nonlocal macro
-                if m.end() == len(text) and m.group().rstrip("\r\n").endswith("\\"):
-                    macro = True
-                return blank(m)
-
-            text = DEF.sub(replace, text)
-        yield text, line
-    if comment or macro or quoted:
-        stream.warn("unterminated comment, string or macro at EOF")
+        rows = ()
+        if scan:
+            text, rows = directives.strip(text, line, units)
+            if units and '"' in text:
+                text = SPECIAL.sub(lambda m: blank(m) if m[0].startswith('"') else m[0], text)
+        yield text, line, rows
+    if warn and (comment or directives.pending or quoted):
+        warn("unterminated comment, string or macro at EOF")
 
 
 def locations(stream):
@@ -144,7 +221,8 @@ def locations(stream):
     opened = None
     pending = None
     qualified = False
-    for text, line in cleaned(stream, True):
+    for text, line, rows in cleaned(stream, True, stream.warn):
+        yield from rows
         if opened and "end" + opened[0] not in text:
             continue
         if not (opened or pending or qualified or any(w in text for w in UNITS + QUALIFIERS)):
@@ -189,9 +267,25 @@ def facts(tokens, lines, mode):
     if mode == "full":
         for k, s, n, t, d, i, j in uvm_scan.extract(tokens, lines):
             yield k, s, n, t, d, lines[i], lines[j]
-    for i, v in enumerate(tokens):
-        if v in DIRECTIVE and i + 1 < len(tokens):
-            yield v[1:], "", tokens[i + 1].strip('"'), "", "", lines[i], lines[i + 1]
+
+
+def _small_facts(tokens, lines):
+    import sv_header
+
+    yield from facts(tokens, lines, "full")
+    if "typedef" in tokens:
+        yield from sv_header.declarations(tokens, lines, types_only=True)
+    yield from sv_header.references(tokens, lines, False)
+
+
+def small_file(text, warn=None):
+    """Use the same directive shielding below and above the streaming threshold."""
+    if "`" in text:
+        for body, _, rows in cleaned(((text, 1),), False, warn):
+            yield from rows
+            yield from _small_facts(*lex_sv.tokenize(body))
+        return
+    yield from _small_facts(*lex_sv.tokenize(text))
 
 
 # Block delimiters internal to one design unit. Explicit generate is transparent.
@@ -216,8 +310,9 @@ CLOSERS = set(PARENS.values())
 class Sections:
     """Replay a synthetic unit header at safe statement boundaries."""
 
-    def __init__(self, stream, mode):
+    def __init__(self, stream, mode, is_header=False):
         self.stream, self.mode = stream, mode
+        self.is_header = is_header
         self.t, self.l = [], []
         self.unit, self.name, self.first = "", "", 0
         self.header = True
@@ -230,6 +325,7 @@ class Sections:
         self.cut = False
         self.chars = 0
         self.prev = ""
+        self.prototype = False
 
     def drain(self, final=False, replay=0):
         if not self.t:
@@ -245,12 +341,19 @@ class Sections:
                 l = l + [l[-1]] * len(self.stack)
             t.append("end" + self.unit)
             l.append(l[-1])
-        for row in facts(t, l, self.mode):
-            if self.unit and row[0] == self.unit and not row[1]:
-                continue
-            if row[5] < 0:
-                continue
-            yield row
+        if self.mode != "units":
+            for row in facts(t, l, self.mode):
+                if self.unit and row[0] == self.unit and not row[1]:
+                    continue
+                if row[5] < 0:
+                    continue
+                yield row
+        if self.is_header or self.mode != "units":
+            import sv_header
+
+            if self.is_header or "typedef" in t:
+                yield from sv_header.declarations(t, l, types_only=not self.is_header)
+            yield from sv_header.references(t, l, self.is_header)
         self.header = False
         self.chars = 0
         self.complete = 0
@@ -315,7 +418,7 @@ class Sections:
                 if not self.skip:
                     yield from self.drain(True)
                 yield self.unit, "", self.name, "", "", self.first, ln
-                self.__init__(self.stream, self.mode)
+                self.__init__(self.stream, self.mode, self.is_header)
                 continue
             if not self.skip:
                 self.t.append(w)
@@ -327,7 +430,17 @@ class Sections:
             elif w in CLOSERS and self.parens and self.parens[-1] == w:
                 self.parens.pop()
             elif not self.parens:
-                if w in BEGIN and self.prev not in ("extern", "typedef", "virtual", "pure"):
+                # A virtual class/method has a body. Only prototypes such as
+                # pure virtual, extern and imported DPI methods end at ';'.
+                if w in ("extern", "typedef", "pure", "import", "export"):
+                    self.prototype = True
+                elif w == ";":
+                    self.prototype = False
+                if (
+                    w in BEGIN
+                    and not (self.prototype and w in ("function", "task", "class"))
+                    and not (w == "fork" and self.prev in ("disable", "wait"))
+                ):
                     if len(self.stack) < 4096:
                         self.stack.append(BEGIN[w])
                         self.open_at.append(len(self.t) - 1)
@@ -398,11 +511,13 @@ class Sections:
 
 
 def extract(stream, mode):
-    if mode == "units":
+    is_header = stream.path.suffix.lower() in HEADERS
+    if mode == "units" and not is_header:
         yield from locations(stream)
         return
-    section = Sections(stream, mode)
-    for text, line in cleaned(stream, False):
+    section = Sections(stream, mode, is_header)
+    for text, line, rows in cleaned(stream, False, stream.warn):
+        yield from rows
         tokens, lines = lex_sv.tokenize(text)
         yield from section.tokens(tokens, lines, line)
     yield from section.finish()

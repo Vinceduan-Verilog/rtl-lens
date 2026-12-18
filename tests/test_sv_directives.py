@@ -21,13 +21,14 @@ class SvDirectives(unittest.TestCase):
             with patch.multiple(stream_sv, BLOCK=block, WINDOW=window, HARD=hard):
                 return list(stream_sv.extract(stream_sv.Blocks(src, self.warnings.append), mode))
 
-    def compare(self, text):
+    def compare(self, text, directives=()):
         tokens, lines = lex_sv.tokenize(text)
         expected = [
             (k, s, n, t, d, lines[a], lines[b])
             for scan in (rtl_scan.extract, uvm_scan.extract)
             for k, s, n, t, d, a, b in scan(tokens, lines)
         ]
+        expected.extend(directives)
         for block in (1, 57, 8192):
             for mode, keep in (("full", None), ("map", stream_sv.KEEP), ("units", stream_sv.UNITS)):
                 with self.subTest(block=block, mode=mode):
@@ -136,7 +137,9 @@ module real_m;
   assert property (right);
 endmodule
 """.replace("\n", "\r\n")
-        rows = self.compare(text)
+        rows = self.compare(
+            text, [("define", "", "WRAP", "", "bind cpu bad u(); assert property (bad);", 1, 3)]
+        )
         self.assertEqual([r[3] for r in rows if r[0] == "bind_directive"], ["good"])
         self.assertEqual([r[4] for r in rows if r[0] == "assertion"], ["right"])
 

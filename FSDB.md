@@ -1,0 +1,124 @@
+# 用源码缩小 FSDB 查询范围
+
+从失败现象开始，先找到可能写错的寄存器，再确认实例、时刻和最少需要的信号。只有 `wave_read` 请求信号值。默认每次最多 8 条信号，跨度不超过 1,000,000 tick。读取器必须能在加载前确认时间窗，失败就返回错误。没有全量转换或扩大窗口的后备路径。
+
+**实验性功能。** 适用于 Linux x86-64 上已完成仿真的单个物理数字 FSDB。需要站点提供的 Verdi FsdbReader、C++17 编译器和匹配的运行环境。Python 服务保持标准库依赖。发行包只带助手源码。当前开发环境验证了模拟的 Reader 接口和独立 RTL 仿真，真实 SDK 的兼容性、读盘量、内存和耗时有待目标环境验证。普通源码和日志查询不需要这些组件。
+
+## 0.25.0 的查询方式
+
+从上一版升级时，使用同一版本的 `native/fsdb/reader.cpp` 重新编译助手。旧助手没有 `elements` 元数据请求。沿用格式 7 的索引即可。
+
+以队列在背压后重复输出为例。先从 `debug_start` 和 `signal` 找到候选寄存器。通过 `wave_plan` 看写使能和下标。组合节点自身没有时钟时，计划可从唯一可辨认的本地时序消费者补出 `sampling`。候选只覆盖有限的本地写入和一层消费者。遇到多个时钟或扫描不完整时，先核对具体写入和 `stops`。不要默认使用某个域的时钟。
+
+以下是示意调用。请换成工程中真实的模块和实例，核实 `signals` 中有相应的本地名称。
+
+```json
+[
+  {"name":"wave_plan","arguments":{"module":"queue","signal":"payload","scope":"tb.dut.q","start":"80ns","end":"120ns"}},
+  {"name":"wave_scopes","arguments":{"scope":"tb.dut.q","signal":"payload"}},
+  {"name":"wave_read","arguments":{"module":"queue","scope":"tb.dut.q","signal":"payload","select":["clk","valid","ready","slot","payload[3]"],"clock":"clk","edge":"posedge","accept":["valid","ready"],"start":"80ns","end":"120ns"}}
+]
+```
+
+- `wave_scopes` 的 `scope` 模式只查精确实例，返回至多 16 个独立转储的数字下标元素和 `truncated`。只支持读路径语法内的名字。位选可能来自打包向量，声明本身不能证明数据活动。用 `prefix` 查实例时省略 `scope`。
+- `indexed` 仅指示源码中的简单动态下标。读数组基名失败时，工具尝试在同一实例查找元素。每个基名自动取样至多两项。可用时优先选取同窗内已选下标信号的初值与前 16 次变化中出现的已知索引。`recovery` 标明取样、匹配和省略项。按事务取证时请显式读目标字并检查下标和握手，不能把样本当作整个数组。
+- `wave_plan.next_call` 可以建议时钟与正向条件。`wave_read.accept` 必须同时指定 `clock`，只支持一个或多个 1 位高有效条件，时钟和条件都占信号配额。显式给出 `select` 时也要包括这些信号。只用 `clock` 则返回沿前与当时快照。
+- 若 90 ns 沿前 `valid=1,ready=0`，该沿才看到 `ready=1`，则 `asserted_at` 列出 ready，`acceptance` 为 `not_accepted`。若 100 ns 沿前两者均高，100 ns 计为 `accepted`，即使此时已看到 valid 降低。X、Z、缺失初值或含糊时钟使该行判为 `unknown`。摘要统计仅覆盖实际返回的行。先检查复位、优先级、事务归属与窗口覆盖情况。时间戳不能确定模拟器的 NBA 调度先后。
+- 每次工具调用最多三轮批量读，最多两轮恢复，按需附加同窗下标探测和声明查询。单次子进程仍受时间和内存上限约束。隐式选择可能舍弃非关键候选，返回中列出遗漏项。显式指定的精确数组元素不会换成其他元素。超时、停录、歧义和过期不会触发扩大范围读取。无效选项或越界窗口可返回第二个文本块 `retry`，检查后再发起调用。重试缩窗时应继续检查余下的时间段。
+
+## 一次性准备
+
+解压到受信任的长期工具目录，加载本站 Verdi 环境，在包根目录运行。`FSDB_READER_HOME` 可指向非标准布局中的 FsdbReader 目录。见[编译及兼容说明](native/fsdb/README.md)。
+
+```bash
+umask 077
+TOOL=$(pwd -P)
+python3 -IB selftest.py --all
+READER=$(bash native/fsdb/build.sh) || exit 1
+```
+
+先按[小型仿真验收](dev/fsdb/README.md)生成 `capture.fsdb` 并运行 `dev/fsdb/check_fsdb.py`。验收必须能区分 15 ps 的写入、25 ps 的保持和 35 ps 的再次写入。检查工具列表、时间单位、向量位序、边界和截断后再接工程。
+
+## 在 Claude Code 使用
+
+以下示例把工具挂到当前项目的本地配置。将路径替换为实际值。先核对 `--dry-run` 打印的命令，去掉它再运行一次即可注册。已有同名服务时请换名字。每次启动都会使用所配路径，换仿真后也要核对文件和源码版本。
+
+```bash
+cd /path/to/project
+DB="/local_scratch/$USER/rtl-lens/wave.db"
+WAVE="/path/to/finished/run.fsdb"
+python3 -IB "$TOOL/register_claude.py" --name rtl-wave --db "$DB" \
+  -f sim/design.f --fsdb "$WAVE" --fsdb-reader "$READER" \
+  --fsdb-mib 4096 --fsdb-max-signals 8 --fsdb-max-ticks 1000000 --dry-run
+```
+
+也可由客户端直接启动以下 stdio 命令。托管模式的 `--root`、文件清单和筛选参数应与建库时相同。只读预建库去掉 `--root` 以及输入清单参数。手动 full 索引与托管索引请分开使用。
+
+```bash
+python3 -IB "$TOOL/lens.py" serve --db "$DB" --root "$PWD" -f sim/design.f \
+  --fsdb "$WAVE" --fsdb-reader "$READER"
+```
+
+可以同时用 `--capture /path/to/events.jsonl` 接入日志，沿用 `transaction_at`、`transaction_chain` 等工具定位异常事务。FSDB 使用独立的四个工具，不自动把波形转成事务或写入日志快照。源码、日志和波形查询都在本机执行。客户端可将返回的片段发送到其配置的模型服务，请选用获准的内网端点。
+
+可直接发给 Claude Code 的任务示例
+
+> 用 rtl-wave 检查索引，必要时刷新并只加深相关模块。在背压解除后，第一次读回的数据偶尔重复，约在 1230 ns 报错。先从症状和现有日志找出最早可能出错的写入或消费位置，给出文件、行号和两个可区分的解释。先列信号计划，再查正确的实例，只读取能区分这两个解释的一小段波形。先看握手、时钟、写使能和槽号，再决定是否需要数据总线。区分首次异常、真正消费和最终报错，缺失的逐拍证据请指出来。
+
+## 工具顺序
+
+1. `debug_start(symptom=...)` 给出候选。结合 `signal`、`cycle_trace`、`fault_trace` 和 `snippet` 检查写入条件、下标、复位、保持与同沿竞争。候选排序只用于排查。若文件还在 units 或 map 档，先用 `index_focus` 升到 full。用 `index_status` 等待就绪。
+2. `wave_plan` 输入模块名和局部信号，从本模块驱动语句与一层直接依赖选信号，返回依据、角色、源码行及省略原因。可用 `line` 聚焦某个写入。无需知道实例名，也不会启动 Reader。缺模块、定义重复、仅有端口或源码失效时，先修正索引或切到驱动模块。
+3. `wave_scopes` 输入一个精确叶名，可加层级 `prefix`，最多给 16 个实例。它可能遍历整个层级树。用 `hierarchy` 和实际 testbench 核对实例，不能仅凭叶名相同就认定模块。路径已知时略过。`wave_info` 返回时间单位和可用的起止 tick，可能缺少边界。
+4. `wave_read` 会重新核对源计划。只读取计划内信号及其具体元素。检查恢复说明和错误提示。可用 `select` 先看几个控制量。需要比较上游或另一个时钟域时，按对应实例另做计划，在相同物理时间范围分别检查两侧的接受条件、事务标识和载荷。
+
+下面是内置例子的 MCP 参数，工具名见 `name`。已知实例和窗口时，把它们传给 `wave_plan` 可直接取 `next_call`。需要沿前和沿时数据时再添加 `clock`。
+
+```json
+[
+  {"name":"wave_plan","arguments":{"module":"capture","signal":"q"}},
+  {"name":"wave_scopes","arguments":{"signal":"q","prefix":"tb"}},
+  {"name":"wave_info","arguments":{}},
+  {"name":"wave_read","arguments":{"module":"capture","signal":"q","scope":"tb.dut","start":"10ps","end":"35ps","select":["q","clk","rst_n","en","data"],"clock":"clk","edge":"posedge"}}
+]
+```
+
+手动建库后也可在命令行复核，`WAVE` 在下例中需指向示例仿真波形。以下索引仅包含示例文件。
+
+```bash
+EXAMPLE_DB=$(mktemp -d)/example.db
+python3 -IB "$TOOL/lens.py" index --db "$EXAMPLE_DB" --mode full \
+  --root "$TOOL/dev/fsdb" --source capture.sv
+python3 -IB "$TOOL/lens.py" query --db "$EXAMPLE_DB" \
+  --fsdb "$WAVE" --fsdb-reader "$READER" --json wave_read \
+  module=capture signal=q scope=tb.dut start=10ps end=35ps clock=clk
+```
+
+## 读数边界
+
+仅处理文件中明确记录的停录信息。查询窗口触及停录区间时会拒绝读取。此前有过停录且仅在起点见到一条记录时，SDK 可能把更早的值移到起点，助手会把初值保守标成未知。可以在连续录制区间内把起点前移一个 tick 复查。虚拟 FSDB 的底层文件不会被逐个验证，部署时请明确选用单一物理文件。
+
+- 起止时间使用字符串，`"2500"` 是原始 tick，`"2.5ns"` 是物理时间。精确换算后必须落在整数 tick 上。`initial` 是起点的最后值，`timeline` 只含起点之后、终点及以前的数据。要看起点上的边沿，请向前留一个 tick。缺失初值为 `null`，与真实 `x`、`z` 区分。
+- 未指定时钟时，按 tick 列出跳变，同信号同刻多次变化保留先后。指定时钟时只采严格的二值边沿，默认为上升沿。`before` 是该时刻之前的值，`at` 是同刻最终记录值。时钟多次跳变或经过 X/Z 会单独标记 `ambiguous_clock`。FSDB 无法凭这些数据证明同一时间内的调度区、跨信号执行次序或真正消费，尤其要检查 NBA 和异步时钟。
+- `through_tick` 是全部选中网都未因截断丢失变化的最后 tick，仍需检查 `stops` 和未知值。若截断可能切开同一时刻，这一刻整组都省略。接续时从 `through_tick` 起读，适当增加 `changes` 或减少信号。如果 `initial_limit` 表示初值过大，请分组。空时间线只说明已覆盖窗口里没有符合条件的记录。
+- 只支持普通标识符、数字下标和叶名末尾的完整向量范围。`q[3]` 会按 `q` 查源码，向波形请求 `q[3]` 本身。若只 dump 了完整向量，应明确改用 `q`。不展开宏、别名、generate 或动态下标，不解析虚拟多文件 FSDB。层级前缀、编译版本和 dump 范围须另行核实。
+
+## 内存与性能
+
+| 控制项 | 默认 | 范围和作用 |
+| --- | --- | --- |
+| `--fsdb-max-signals` | 8 | 1 到 16，含时钟。计划可用 `limit` 多列候选，读数时须用 `select` 收窄 |
+| `--fsdb-max-ticks` | 1000000 | 约束 `end - start`。时标 1 ps 时为 1 µs，1 fs 时为 1 ns |
+| `--fsdb-mib` | 4096 | 128 到 65536 MiB，单个 Linux 读取进程的虚拟地址空间上限 |
+| `--fsdb-timeout` | 30 | 每次启动助手 1 到 300 秒。冷查询可能先取一次元数据 |
+| `changes` | 32 | 每信号 1 到 256 条。每条网最多 4096 位，助手总输出小于 8 MiB，MCP 单份结果最多 14500 字节 |
+
+助手在独立进程内按 ID 选择信号，设置并检查视窗后才能加载值。超时、设窗失败、停录区间或输入变化都不会触发更大范围的重试。进程退出释放 SDK 状态，仅在会话中保留时间元数据。MCP 无法传入任意文件名、命令或动态库。仅绑定受信任、已关闭、不再被替换的波形与可执行文件。读取前后复核身份无法替代只读目录或不可变快照。
+
+**地址空间上限不能预测实际峰值。** SDK 可能遍历全部层级、创建导航数据库、读取整个写盘批次，或映射比可用地址空间更大的文件。小窗也可能失败。对 110 GB 作业，先用站点调度器或 cgroup 限制整组进程，再从 2 到 4 条控制信号、几十拍开始。记录冷开销、重复查询、子进程峰值和作业总内存，分别改变窗口和信号数。确认有余量后再调整设置。切勿把所有作业额度分给 Reader。
+
+## 参考实现
+
+参考了加载前选择 ID 和设置视窗的调用顺序，以及区分时钟沿前值和该时刻最终值的采样规则。[wavegrep](https://github.com/shravya-juluru/wavegrep/blob/7ee20656db4b6c44788eba46def86c7db81c2bad/fsdb_query.cpp#L959-L982) · [WavePeek](https://github.com/kleverhq/wavepeek/blob/6da68f3ab4ba583200d8cccd0398d4a2db3b3f57/skills/wavepeek/references/sampling.md#L64-L83)
+
+使用时还需留意仅限制输出条数或转换选项仍可能产生较大读取量。[Tencent wave-mcp 的 FSDB 说明](https://github.com/Tencent/wave-mcp/blob/main/docs/FSDB_GUIDE.md)

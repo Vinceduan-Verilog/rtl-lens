@@ -17,10 +17,18 @@ def _run():
     doctor.add_argument("--root", help="Include this project root for a managed server")
     doctor.add_argument("--client", choices=["all", *cli_views.CLIENTS], default="all")
     doctor.add_argument("--json", action="store_true", help="Print a single JSON report")
+    monitor = sub.add_parser("monitor", help="Print a SystemVerilog ownership checker")
+    monitor.add_argument(
+        "bindings", nargs="?", default="{}", help="JSON bindings, - for stdin, omit for a template"
+    )
+    monitor.add_argument("--json", action="store_true", help="Include assumptions and bindings")
     for action in ("index", "query", "serve"):
         p = sub.add_parser(action)
         p.add_argument("--db", required=True)
         if action in ("query", "serve"):
+            from wave_tools import add_options
+
+            add_options(p)
             p.add_argument(
                 "--chain-map", help="Map downstream transfer and report events. Requires --capture"
             )
@@ -63,7 +71,7 @@ def _run():
                     "--mode",
                     choices=["units", "map", "full"],
                     default="full",
-                    help="units: locations only; map: add ports and instances; full: include connectivity and UVM",
+                    help="units: unit locations and .svh/.vh declarations; map: add ports and instances; full: include connectivity and UVM",
                 )
                 p.add_argument("--rebuild", action="store_true")
                 p.add_argument("--verify", action="store_true")
@@ -127,6 +135,8 @@ def _run():
     args = cli.parse_args()
     if args.action == "doctor":
         return cli_views.doctor(args)
+    if args.action == "monitor":
+        return cli_views.monitor(args)
     if getattr(args, "event_map", None) is not None and args.capture is None:
         cli.error("--event-map requires --capture")
     if getattr(args, "snapshot_dir", None) is not None and args.capture is None:

@@ -2,11 +2,16 @@
 
 import json
 import re
+import sv_semantics
 
 
-# Keep this predicate identical to the partial index ix_outline. Older databases
+# Keep these predicates identical to their partial indexes. Older databases
 # still work using ix_file and a sort.
 _DEFS = "kind IN ('module','interface','program','package','class','method','script_def','define')"
+_HEADER_DEFS = (
+    "kind IN ('module','interface','program','package','class','method','script_def','define',"
+    "'typedef','enum_member','parameter','localparam','include','type_ref','macro_ref','undef','ifdef','ifndef','elsif','else','endif','undefineall','dynamic_include')"
+)
 _SAMPLE = 256
 _HANDSHAKE = re.compile(r"(.*?)(valid|ready)(?:_(?:i|o|in|out))?$", re.I)
 
@@ -19,12 +24,25 @@ def _file_outline(reader, file, limit, offset):
     src = reader.db.execute("SELECT id,lang,tier,lines FROM src WHERE path=?", (file,)).fetchone()
     if src is None:
         raise ValueError("Expected an exact indexed file path")
+    header = file.lower().endswith((".svh", ".vh"))
+    columns = "kind,scope,name,target,first AS line,last AS end"
+    predicate = _DEFS
+    meaning = (
+        "Indexed definitions in source order. Class, method and script ranges cover headers only."
+    )
+    if header:
+        columns += ",substr(detail,1,120) AS detail"
+        predicate = _HEADER_DEFS
+        meaning = (
+            "Indexed declarations and directives in source order. Detail previews have at most "
+            "120 characters. Includes are not expanded. Class and method ranges cover headers only."
+        )
     rows = reader.db.execute(
-        "SELECT kind,scope,name,target,first AS line,last AS end FROM fact "
-        "WHERE fid=? AND " + _DEFS + " ORDER BY first,id LIMIT ? OFFSET ?",
+        f"SELECT {columns} FROM fact WHERE fid=? AND {predicate} ORDER BY first,id LIMIT ? OFFSET ?",
         (src["id"], limit + 1, offset),
     )
-    items = [{k: v for k, v in dict(row).items() if v != ""} for row in rows]
+    items = [{k: v for k, v in dict(row).items() if v not in ("", None)} for row in rows]
+    sv_semantics.enrich(reader, items[:limit], file)
     return {
         "view": "file_outline",
         "file": file,
@@ -33,7 +51,7 @@ def _file_outline(reader, file, limit, offset):
         "lines": src["lines"],
         "items": items[:limit],
         "next_offset": offset + limit if len(items) > limit else None,
-        "meaning": "Indexed definitions in source order. Class, method and script ranges cover headers only.",
+        "meaning": meaning,
     }
 
 

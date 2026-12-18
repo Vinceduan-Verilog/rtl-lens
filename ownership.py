@@ -3,6 +3,8 @@
 from collections import Counter, OrderedDict, defaultdict, deque
 from copy import deepcopy
 
+from transaction_assertions import Checks
+
 CATEGORIES = (
     "pick_risk",
     "pick_busy",
@@ -101,6 +103,7 @@ class Ledger:
         self.issues, self.issue_examples = Counter(), []
         self.stopped = False
         self._unconfirmed = OrderedDict()
+        self.checks = Checks()
         self._reset()
 
     def _reset(self):
@@ -109,6 +112,8 @@ class Ledger:
         self._unconfirmed.clear()
         self._halted = self._ambiguous = self._uncertain = False
         self._bus = defaultdict(deque)
+        self._slot_debt = Counter()
+        self.checks.suspended = False
         self._order = defaultdict(deque)
         self._replays = defaultdict(deque)
         self._pending = defaultdict(deque)
@@ -145,6 +150,8 @@ class Ledger:
 
     def _issue(self, code, event):
         self.issues[code] += 1
+        if code not in ("busy_without_owner", "local_after_flush", "retire_before_replay_last"):
+            self.checks.suspended = True
         if len(self.issue_examples) < self.limit:
             item = dict(event, issue=code)
             for field in ("addr", "data"):
@@ -212,6 +219,10 @@ class Ledger:
         item = dict(pick, slot=slot, releases=drops[slot], survivors=len(old or ()))
         if released:
             item["retired"] = released.get(slot) or next(iter(released.values()))
+        if self._selected(slot):
+            self.checks.check(
+                "pick_free", bool(old), event, next(iter(old)).record if old else None
+            )
         if old:
             item["owner"] = next(iter(old)).record
             self._report("pick_risk", item)
@@ -244,11 +255,16 @@ class Ledger:
         if self.observer:
             self.observer.event("accept", tx.record, tx.record["accept"])
         self._bus[tx.id].append(tx)
+        self._slot_debt[slot] += 1
         self._owed += 1
         self.counts["bus_end"] += self._selected(slot)
         if self._halted:
             return
         old = self._owners[slot]
+        if self._selected(slot):
+            self.checks.check(
+                "accept_free", bool(old), event, next(iter(old)).record if old else None
+            )
         if old:
             same = self._ids[slot, tx.id]
             item = dict(
@@ -271,7 +287,7 @@ class Ledger:
         self.counts["live_end"] += self._selected(slot)
         self.counts["peak_live"] = max(self.counts["peak_live"], self.counts["live_end"])
 
-    def _compare(self, replay, response):
+    def _compare(self, replay, response, early=False):
         replay["return"] = response
         if replay["last"] != response["last"]:
             self._issue("last_mismatch", dict(_point(replay), slot=replay["slot"]))
@@ -279,6 +295,8 @@ class Ledger:
             replay["matches_return"] = replay["data"] == response["data"]
             if not replay["matches_return"]:
                 self._report("replay_mismatch", replay)
+        if self._selected(replay["slot"]):
+            self.checks.paired(replay, response, early)
 
     def _response(self, event, writes):
         tx = self._head(self._bus, event["id"], event)
@@ -300,7 +318,7 @@ class Ledger:
             if self._uncertain:
                 self._report("replay_unconfirmed", replay)
             else:
-                self._compare(replay, point)
+                self._compare(replay, point, early=True)
                 self._report("replay_early", replay)
             self._beats -= 1
         elif not self._halted and (
@@ -310,6 +328,12 @@ class Ledger:
             self._beats += 1
         if point["last"]:
             tx.done = True
+            self._slot_debt[tx.slot] -= 1
+            if not self._slot_debt[tx.slot]:
+                del self._slot_debt[tx.slot]
+            retire = tx.record.get("retire")
+            if retire and retire["time"] != point["time"] and self._selected(tx.slot):
+                self.checks.retired(tx, "retire_after_return", point, failed=True)
             _pop(self._bus, tx.id)
             self._owed -= 1
             self.counts["bus_end"] -= self._selected(tx.slot)
@@ -345,6 +369,12 @@ class Ledger:
                 self._report("replay_same_edge", item)
             if not self._uncertain:
                 self._compare(item, response)
+                if (
+                    not self.checks.suspended
+                    and self._selected(tx.slot)
+                    and self._slot_debt[tx.slot] > int(not tx.done)
+                ):
+                    self.checks.excluded += 1
         elif not tx.done:
             # A missing response in a truncated capture is not evidence of
             # early replay. Confirm only after the matching beat arrives.
@@ -457,6 +487,14 @@ class Ledger:
                     )
         for event in groups["accept"]:
             self._accept(event)
+            if (
+                retired
+                and drops[event["slot"]]
+                and self._selected(event["slot"])
+                and not self.checks.suspended
+                and len(self._owners[event["slot"]]) == 1
+            ):
+                self.checks.handoffs += 1
         writes = {}
         for event in groups["return"]:
             self._response(event, writes)
@@ -466,6 +504,13 @@ class Ledger:
             self._history.update(writes)
             for tx in retired:
                 queue = self._replays.get(tx.stream)
+                if self._selected(tx.slot):
+                    if tx.done:
+                        self.checks.retired(tx, "retire_after_return")
+                    if tx.replayed:
+                        self.checks.retired(
+                            tx, "retire_after_replay", failed=bool(queue and queue[0] is tx)
+                        )
                 if queue and queue[0] is tx:
                     if tx.replayed:
                         self._issue(

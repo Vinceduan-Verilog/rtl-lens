@@ -8,6 +8,42 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.25.0
+
+Source plans now suggest local sampling clocks, direct register consumers and dynamic selectors. Use `wave_scopes` with an exact `scope` and an array base to inspect dumped elements. A small `wave_read` can use these elements and report its choices under `recovery`. To distinguish presentation from acceptance, set `clock` and `accept=["valid","ready"]` and check the levels immediately before the edge. Review reset and transaction identity independently. Rebuild the native reader with your local Verdi SDK when upgrading.
+
+## Version 0.24.0
+
+Experimental FSDB support is opt-in. Use `debug_start` to find a candidate, then `wave_plan` to identify local RTL drivers, guards and indices without launching a reader. Check metadata with `wave_info` and `wave_scopes`. `wave_read` rechecks the plan and requests only selected nets in a bounded time window. It returns changes or before/at edge values, including uncertainty and truncation.
+
+Build the C++17 helper on Linux using the site's licensed Verdi FsdbReader. Default limits are eight signals, a one-million-tick span and 4096 MiB of virtual address space per reader. No SDK or capture is bundled. Real SDK compatibility and memory usage still require site validation. See the [FSDB guide](FSDB.md) and [acceptance example](dev/fsdb/README.md).
+
+## Version 0.23.0
+
+Generate a simulation monitor with `python3 -IB lens.py monitor` or `transaction_chain(monitor={})`. Supply local signal names to track ownership from acceptance through final retirement, independently of the design's busy bitmap. Check pickup and acceptance separately, including legal reuse on a retirement edge.
+
+Use `transaction_chain(self_check=[...])` to compare proposed transfers against text or JSONL samples. Check physical lines, times, handshake gates, identity and payload separately. Gaps and clock changes require additional evidence. Run `python3 -IB dev/ownership/check_path.py` for four examples. See the [monitor and path guide](dev/ownership/README.md#generate-a-checker-and-test-a-proposed-path).
+
+## Version 0.22.0
+
+With a mapped log and a ready index, follow `index_status().capture.next_call` to `transaction_chain(review=true)`, then check ledger-wide counterexamples with `transaction_chain(check=true)`. A general `overview()` may include a compact path. Unfiltered tail pages reserve space for early anomalies and can contain fewer raw rows. Use a time range or literal filter for the original raw page budget.
+
+When a tagged error capture leads to a FIFO write, inspect `terminal_control` for nearby sampled traffic and RTL candidates for drain, arbitration and final handshakes. Verify the selected instance, clock and enclosing guards. These source excerpts cannot establish unobserved handshake values or prove backpressure. Source lookup requires a unique bounded path in the full index.
+
+## Version 0.21.0
+
+With a sampled log, use `transaction_chain(review=true)` for a concise path from request ownership to an observed consumer and, when instrumented, a software read. Compare `scan_examples_only` with `selected` and inspect `completeness.missing` and `clock_gaps`. Pass up to 16 `claims` to identify contradicted or unknown statements. The report covers measurements only. Validate RTL causality and the physical writer independently.
+
+Use `transaction_chain(check=true)` separately for six transaction checks across the ledger. Read trigger, violation and unknown counts together. A replay is checked against its own response beat. A second pending request on the same slot is insufficient evidence of an early replay. These checks do not execute SVA.
+
+For header navigation try `find(kind="macro_ref",name="WIDTH")`, `find(kind="config_define",name="WIDTH")` and `find(kind="type_ref",name="word_t")`. Branch conditions and cross-file candidates reflect limited source and filelist evidence. Restart the server and refresh once to backfill schema 7 HDL indexes. Old transaction snapshots require a rescan to reconstruct counters.
+
+## Version 0.20.0
+
+The default `units` scan follows literal `.svh` and `.vh` includes inside the project, including nested paths and search directories from `-I` or `+incdir+`. Try `overview(file="inc/types.svh")` and `find(kind="enum_member", name="WAIT_RSP")` to find a declaration, its owner type and physical source lines. Use `find(kind="include", contains="types.svh")` to locate textual references.
+
+Restart the server and run `index_refresh` once to upgrade a schema 7 database. Existing `units` sources and headers are rescanned once. Macros are recorded without expansion. Results may include inactive branches. File-local declarations do not inherit a guessed scope from a parent file.
+
 ## Version 0.19.0
 
 Follow a replay from the first risky selection through an actual overlap, a later release and a consumer handshake. `transaction_chain` groups concurrent samples to help check nonblocking assignment timing. With explicit cross-clock records it also checks a return FIFO, a destination status update and later software reads.

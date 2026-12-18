@@ -204,6 +204,8 @@ class _Samples:
 
     def commit(self):
         if self.events and not self.ledger.stopped:
+            if not self.groups:
+                self.ledger.checks.initial_reset = any(e["kind"] == "reset" for e in self.events)
             self.ledger.step(self.time, self.events)
             if self.ledger.stopped:
                 self.events = []
