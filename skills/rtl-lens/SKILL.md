@@ -1,6 +1,6 @@
 ---
 name: rtl-lens
-description: Trace Verilog/SystemVerilog signals across instances and clock edges, inspect UVM connections, or diagnose RTL failures from source and captures using RTL Lens MCP or CLI. Skip general HDL lessons and standalone code generation.
+description: Trace RTL and UVM failures from symptoms across Verilog, SystemVerilog, SVH, sampled transactions and bounded VCD or FSDB evidence using the RTL Lens MCP or CLI. Use for unfamiliar designs and signal paths. Skip general HDL lessons and standalone code generation.
 ---
 
 # RTL Lens
@@ -26,10 +26,11 @@ Once ready, check `overview()` for coverage, issues and unresolved instances. Re
 ## Start from the available evidence
 
 - **Hierarchy or wiring** — Use `overview(top=...)` or `hierarchy(module=..., grouped=true)`, then `overview(module=...)`. Grouping counts source sites by type. Use `grouped=false` to name individual instances. Trace upstream with `signal(module=..., signal=...)` using base names, or downstream with `readers=true`. For two endpoints add `to_signal`, optionally `to_module`, and try `depth=8, limit=40`. Verify direction, instance paths, generate indices and `stops`. A shared name alone cannot establish a connection.
-- **Symptom or failing test** — Put observations in `debug_start(symptom=...)` and inferred terms in `terms`. Confirm that the candidate `test_task` ran and inspect its `checker_lines`. Compare `signals[].reason`, `other_write_lines` and `other_binding_lines` against actual guards and port directions. If `coverage.driver_scopes_sliced` is nonzero, narrow by module or file and use exact terms.
+- **Symptom or failing test** — Put observations in `debug_start(symptom=...)` and inferred terms in `terms`. Confirm that the candidate `test_task` ran and inspect its `checker_lines`. Compare `signals[].reason`, `other_write_lines` and `other_binding_lines` against actual guards and port directions. If `coverage.driver_scopes_sliced` is nonzero, narrow by module or file and use exact terms. Keep the failing clause and its trigger together. Separate observed healthy results from failures, e.g. “地址正确，但成功字节数偏小”. If the first result follows a healthy clause, retry once with the failure and trigger only. Preserve IDs, timestamps, masks and negative qualifiers. Check competing writes before picking a cause.
+- **Headers** — For a missing type or macro inspect the file list and include candidates first. Use `find(kind="typedef", name=...)`, `enum_member`, `type_ref`, `define`, `macro_ref` or `config_define`. Inspect the selected .svh file with `snippet`. Treat `config_state=unknown` as unresolved. A textual branch or a same-name header alone does not establish which implementation ran.
 - **UVM report** — Locate the first check. For a known test use `uvm(test=..., view="topology")` and `view="effective_type"`. Compare creation, config, overrides and connections with the sampled phase, ID and transaction order. Verify dynamic choices with runtime evidence.
 
-Use `snippet(file=..., line=..., context=5)` with up to five extra same-file lines in `also` (context ≤24). Fetch `outside_excerpt` lines separately. Where available, `search_file(text=[...], context=2)` accepts up to eight literals and context ≤6. With an exact `file`, resume with `line=next_line`. Across files, omit `file`, optionally filter with `contains`, and resume with both `offset=next_offset` and `line=next_line`.
+Use `snippet(file=..., line=..., context=5)` with up to five extra same-file lines in `also` (context ≤24). Fetch `outside_excerpt` lines separately. Where available, `search_file(text=[...], context=2)` accepts up to eight literals and context ≤6. With an exact `file`, resume with `line=next_line`. Across files, omit `file`, optionally filter with `contains`, and resume with `offset=next_offset`, `line=next_line` and the returned `search_id` if present. Preserve the filters. Restart on an index change. Try `find(name="*literal*")` for a partial signal name, then narrow to the actual file and scope.
 
 ## Find the first divergence
 
@@ -43,12 +44,26 @@ Compare the last good event with the first mismatch. Record clock, acceptance co
 
 Use only a designated, completed capture. For CLI queries place `--capture "<path>"` and any `--event-map "<map>"` before the tool name. MCP uses its attached file. A stale capture needs reopening separately from an index refresh.
 
-Start with `trace_events(tail=true)`, then narrow by time or terms. Check time units, gaps and reset history. VCD supports change lookup only. Changes alone cannot establish pre-edge samples. For sampled text or JSONL, verify field names first.
+For sampled text or JSONL with a known error time, start with `transaction_at(time="22")` using the actual decimal timestamp in capture units. Inspect candidate owners, then confirm the relevant raw samples. Without a time, use `trace_events(tail=true)` for text or JSONL and verify fields before selecting the next tool. For VCD, query changes by terms and ticks. Inspect `partial`, `truncated` and coverage warnings before inferring absence. A change timestamp alone cannot establish a pre-edge value.
+
+- **Trust** — Inspect `confidence` and `scan.confidence`. An unterminated last record may be truncated even if `scan.complete` is true. Treat dependent verdicts as provisional. Verify bare `t`, `s`, `ts` against explicit time markers. Check `reset_suppressed_*` before blaming an unmatched retirement.
 
 - **One edge** — Test a candidate invariant with `assertion_check(event=..., predicate=...)`, optionally adding `when`. Account for every legal simultaneous release. Inspect `partial` and the passed, failed and unknown counts. Zero triggers give no evidence of success.
 - **Multiple edges** — Use `transaction_trace()` from a known empty state or reset, with one clock and the configured event map if present. Check `channels`, `ignored_rows`, `partial` and `issues`. Verify FIFO responses per full ID and ordered replay and retirement per stream. Separate picks, accepted overlaps and retirements with a surviving owner. A clear busy bit can hide a live request.
 - **Large logs** — If a top-level `next_call` requests `transaction_trace`, continue on the same MCP connection with its returned arguments until `scan.complete`, a hard stop or the user's budget. Counts are cumulative. CLI cursors do not persist. If `query --help` lists `--scan-all`, use it before `transaction_trace` to finish a multi-window log in one process. Mark any unread suffix and buffered edge as unresolved.
 - **One affected beat** — Inspect `witness.timeline` when present. Its nested `witness.next_call` looks up raw events. Compare the previous response, replay and this request's own return. Confirm memory enables, address, lanes and consumer handshakes. Matching data alone cannot identify its source. Keep missing returns unconfirmed. For more examples use `transaction_trace(category=..., offset=...)` with the same filters. Pass `more[category]`, then any returned `next_offset`, as `offset`.
+
+## Reconstruct and challenge the path
+
+- For mapped sampled logs use `transaction_chain(review=true)`. Inspect `ownership_lifecycle`, `edge_semantics`, `clock_crossing` and any `terminal_control.sampled` and `terminal_control.rtl`. Trace the first divergence, captured owner, actual consumption, downstream transfer, status write and software read on their own clocks. Use `claims` for proposed times and owners. A missing observation stays unknown.
+- Check transaction rules with `transaction_chain(check=true)`. For a raw log use `transaction_chain(self_check=[...])` alone with physical lines and observed fields. For a generated ownership checker use `monitor` alone and verify RTL bindings. Test a legal overlap such as set plus clear or independent address and data handshakes. Check the stored value against an expectation saved for the accepted owner. A rule that forbids legal overlap will also fail on a healthy design.
+- Follow the returned `next_call` on the same connection for indexing or seeking. A private operator-configured `--snapshot-dir` may restore a scan across sessions. Recheck identity and coverage after a restore.
+
+## Inspect an attached FSDB
+
+1. Narrow the suspect assignment and window first. Use `wave_info` for timescale and limits. Use `wave_scopes(signal=...)` to locate the actual instance, then `wave_plan(module=..., signal=..., scope=..., start=..., end=...)`. Inspect `sampling`, `indexed` and `stops`. For arrays use `wave_scopes(scope=..., signal=...)` with the base name, then select the exact owner element.
+2. Prefer the proposed `wave_read` call. For high-active handshakes include the clock and all acceptance bits in the selection, e.g. `clock="clk", accept=["valid","ready"]`. Only high **before** the edge counts. Distinguish `asserted_at` from acceptance. Confirm reset, priority and transaction identity in RTL. An unknown sample or missing time range cannot prove consumption.
+3. On an error inspect the structured `retry`. Reuse it if the instance, clock, intended word and event remain covered. Do not drop mandatory conditions to obtain a result. Inspect `observed`, `recovery`, `through_tick` and `stops` before claiming coverage. If a channel is unavailable, record the gap and check independent evidence.
 
 ## Report
 

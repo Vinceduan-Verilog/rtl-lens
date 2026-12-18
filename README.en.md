@@ -8,6 +8,10 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.26.0
+
+Chinese symptom ranking distinguishes failure clauses from short healthy observations. File-specific probes narrow common names before sampling. Pass the returned `search_id` when paging a project-wide `search_file`. Inspect `confidence` and `scan.confidence` for uncertain log endings or weak time fields, and `reset_suppressed_*` for same-edge events masked by reset. Format 7 indexes remain usable. Refresh to enable page validation. Old transaction snapshots will be rebuilt. See the [skill](skills/rtl-lens/SKILL.md) and [reproduction notes](VALIDATION.md).
+
 ## Version 0.25.0
 
 Source plans now suggest local sampling clocks, direct register consumers and dynamic selectors. Use `wave_scopes` with an exact `scope` and an array base to inspect dumped elements. A small `wave_read` can use these elements and report its choices under `recovery`. To distinguish presentation from acceptance, set `clock` and `accept=["valid","ready"]` and check the levels immediately before the edge. Review reset and transaction identity independently. Rebuild the native reader with your local Verdi SDK when upgrading.

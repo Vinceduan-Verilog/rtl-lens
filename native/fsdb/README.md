@@ -65,7 +65,7 @@ probe 0 90 1 tb.dut.missing_signal
 
 ## 参考
 
-接口及返回值依据 Synopsys《FSDB Reader》T-2022.06 的第 26–28、67、73–78、87–91、98–102、111、116–122、134–146、152 页核对。第 67、89 页说明停录区间，第 120–121 页说明选窗和写盘批次，第 152 页讨论导航数据库。以安装版本随附的头文件和手册为准。[手册镜像](https://www.scribd.com/document/1006227013/Fs-d-Breader)
+接口及返回值依据 Synopsys《FSDB Reader》T-2022.06 的第 26–28、67、73–78、87–91、98–102、111、116–122、134–146、152 页核对。第 67、89 页说明停录区间，第 120–121 页说明选窗和写盘批次，第 152 页讨论导航数据库。以安装版本随附的头文件和手册为准。
 
 停录区间字段与 [GTKWave 的 Reader 调用](https://github.com/gtkwave/gtkwave/blob/master/contrib/fsdb2vcd/fsdb2vcd_fast.cc#L481-L510) 交叉核对。Verdi X-2025.06 的大写目录和 Linux 链接参数参考 [wavegrep 的 Makefile](https://github.com/shravya-juluru/wavegrep/blob/main/Makefile#L7-L14)。
 

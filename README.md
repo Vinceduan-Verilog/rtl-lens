@@ -8,6 +8,12 @@ RTL Lens 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM �
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.26.0 从中文描述定位异常写入
+
+例如“计数器停滞，错误地址都正常”。`debug_start` 会降低正常背景对排序的干扰，并优先在指定文件内查同名信号。跨文件 `search_file` 翻页请回传 `search_id`。日志末行可疑、时间来源不确定、复位覆盖同刻事件时，先核对证据再判断故障。沿用格式 7 源码库，刷新后启用分页校验，旧事务快照需重新生成。
+
+[使用方法](GUIDE.md) · [回归样例和性能范围](VALIDATION.md) · [Claude Code 与 Codex 的使用指引](skills/rtl-lens/SKILL.md)
+
 ## 0.25.0 从异常现象查到实际握手
 
 `wave_plan` 可从组合信号找同模块下游寄存器，给出可核对的采样沿和动态下标。`wave_scopes` 传 `scope` 与数组基名可列出已转储的元素。`wave_read` 在短窗口内按需补查，返回 `recovery` 或可重试参数。用 `clock` 和 `accept=["valid","ready"]` 区分请求刚出现与真正握手。升级时请用本站 SDK 重新编译读取助手。[示例与限制](FSDB.md)

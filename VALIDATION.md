@@ -1,6 +1,40 @@
-# RTL Lens 0.25.0 测试与复现
+# RTL Lens 0.26.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.26.0 候选排序、检索和日志可信度
+
+本机为 Windows、Python 3.12.10、SQLite 3.49.1。旧版基线为 v0.25.0 归档，核对了全部 222 个文件的内容和模式。以下为固定回归样例和局部计时。中文用例包含开发过程中已见过的句式。没有重新进行模型盲测，不能据此推算陌生 SoC 上的诊断准确率。
+
+| 样例 | 0.25.0 | 0.26.0 |
+|---|---:|---:|
+| 12 条中文症状首选写入行命中，units 和 full 分别统计 | 各 8/12 | 各 12/12 |
+| 同样症状前三名含目标写入行 | 各 11/12 | 各 12/12 |
+| 千文件同名信号按文件探测，valid、ready 分别统计 | 各 12/1000 | 各 1000/1000 |
+| 8 道 payload 固定题主行前 1、3、8 名命中数 | 3、4、5 | 3、4、5 |
+| 8 道 holdout 固定题主行前 1、3、8 名命中数 | 8、8、8 | 8、8、8 |
+| 120,001 行 RESET 日志，两段扫描，预热后 3 次中位数 | 679.1 ms | 694.7 ms |
+
+日志首扫在最后一组对照中增加约 2.3%，不含模型、进程启动和读波形的成本。另一次对照为 670.4 与 692.3 ms。相同末行分别以完整换行、无换行、字段中截断和显式短值输入。确认未终止的普通文本记录仍可见，关联结论随记录降级，扫描可正常结束。测试也覆盖同刻 RESET、弱时间字段、同刻多行、延迟确认、摘要压缩、分页、快照还原及损坏输入。
+
+```sh
+python3 -I -B -X utf8 selftest.py --all
+python3 -I -B -X utf8 dev/cases26.py
+python3 -I -B -X utf8 dev/cases26.py --lens /path/to/rtl-lens-0.25.0
+python3 -I -B dev/bench_search26.py --rows 1000000 --rounds 7
+python3 -I -B dev/fsdb/bench_plan.py --lines 1000000
+python3 -I -B mcp_bench.py --instances 10000 --files 30
+python3 -I -B dev/fsdb/mock/check.py
+```
+
+- `dev/cases26.py` 在临时目录创建索引，只传入可信的源码目录。每条症状都用同一模块和固定行号。千文件指标只检查候选定位函数，不能代表最终排序。独立题库沿用下文 `dev/payloads.py` 和 `dev/holdout.py` 的输入。
+- `dev/bench_search26.py` 用同一份磁盘 SQLite 数据库和相同过滤条件，交替测旧版 Python 谓词与新版 `find`。100 万条 driver 中 `*retire*` 均返回相同的 5 项，顺序一致。预热后 7 轮中位数 523.035 → 66.716 ms，约 7.84 倍。第 20 个文件的 ready 探测中位数 1.101 ms。只适用于单个中缀片段，仍需扫描候选范围。
+- 百万行合成 RTL 的 full 建库为 14.401 秒。候选计划查询首查 17.591 ms，预热中位数 2.965 ms，服务进程峰值 22.91 MiB，不含建库子进程。托管 MCP 另通过 10,000 个实例的尾部搜索、分档提升和 32 文件复用检查。
+- [原生助手测试](dev/fsdb/README.md)用 C++17 编译并执行 100 次模拟调用，包括数组枚举、加载顺序、停录区间和错误协议。此路径不需要 Verdi，真实版本和实际内存仍需在站点确认。全量运行的可选 HDL 验证依赖 Icarus 与 pyslang 11。Linux 专属测试在 Windows 跳过。
+
+### 发布复核
+
+从干净 Git 仓库运行 `python3 -I -B -X utf8 dev/release.py --out dist --all`。输出目录须为空，开发机需有 Git、pip 和支持 wheel 的 setuptools。脚本用 `git archive` 从 HEAD 生成 ZIP，保留提交号，解压后运行测试，离线构建和安装 wheel 并比对包内源码及配套文档。`release.json` 记录提交与散列。运行服务仍然只需 Python 标准库。CI 的 SDK 为测试替身，发布前应单独核对 Linux 真实 SDK。
 
 ## 0.25.0 采样、数组发现与恢复
 

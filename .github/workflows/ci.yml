@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -10,25 +11,67 @@ permissions:
   contents: read
 
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: '3.12'
+          - os: ubuntu-22.04
+            python: '3.8'
+          - os: windows-latest
+            python: '3.12'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Run offline MCP acceptance and the full test suite
-        run: python3 -I -B selftest.py --all
-      - name: Exercise Linux paths without skips
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run offline MCP acceptance and regression tests
+        run: python -I -B -X utf8 selftest.py --all
+      - name: Require Linux-specific lock, walker, memory and child-limit tests
+        if: runner.os == 'Linux'
         run: |
-          python3 -I -B - <<'PY'
+          python -I -B - <<'PY'
           import sys
           import unittest
-          sys.path.insert(0, ".")
-          suite = unittest.defaultTestLoader.discover("tests", "test_linux_runtime.py")
+          sys.path[:0] = [".", "tests"]
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              "test_linux_runtime",
+              "test_fsdb_reader.GuardTests.test_linux_child_observes_hard_limits",
+          ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.testsRun or result.skipped or not result.wasSuccessful():
+          if result.testsRun < 5 or result.skipped or not result.wasSuccessful():
               sys.exit(1)
           PY
-      - name: Verify a managed index through refresh and promotion
-        run: python3 -I -B mcp_bench.py --instances 10000 --files 30
+      - name: Verify managed refresh and promotion
+        run: python -I -B -X utf8 mcp_bench.py --instances 10000 --files 30
+
+  native-and-kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Compile and exercise the C++17 reader with synthetic FFR
+        run: python -I -B dev/fsdb/mock/check.py
+      - name: Check search correctness on dense name ranges
+        run: python -I -B dev/bench_search26.py --rows 100000 --rounds 3
+      - name: Install build and optional HDL test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iverilog
+          python -m pip install 'setuptools>=70.1' wheel 'pyslang>=11,<12'
+          iverilog -V
+          python -I -c "from pyslang import ast"
+      - name: Check the archived kit, generated monitors and offline wheel
+        run: python -I -B -X utf8 dev/release.py --out dist --all

@@ -1,10 +1,18 @@
-# RTL Lens 0.25.0 使用指南
+# RTL Lens 0.26.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.23.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.26.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+### 0.26.0 从中文故障描述到可信证据
+
+- **诊断入口。** 把触发、症状与已知正常结果写成独立分句，例如 `debug_start(symptom="地址正确，但成功字节数偏小")`。工具减少短正常分句在主题与动作排序中的权重，同时保留原始报错、字面量和明确指定的 `terms`。否定、期望和多次状态变化仍需回看原句。先核对实际写入、使能与其他写入行。排序不能证明因果。
+- **大文件检索。** 已知文件时指定索引内相对路径，`debug_start` 会优先在该文件定位同名候选。`find(name="*retire*")` 用 SQLite 处理单个字面片段。固定前缀可缩小候选范围，复杂模式仍可能扫描大量记录。`rhs_update` 可以在三条线索预算内补充同角色的其他操作数。端口与驱动仍为有界抽样。索引刷新或提升细节后重新开始跨文件分页。
+- **读完和可信分开看。** `scan.complete=true` 表示已完成扫描。对缺少换行的非空文本末记录，查看 `confidence.unterminated`、`rows[].unterminated` 及事务结果的 `scan.confidence`。位置含行号或字节偏移。保留可解析的候选计数，依赖该末记录的结论仍需补证。`trace_events.partial` 继续描述扫描缺口，不能单独判定末记录可信。单行断言把可疑触发列为未知。完整 JSON 对象有闭合界符，最后一条不要求换行。检测不到所有截断方式，优先核对仿真结束标记。
+- **事务断言。** `transaction_chain(check=true)` 的 `violations` 保留记录总数，`provisional_violations` 为其中依赖可疑末沿的数量。只有待确认的反例时不能判为已证实违规。完整前缀里已有违规时仍为 `violated`。`timeline[].provisional`、`transaction_evidence.confidence` 和 `claims` 的 `unknown` 都应随结论一并检查。
+- **时间和重置。** 若 `weak_time_fields` 列出裸 `s`、`t` 或 `ts`，先确认该字段确实是时间。尽量使用显式标记，如 `ns=42`。同刻 RESET 覆盖的事务按类别记为 `reset_suppressed_*`，输入通道计数不等于实际生效次数。升级后，旧版事务快照会失效，首次查询重新扫描。格式 7 源码索引可以沿用。
 
 ### 0.25.0 可选的 FSDB 直读
 
@@ -159,7 +167,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 
 1. `debug_start` 会对输入中最多 6 个十六进制值（数值至少 256）及 5 个 3 到 10 位十进制数做补充检索。例如 `0x23a0` 可以匹配 `32'h0000_23A0`。它只匹配同进制的字面值，无法计算参数、基址加偏移或判断地址别名。`evidence` 中的 `kind=literal` 记录只是候选。出现指定 `module` 时不会做文件级数字扫描。
 2. 数字线索最多从路径排序的前 4096 个 HDL 文件里选 48 个，按路径词汇相关性优先，每个最多读开头 192 KiB，总计最多 2 MiB，计入整个排查的源码预算。`coverage.literal_prefixes` 给出成功检查的前缀数。该阶段对 `full` 和 `map` 也会读取源码。`coverage.bytes_read` 包含预留给过期文件的字节。
-3. 需要继续查找时，托管服务支持 `search_file({"text":"packet boundary","contains":"tb/"})`。省略 `file` 时可用 `contains` 限制相对路径，每页最多 128 份 HDL 文件、32 MiB。它做区分大小写的字面搜索，不会自动转换数字进制。保持 `text`、`contains` 和 `whole_word` 不变，把 `next_offset` 和 `next_line` 分别作为下一次的 `offset` 和 `line`，直到 `stop=eof`。`skipped` 记录无法读取的文件位置，建议刷新索引后复核。搜索时索引如有变化，应从首页重新开始。
+3. 需要继续查找时，托管服务支持 `search_file({"text":"packet boundary","contains":"tb/"})`。省略 `file` 时可用 `contains` 限制相对路径，每页最多 128 份 HDL 文件、32 MiB。它做区分大小写的字面搜索，不会自动转换数字进制。保持 `text`、`contains` 和 `whole_word` 不变，把 `next_offset` 和 `next_line` 分别作为下一次的 `offset` 和 `line`，并回传上一页的 `search_id`，直到 `stop=eof`。该字段只用于跨文件模式，绑定索引代次和检索条件。旧库尚未刷新时没有此字段。省略它仍可翻页，但不能确认两页属于同一次索引。若收到重查提示，去掉 `search_id`、`offset` 和 `line` 后从头查询。`skipped` 记录无法读取的文件位置，建议刷新索引后复核。搜索时索引如有变化，应从首页重新开始。
 4. 找到测试激励后，请 Claude 先确认实际选择的运行模式，再比较有效数据、接受条件与更新条件。遇到非对齐或跨页传输，先核对首拍、末拍和分段处的有效字节，对未经观察的拍序标注假设。
 
 `find` 的 `name="*"` 等同于省略 `name`，仍会按 `kind`、`scope` 等筛选。`search_file` 接受 1 到 512 的 `limit`，超过 40 时标出 `page_limit=40`，实际单页仍受返回字节数限制。要获取下一页，请看上面的游标规则。
@@ -817,4 +825,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.25.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。完整样例、自检、注册助手和 Skill 请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.26.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
