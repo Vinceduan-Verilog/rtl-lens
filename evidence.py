@@ -20,6 +20,7 @@ _MAPPED_TAIL_OUTPUT = 7700
 _STALE = "Capture changed or is unavailable. Reopen the service."
 _NUMBER = r"[0-9]{1,32}(?:\.[0-9]{1,18})?"
 _UNITS = ("ns", "ps", "us", "fs", "ms", "s")
+_WEAK_TIME_RANK = {"s": 1, "t": 2, "ts": 2}
 _KEY = r"(?:time_)?[munpf]?s|\$?time|t|ts|timestamp"
 _FIELD = re.compile(_KEY, re.IGNORECASE)
 # Start the search at a plausible first character. A case-insensitive
@@ -78,14 +79,14 @@ def _timestamp(text, is_json):
     # Single-letter s and short t/ts are also common signal names. Prefer
     # explicit markers regardless of field order in logs and JSON objects.
     best = 0
-    chosen, unit = "", ""
+    chosen, unit, weak = "", "", ""
     conflict = False
     for field, value, suffix in _labels(text, is_json):
-        rank = 3 if suffix else {"s": 1, "t": 2, "ts": 2}.get(field, 3)
+        rank = 3 if suffix else _WEAK_TIME_RANK.get(field, 3)
         if rank < best:
             continue
         if rank > best:
-            best, chosen, unit, conflict = rank, "", "", False
+            best, chosen, unit, weak, conflict = rank, "", "", "", False
         named = field[5:] if field.startswith("time_") else field
         named = named if named in _UNITS else ""
         if named and suffix and named != suffix:
@@ -98,12 +99,43 @@ def _timestamp(text, is_json):
         if chosen and (Decimal(value) != Decimal(chosen) or (unit and current and unit != current)):
             conflict = True
         chosen, unit = value, current or unit
+        weak = field if rank < 3 else ""
     if conflict:
         raise _AmbiguousTime
-    return chosen, unit
+    return chosen, unit, weak
 
 
-def _window(f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None, *, skip=0):
+def on_final_edge(tail, line, time):
+    """All mapped events with equal timestamps share the final record's uncertainty."""
+    return bool(
+        tail
+        and (
+            line == tail["line"]
+            or (tail.get("time") and time and Decimal(time) == Decimal(tail["time"]))
+        )
+    )
+
+
+def confidence_notes(confidence, *, include_weak=True):
+    """Record quality is independent of byte coverage and resumability."""
+    notes = []
+    if "unterminated" in confidence:
+        tail = confidence["unterminated"]
+        notes.append(
+            f"Final log record at byte {tail['byte']} has no newline. It may be truncated. "
+            "Treat this record and results depending on it as provisional."
+        )
+    if include_weak and "weak_time_fields" in confidence:
+        keys = ", ".join(confidence["weak_time_fields"])
+        notes.append(
+            f"Time inferred from bare {keys} fields. Check for signal names and verify the time base."
+        )
+    return notes
+
+
+def _window(
+    f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None, *, skip=0, confidence=None
+):
     """A partial suffix has exact byte positions but unknown absolute line numbers."""
     offset, number = anchor or (0, 1)
     if log_tail and size > _MAX_BYTES:
@@ -165,6 +197,15 @@ def _window(f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None
                 warn("Invalid UTF-8 or binary line skipped.")
         if stop_on_gap and text is None:
             return
+        # Only the real EOF can lack a newline. Never flag a bounded prefix.
+        if (
+            stop == end
+            and offset + stop == size
+            and confidence is not None
+            and text
+            and text.strip()
+        ):
+            confidence["unterminated"] = dict(line=number, byte=offset + start)
         yield number, offset + start, text
         start = min(stop + 1, end)
         if number is not None:
@@ -176,17 +217,18 @@ def _window(f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None
         warn("Line budget exhausted. Later events may be missing.")
 
 
-def _logs(lines, is_json, warn, unit, stop_on_gap=False):
+def _logs(lines, is_json, warn, unit, confidence, stop_on_gap=False):
+    fields = []
     for line, byte, text in lines:
         if text is None or not text.strip():
             continue
         try:
-            time, suffix = _timestamp(text, is_json)
+            time, suffix, weak = _timestamp(text, is_json)
         except _AmbiguousTime:
             warn("Conflicting or invalid time markers. Affected rows have no timestamp.")
             if stop_on_gap:
                 return
-            time, suffix = "", ""
+            time, suffix, weak = "", "", ""
         except (ValueError, RecursionError):
             warn("Malformed JSON record skipped.")
             if stop_on_gap:
@@ -194,7 +236,17 @@ def _logs(lines, is_json, warn, unit, stop_on_gap=False):
             continue
         if time:
             unit(suffix)
-        yield dict(line=line, byte=byte, time=time, text=text)
+        row = dict(line=line, byte=byte, time=time, text=text)
+        if weak:
+            row["weak_time_field"] = weak
+            if weak not in fields:
+                fields.append(weak)
+                confidence["weak_time_fields"] = fields
+        if "unterminated" in confidence:
+            row["unterminated"] = True
+            if time:
+                confidence["unterminated"]["time"] = time
+        yield row
 
 
 def _page(rows, tail, words, *, reserve_path=False):
@@ -333,10 +385,23 @@ class Source:
         cursor = {"byte": byte, "line": line, "unit": unit}
         units = set() if unit is None else {unit}
         notes = []
+        confidence = {}
         try:
             with self._open() as f:
-                lines = _window(f, self._stat.st_size, False, notes.append, True, anchor, cursor)
-                for row in _logs(lines, self._format == "jsonl", notes.append, units.add, True):
+                # A successfully parsed JSON object already has an explicit closing delimiter.
+                lines = _window(
+                    f,
+                    self._stat.st_size,
+                    False,
+                    notes.append,
+                    True,
+                    anchor,
+                    cursor,
+                    confidence=confidence if self._format == "log" else None,
+                )
+                for row in _logs(
+                    lines, self._format == "jsonl", notes.append, units.add, confidence, True
+                ):
                     if len(units) > 1:
                         notes.append("Mixed units. Stopped before the first conflicting row.")
                         break
@@ -355,6 +420,8 @@ class Source:
                 "eof": False,
                 "unit": unit,
             }
+        if confidence:
+            cursor["confidence"] = confidence
         return dict(
             cursor,
             status="partial" if notes else "ok",
@@ -418,13 +485,24 @@ class Source:
         rows = deque(maxlen=limit)
         matched = 0
         warn = notes.setdefault
+        confidence = {}
         try:
             with self._open() as f:
-                lines = _window(f, self._stat.st_size, tail and not vcd, warn, stop_on_gap, anchor)
+                lines = _window(
+                    f,
+                    self._stat.st_size,
+                    tail and not vcd,
+                    warn,
+                    stop_on_gap,
+                    anchor,
+                    confidence=confidence if self._format == "log" else None,
+                )
                 if vcd:
                     records = changes(lines, warn, units.add)
                 else:
-                    records = _logs(lines, self._format == "jsonl", warn, units.add, stop_on_gap)
+                    records = _logs(
+                        lines, self._format == "jsonl", warn, units.add, confidence, stop_on_gap
+                    )
                 for row in records:
                     if stop_on_gap and len(units) > 1:
                         break
@@ -473,7 +551,7 @@ class Source:
             and hasattr(self, "chain_rules")
         )
         page = _page(rows, tail, words, reserve_path=reserve_path)
-        return dict(
+        out = dict(
             self.summary(),
             status="found" if matched else "no_match",
             rows=page,
@@ -483,3 +561,7 @@ class Source:
             truncated=matched > len(page) or any(row.get("clipped") for row in page),
             warnings=list(notes),
         )
+        if confidence:
+            out["confidence"] = confidence
+            out["warnings"] += confidence_notes(confidence)
+        return out

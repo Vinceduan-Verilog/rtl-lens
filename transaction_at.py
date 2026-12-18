@@ -4,9 +4,10 @@ from decimal import Decimal
 from copy import deepcopy
 from secrets import token_hex
 
+from evidence import confidence_notes
 from transaction_focus import Focus
 from transaction_scan import Scan, stale
-from transaction_trace import trace
+from transaction_trace import flag_witness, mark_candidates, trace
 
 
 def _stale(capture):
@@ -85,6 +86,9 @@ class _Search:
     def result(self, progress):
         scan = self.source
         out = self.focus.result()
+        mark_candidates(out["candidates"], scan.confidence)
+        if "witness" in out:
+            flag_witness(out["witness"], scan.confidence)
         low = next((a for a, b in scan.ranges if a is not None), None)
         high = scan.stream.time
         relation = "in_range"
@@ -94,7 +98,11 @@ class _Search:
             relation = "before_first"
         elif self.focus.target > Decimal(high):
             relation = "after_last"
-        warnings = list(scan.warnings) + scan.stream.errors
+        warnings = (
+            confidence_notes(scan.confidence, include_weak=scan.failed)
+            + scan.warnings
+            + scan.stream.errors
+        )
         if self.warning:
             warnings.append(self.warning)
         if scan.stream.ledger.issues or scan.stream.unknown:

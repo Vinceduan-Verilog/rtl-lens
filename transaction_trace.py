@@ -5,6 +5,7 @@ from decimal import Decimal
 import json
 import re
 
+from evidence import confidence_notes, on_final_edge
 from sample_check import _number
 
 # Required columns and optional columns, independent of the source spelling.
@@ -317,6 +318,30 @@ def _witness(item):
     )
 
 
+def mark_candidates(rows, confidence):
+    """Annotate output copies only. A late response may affect an earlier replay."""
+    tail = confidence.get("unterminated")
+    if not tail:
+        return
+    for row in rows:
+        if any(
+            point and on_final_edge(tail, point.get("line"), point.get("time"))
+            for point in (row, row.get("return"), row.get("replay"))
+        ):
+            row["provisional"] = True
+
+
+def flag_witness(witness, confidence):
+    if not confidence or not confidence.get("unterminated"):
+        return
+    mark_candidates(witness["timeline"], confidence)
+    if any(p.get("provisional") for p in witness["timeline"]):
+        witness["provisional"] = True
+        witness["basis"] = (
+            "Provisional replay. Verify the recorded time and final row before using this witness."
+        )
+
+
 def _fit(out, category, offset):
     # Keep the start of each page. Prefer a complete replay witness over
     # repetitive examples of lower-level symptoms. Never trim the counts.
@@ -338,6 +363,7 @@ def _fit(out, category, offset):
     used = _size(out)
     if not category and pages.get("replay_early"):
         witness = _witness(pages["replay_early"][0])
+        flag_witness(witness, out["scan"].get("confidence"))
         cost = _size(witness) + 16
         if used + cost + _size(pages["replay_early"][0]) < 13200:
             out["witness"] = witness
@@ -397,8 +423,13 @@ def trace(
     scan, (category, offset, limit), hit = result
     stream = scan.stream
     ledger = stream.ledger
-    notes = stream.errors + scan.warnings
+    notes = (
+        stream.errors + confidence_notes(scan.confidence, include_weak=scan.failed) + scan.warnings
+    )
     out = ledger.finish(category=category, offset=offset, limit=limit)
+    if "unterminated" in scan.confidence:
+        for page in out["examples"].values():
+            mark_candidates(page, scan.confidence)
     # Budget the longer spelling of the flag on both cold and warm pages.
     out["scan"] = scan.progress(capture, False)
     if scan.resumable:
@@ -411,7 +442,18 @@ def trace(
         )
     elif scan.failed and stream.events:
         notes.append("Omitted the last buffered timestamp because it may be incomplete.")
-    out["partial"] = bool(out["partial"] or not scan.complete or stream.unknown or stream.errors)
+    out["partial"] = bool(
+        out["partial"]
+        or not scan.complete
+        or stream.unknown
+        or stream.errors
+        or "unterminated" in scan.confidence
+    )
+    if any(key.startswith("reset_suppressed_") for key in out["issues"]):
+        notes.append(
+            "RESET took priority over other events at the same time. "
+            "Channels include suppressed input. See reset_suppressed_* for skipped counts."
+        )
     if out.get("stopped"):
         notes.append("Ownership state budget reached.")
     if any(key.startswith("ambiguous_") for key in out["issues"]):

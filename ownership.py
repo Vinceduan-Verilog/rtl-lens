@@ -442,6 +442,10 @@ class Ledger:
             groups[event["kind"]].append(dict(event, time=time))
         if groups["reset"]:
             self.counts["reset"] += 1
+            for kind, rows in groups.items():
+                if kind != "reset":
+                    for row in rows:
+                        self._issue("reset_suppressed_" + kind, row)
             self._reset()
             return
         if self._ambiguous:

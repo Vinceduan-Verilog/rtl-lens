@@ -5,6 +5,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from clock_crossing import crossing
+from evidence import confidence_notes
 from sample_check import _number
 from transaction_scan import stale
 
@@ -161,7 +162,12 @@ class ClockWindow:
             return
         transform = next((e for e in result["timeline"] if e["action"] == "transform"), None)
         if transform is not None:
-            result["clock_crossing"] = self.evaluate(transform, cut)
+            clock = self.evaluate(transform, cut)
+            if any(r.get("unterminated") for r in self.rows):
+                clock.pop("outcome", None)
+                clock["status"] = "partial"
+                clock["gaps"].append("Verify the unterminated final CDC sample.")
+            result["clock_crossing"] = clock
 
 
 def neighbors(ledger, result):
@@ -224,9 +230,12 @@ def enrich(result):
         return
     from transaction_lifecycle import lifecycle
 
-    result["ownership_lifecycle"] = lifecycle(result)
+    # Preserve the raw provisional samples in the timeline for inspection.
+    # Timing and ownership claims must only draw on the verified prefix.
+    confirmed = dict(result, timeline=[r for r in result["timeline"] if not r.get("provisional")])
+    result["ownership_lifecycle"] = lifecycle(confirmed)
     result["ownership_lifecycle"].update(result.pop("adjacent_handoffs", {}))
-    result["edge_semantics"] = edges(result)
+    result["edge_semantics"] = edges(confirmed)
     result.setdefault("clock_crossing", dict(status="unobserved", anchored=False, gaps=[_MISSING]))
 
 
@@ -258,12 +267,15 @@ def standalone(capture, source, line):
     if len(words) < 2 or words[1] != "CDC_SOURCE" or "sample=pre" not in words:
         raise ValueError("clock_line must point to a CDC_SOURCE pre row.")
     c = clock.evaluate(cut=chunk["partial"] or not chunk["eof"])
-    return dict(
+    out = dict(
         status=c["status"],
         timeline=[],
-        partial=c["status"] != "complete",
+        partial=c["status"] != "complete" or "unterminated" in chunk.get("confidence", {}),
         clock_crossing=c,
         time_unit=scan.unit or "",
         scan=source["scan"],
         scope="Standalone clock window starting at the requested source line. No upstream replay attributed.",
     )
+    if chunk.get("confidence"):
+        out["warnings"] = confidence_notes(chunk["confidence"])
+    return out

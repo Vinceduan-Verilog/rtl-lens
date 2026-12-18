@@ -167,6 +167,7 @@ def _steps(result):
         yield _select(
             point,
             "action",
+            "provisional",
             "line",
             "time",
             "id",
@@ -220,6 +221,8 @@ def _digest(result, detailed, scan, reader, room):
         "partial": result["partial"],
         "next_call": deepcopy(_NEXT),
     }
+    if result.get("scan", {}).get("confidence"):
+        packet["confidence"] = result["scan"]["confidence"]
     if result["status"] in ("indexing", "seeking"):
         packet["next_call"] = result["next_call"]
         return packet
@@ -321,6 +324,7 @@ def _priority(packet):
         packet,
         "status",
         "partial",
+        "confidence",
         "next_call",
         "time_unit",
         "consume_observed",
@@ -342,7 +346,7 @@ def _fit(packet, room):
         return packet
     summary = _priority(packet) if packet["status"] == "found" else {}
     if not summary or _size(summary) > room:
-        summary = _select(packet, "status", "partial", "next_call")
+        summary = _select(packet, "status", "partial", "confidence", "next_call")
         summary["condensed"] = True
         if _size(summary) > room:
             return None

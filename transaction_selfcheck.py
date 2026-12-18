@@ -218,6 +218,9 @@ def _observe(step, row, is_json, issue):
     if row is None:
         issue(line, "Missing row. Check the physical line and capture window.")
         return {}, None, None, None
+    if row.get("unterminated"):
+        issue(line, "Final log record lacks a newline. Verify completeness before using it.")
+        return {}, None, None, None
     tick = _instant(row["time"])
     if tick is None:
         issue(line, "Missing timestamp. Supply a sampled edge.")
@@ -377,6 +380,9 @@ def self_check(capture, steps):
             "timeline": [],
             "warnings": ["Reopen the capture."],
         }
+    weak = sorted({r["weak_time_field"] for r in rows.values() if "weak_time_field" in r})
+    if weak:
+        window["weak_time_fields"] = weak
     rules = getattr(capture, "chain_rules", {})
     event_rules = getattr(capture, "event_rules", {})
     previous = None

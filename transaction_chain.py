@@ -7,7 +7,7 @@ from decimal import Decimal
 from itertools import islice
 
 from chain_stages import link, parse_map, relevant
-from evidence import Source, _instant
+from evidence import Source, _instant, on_final_edge
 from transaction_at import lookup
 from transaction_focus import _Event
 from transaction_scan import stale
@@ -289,8 +289,17 @@ def _finish(out, item, stages, raw):
         "Use sampled enables. A post-edge disable can mask the failure that raised it. Cover a legal simultaneous release.",
         "Reconstruct the consumer handshake and any later register updates in RTL. A sampled report may reflect a prior edge.",
     ]
+    tail = out["scan"].get("confidence", {}).get("unterminated")
     for event in timeline:
         line = event["line"]
+        if on_final_edge(tail, line, event["time"]):
+            event["provisional"] = True
+            if event["action"] == "consume":
+                out["consume_observed"] = False
+            if event["action"] in ("replay", "return"):
+                out["transaction"].update(matches_return=None, provisional=True)
+            if event["action"] == "replay":
+                out["transaction"]["matches_previous"] = None
         if line in raw and "raw" not in event:
             event["raw"] = raw.pop(line)
     if _size(out) > 13000:

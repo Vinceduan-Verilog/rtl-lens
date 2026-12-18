@@ -149,7 +149,7 @@ def stages(out, audit):
         linked.append(
             f"{_stamp(prior['retiring_accept'])} prior owner accepted slot={prior['slot']}"
         )
-    release = life.get("release")
+    release = life.get("release") if "released" in audit["requests"] else None
     if release:
         old = audit["requests"]["released"]
         linked.append(
@@ -166,6 +166,9 @@ def stages(out, audit):
     bits = {r["line"]: r["bits"] for r in out["edge_semantics"].get("possible_mask_bits", ())}
     for row in out["timeline"]:
         action = row["action"]
+        if row.get("provisional"):
+            linked.append(f"{_stamp(row)} {action} | provisional, verify final log record")
+            continue
         text = f"{_stamp(row)} {action} " + _fields(
             row, "slot stream id addr data beat last busy key"
         )
@@ -179,7 +182,8 @@ def stages(out, audit):
             text += f" paired to L{selected['accept_line']}"
         if action == "replay":
             point = life.get("replay", {})
-            text += " " + _fields(point, "relative_to_return matches_previous matches_return")
+            text += " " + _fields(point, "relative_to_return")
+            text += " " + _fields(compare, "matches_previous matches_return")
             if point.get("previous_retires_same_edge"):
                 text += (
                     " | previous retires now; check if RHS reads old completion before NBA clear"
@@ -252,7 +256,7 @@ def review(out, audit, assertions):
     packet.update(stages(out, audit))
     # Preserve named roles for programmatic clients without copying the entire timeline.
     packet["timeline"] = [
-        {k: r[k] for k in ("action", "time", "line", "data", "raw") if k in r}
+        {k: r[k] for k in ("action", "time", "line", "data", "raw", "provisional") if k in r}
         for r in out["timeline"]
         if r["action"] in ("consume", "transform", "report")
     ]

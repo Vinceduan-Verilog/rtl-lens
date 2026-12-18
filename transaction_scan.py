@@ -2,8 +2,10 @@
 
 from array import array
 from bisect import bisect_right
+from copy import deepcopy
 from secrets import token_hex
 
+from evidence import on_final_edge
 from ownership import Ledger
 
 # Keep a prefix for normal drill-down and one extra block for deep pages.
@@ -40,6 +42,8 @@ class Scan:
         self.complete = False
         self.failed = False
         self.warnings = []
+        self.confidence = {}
+        self.provisional_failures = {}
         self.previous = None
         self.views = {}
         # Sparse absolute positions. At most 16 MiB for both arrays combined.
@@ -108,11 +112,28 @@ class Scan:
             before = self.byte
             self.byte, self.line, self.unit = raw["byte"], raw["line"], raw["unit"]
             self.warnings.extend(raw["warnings"])
+            quality = raw.get("confidence", {})
+            if "weak_time_fields" in quality:
+                fields = self.confidence.setdefault("weak_time_fields", [])
+                fields.extend(k for k in quality["weak_time_fields"] if k not in fields)
+            if "unterminated" in quality and raw["eof"]:
+                self.confidence["unterminated"] = quality["unterminated"]
             if raw["partial"] or stream.errors or stream.ledger.stopped:
                 self.failed = True
                 break
             if raw["eof"]:
+                # A late RETURN can make an earlier trigger the new first failure.
+                # Preserve the verified counts independently of that ordering.
+                tail = self.confidence.get("unterminated")
+                audit = stream.ledger.checks
+                baseline = audit.failures.copy() if on_final_edge(tail, None, stream.time) else None
                 stream.commit()
+                if baseline is not None:
+                    self.provisional_failures = {
+                        rule: n - baseline[rule]
+                        for rule, n in audit.failures.items()
+                        if n > baseline[rule]
+                    }
                 self.failed = stream.ledger.stopped
                 self.complete = not self.failed
                 break
@@ -135,6 +156,8 @@ class Scan:
         )
         if self.snapshot is not None:
             info["snapshot"] = self.snapshot.copy()
+        if self.confidence:
+            info["confidence"] = deepcopy(self.confidence)
         return info
 
 

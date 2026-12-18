@@ -2,7 +2,7 @@
 
 from difflib import get_close_matches
 
-from evidence import _instant
+from evidence import _instant, on_final_edge
 from sample_check import _number
 
 MAX_CLAIMS = 16
@@ -156,9 +156,12 @@ def _links(requests, events):
 
 def _facts(requests, events, selected):
     facts = {}
+    tail = selected.get("scan", {}).get("confidence", {}).get("unterminated")
     lifecycle = selected.get("ownership_lifecycle", {})
     for name, (stage, field) in _MILESTONES.items():
-        facts[name] = lifecycle.get(stage, {}).get(field)
+        value = lifecycle.get(stage, {}).get(field)
+        if not on_final_edge(tail, None, value):
+            facts[name] = value
     clock = selected.get("clock_crossing", {})
     if clock.get("status") == "complete" and clock.get("anchored"):
         for phase in _CLOCK_EVENTS:
@@ -204,7 +207,7 @@ def proof(chain: dict, claims=None) -> dict:
     """Project the selected chain only. Missing facts stay unknown even for negative claims."""
     validate_claims(claims)
     selected = chain if chain.get("status") == "found" else {}
-    points = {p["action"]: p for p in selected.get("timeline", ())}
+    points = {p["action"]: p for p in selected.get("timeline", ()) if not p.get("provisional")}
     release = selected.get("release_context", {})
     requests = {
         "previous": _request(points.get("previous_accept")),
@@ -215,7 +218,12 @@ def proof(chain: dict, claims=None) -> dict:
         requests["released"] = _request(release.get("released"))
         if release.get("survivors") == 1:
             requests["remaining"] = _request(release.get("remaining"))
-    requests = {k: v for k, v in requests.items() if v}
+    tail = selected.get("scan", {}).get("confidence", {}).get("unterminated")
+    requests = {
+        k: v
+        for k, v in requests.items()
+        if v and not on_final_edge(tail, v["accept_line"], v.get("accept_time"))
+    }
 
     events = {}
     for role in _EVENTS:

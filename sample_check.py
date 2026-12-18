@@ -152,9 +152,10 @@ def check(capture, event, predicate, when="1", start="", end="", limit=3, anchor
     unknown = []
     counts = {"events": 0, "skipped": 0, "unknown": 0, "passed": 0, "failed": 0, "invalid_rows": 0}
     cost = 0
+    provisional = False
 
     def visit(row):
-        nonlocal cost
+        nonlocal cost, provisional
         cost += 1
         if cost > 1500000:
             return False
@@ -167,7 +168,12 @@ def check(capture, event, predicate, when="1", start="", end="", limit=3, anchor
             return
         cost += len(guard.tokens) + len(test.tokens)
         counts["events"] += 1
-        active = _compute(guard.tree, fields)
+        if row.get("unterminated"):
+            # A truncated guard can look exactly like a legitimate inactive guard.
+            provisional = True
+            active = None
+        else:
+            active = _compute(guard.tree, fields)
         if active == 0:
             counts["skipped"] += 1
             return
@@ -202,7 +208,7 @@ def check(capture, event, predicate, when="1", start="", end="", limit=3, anchor
     )
     if raw["status"] == "stale":
         return dict(status="stale", partial=True, counterexamples=[], warnings=raw["warnings"])
-    partial = bool(raw["partial"] or counts["invalid_rows"])
+    partial = bool(raw["partial"] or counts["invalid_rows"] or provisional)
     if counts["failed"]:
         status = "violated"
     elif partial or counts["unknown"]:
@@ -211,7 +217,7 @@ def check(capture, event, predicate, when="1", start="", end="", limit=3, anchor
         status = "vacuous"
     else:
         status = "holds_on_samples"
-    return dict(
+    out = dict(
         status=status,
         partial=partial,
         event=event,
@@ -225,3 +231,6 @@ def check(capture, event, predicate, when="1", start="", end="", limit=3, anchor
         scope="Only logged rows in this window. Unsigned 256-bit zero-extended fields. "
         "Missing, ambiguous or X/Z values are unknown. Check sampling and completeness separately.",
     )
+    if "confidence" in raw:
+        out["confidence"] = raw["confidence"]
+    return out

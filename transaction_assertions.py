@@ -1,5 +1,7 @@
 """Bounded, event-driven checks on the ownership ledger, never on example pages."""
 
+from evidence import on_final_edge
+
 _RULES = {
     "pick_free": "pick",
     "accept_free": "accept",
@@ -118,6 +120,8 @@ def report(scan, check=False):
             "violations": audit.failures[rule],
             "unknown": triggers - audit.evaluated[rule],
         }
+        if rule in scan.provisional_failures:
+            row["provisional_violations"] = scan.provisional_failures[rule]
         if rule in audit.first:
             point = audit.first[rule]
             row["first_failure"] = (
@@ -143,9 +147,24 @@ def report(scan, check=False):
         gaps.append("missing_events")
     if any(r["unknown"] for r in rules.values()):
         gaps.append("unresolved_triggers")
-    violated = any(audit.failures.values())
+    violated = any(n > scan.provisional_failures.get(k, 0) for k, n in audit.failures.items())
+    # Keep observations from complete captures without a final newline. A
+    # violation based only on the last trigger or its late RETURN is provisional.
+    tail = scan.confidence.get("unterminated")
+    if tail:
+        for rule, point in audit.first.items():
+            if on_final_edge(tail, point["line"], point["time"]) or on_final_edge(
+                tail, point.get("return_line"), point.get("return_time")
+            ):
+                rules[rule]["provisional"] = True
+        if scan.provisional_failures:
+            gaps.append("provisional_violations")
+    # "observed" describes evaluated triggers only. Coverage can still be partial.
+    status = "violated" if violated else "inconclusive" if gaps else "observed"
+    if tail:
+        gaps.append("unterminated_last_record")
     result = {
-        "status": "violated" if violated else "inconclusive" if gaps else "observed",
+        "status": status,
         "partial": bool(gaps),
         "rules": rules,
         "cover": {
