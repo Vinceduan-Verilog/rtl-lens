@@ -57,18 +57,23 @@ _WRITE = re.compile(r"写(?:入|突发|请求|操作|返回|响应|出错)|\bwri
 _ADDRESS = re.compile(r"地址|addr(?:ess)?|偏移|offset", re.I)
 _CLAUSE = re.compile(
     r"[，,。；;！\r\n]+|(?<![不非])但(?:是)?|然而|可是|(?<=正常)[而却]|(?<=正确)[而却]"
+    r"|(?<=[a-zA-Z0-9)])\.\s+(?=[a-zA-Z])"
 )
 _OK = re.compile(
     r"(?:正常(?:结束|完成|工作)?|正确|符合预期|成功|无误|通过|"
-    r"(?:没有|无)(?:错误|问题|异常)|没问题)[.!]?$"
+    r"(?:没有|无)(?:总线(?:读写)?报?错(?:误)?|错误|问题|异常)|没问题|"
+    r"\bno bus errors?(?: on (?:software )?(?:reads?|writes?))?|"
+    r"\b(?:correct|normal|passed|passes))"
+    r"(?:的?\s*0x[0-9a-f]+|\s*\(0x[0-9a-f]+\))?[.!]?$",
+    re.I | re.ASCII,
 )
 # Keep uncertain clauses intact. A negation may be several characters away
 # from the status, and a healthy suffix may describe recovery from a fault.
 _DOUBT = re.compile(
     r"[未不非没]|无(?:法|效|响应)|失败|异常|超时|卡住|停滞|丢失|重复|错位|错误(?!地址|码|类型)|"
     r"偶尔|有时|平时|原本|本来|起初|此前|先前|一开始|应该|应当|本应|期望|预期|假如|如果|是否|"
-    r"注错|注入|反而|[?？]|"
-    r"\b(?:not|never|no|unable|failed|failure|mismatch|timeout|stuck)\b|uvm_(?:error|fatal)",
+    r"注错|注入|反而|仍然|依旧|还是|[?？]|"
+    r"\b(?:not|never|no|unable|failed|failure|mismatch|timeout|stuck|expected|should|sometimes)\b|uvm_(?:error|fatal)",
     re.I | re.ASCII,
 )
 _CONTINUATION = re.compile(

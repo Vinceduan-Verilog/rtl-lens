@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.27.0
+
+Keep the original Chinese or English symptom in `debug_start`. Register reads returning zero, address wraparound and missing credits after release now guide candidate ranking. Check `final_checks.sites` for possible testbench failures. Verify the guard and runtime report before naming a stopping point.
+
+For a plain text log without event or chain maps, use unfiltered `trace_events(tail=true)`. When available, `capture_review.sampled_cdc` separates writes, blocked read samples and acceptance. Use `event="@fields"` in `transaction_chain(self_check=[...])` for unlabeled key=value rows. Inspect `numeric_diff` for unequal unsigned values and differing bits. See the [three-row example and limits](GUIDE.md#sampled-cdc).
+
 ## Version 0.26.0
 
 Chinese symptom ranking distinguishes failure clauses from short healthy observations. File-specific probes narrow common names before sampling. Pass the returned `search_id` when paging a project-wide `search_file`. Inspect `confidence` and `scan.confidence` for uncertain log endings or weak time fields, and `reset_suppressed_*` for same-edge events masked by reset. Format 7 indexes remain usable. Refresh to enable page validation. Old transaction snapshots will be rebuilt. See the [skill](skills/rtl-lens/SKILL.md) and [reproduction notes](VALIDATION.md).

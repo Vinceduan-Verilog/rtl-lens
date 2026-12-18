@@ -3,6 +3,7 @@
 import sqlite3
 from copy import deepcopy
 
+from numeric_evidence import numeric_diff
 from transaction_assertions import report as assertion_report
 from transaction_chain import chain
 from transaction_edges import enrich, standalone
@@ -56,6 +57,26 @@ def _source_room(out):
     core["proof"].pop("events", None)
     core.update(raw_omitted=True, truncated=True)
     return min(4000, 13900 - _size(core) - _CONTROL_COST)
+
+
+def _claim_differences(out):
+    """Use spare bytes only. Never displace a verdict, clock evidence or timeline."""
+    room = None
+    for name, result in out["proof"]["claims"].items():
+        if result["status"] != "contradicted" or not name.endswith(
+            ("_data", "_addr", "_slot", "_id", "_stream")
+        ):
+            continue
+        diff = numeric_diff(result["expected"], result["observed"])
+        if diff is None:
+            continue
+        if room is None:
+            room = 13900 - _size(out)
+        cost = len(',"numeric_diff":') + _size(diff)
+        if cost <= room:
+            result["numeric_diff"] = diff
+            room -= cost
+    return out
 
 
 def verified_chain(
@@ -115,7 +136,7 @@ def verified_chain(
                     view.pop(name)
                 view.setdefault("omitted", []).append(name)
                 view["truncated"] = True
-        return view
+        return _claim_differences(view)
     out["completeness"] = coverage(out, out["proof"])
     out["assertions"] = assertions
     if reader is not None and out.get("clock_crossing", {}).get("anchored"):
@@ -140,7 +161,7 @@ def verified_chain(
             out.pop(field)
             out.setdefault("omitted", []).append(field)
             out["truncated"] = True
-    return out
+    return _claim_differences(out)
 
 
 def _select(record, *keys):

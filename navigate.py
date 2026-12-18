@@ -586,6 +586,7 @@ class Reader:
             result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
         if result["freshness"]["status"] == "stale":
             result.pop("width_hint", None)
+            result.pop("final_checks", None)
             result.pop("cycle_hint", None)
             result.pop("cycle_context", None)
             result.pop("fault_hint", None)

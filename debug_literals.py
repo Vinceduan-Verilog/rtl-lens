@@ -49,11 +49,11 @@ def _read(reader, row, n):
     return data
 
 
-def anchors(reader, symptom, hints, file, coverage, topics=()):
+def anchors(reader, symptom, hints, file, coverage, topics=(), checkers=None):
     """Prefer exact numeric clues, then test stimuli near the selected literals."""
     nums = values(symptom)
     decimal = list(dict.fromkeys(DECIMAL.findall(symptom)))[:5]
-    if not nums and not decimal and not topics:
+    if not nums and not decimal and not topics and not (checkers and checkers.active):
         return []
     task_hits = []
     small = debug_stimulus.observations(symptom) if topics else set()
@@ -101,7 +101,9 @@ def anchors(reader, symptom, hints, file, coverage, topics=()):
             coverage["needs_refresh"] = True
             continue
         files += 1
-        if not nums and not decimal and b"task" not in raw:
+        if not nums and not decimal and b"task" not in raw and not (
+            checkers and checkers.active and checkers.possible(raw)
+        ):
             continue
         code = debug_stimulus.clean(raw)
         candidates = {}
@@ -120,6 +122,8 @@ def anchors(reader, symptom, hints, file, coverage, topics=()):
                     break
                 offset = raw.rfind(b"\n", 0, m.start()) + 1
                 candidates.setdefault(offset, {}).setdefault(tag, m.start())
+        if checkers:
+            checkers.collect(row["path"], raw, code, candidates)
         task_hits.extend(debug_stimulus.tasks(code, row["path"], topics, small, candidates))
         for offset, tokens in candidates.items():
             pos = next(iter(tokens.values()))

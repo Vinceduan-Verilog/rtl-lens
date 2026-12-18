@@ -1,10 +1,38 @@
-# RTL Lens 0.26.0 使用指南
+# RTL Lens 0.27.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.26.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.27.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="sampled-cdc"></a>
+
+### 0.27.0 区分数据出现、实际消费与测试失败
+
+**先看原始现象。** 例如 `debug_start(symptom="接口没有总线报错，寄存器读回全零")`。保留触发条件、期望值和实际值，推测的信号名另放在 `terms`。寄存器读零要对照写使能与读选择，跨页后地址回绕要查高位进位，归还后额度未恢复要查释放与计数更新。
+
+**找可能先失败的检查。** 未指定 `module` 时，`debug_start` 可从已读取的文件前缀中返回至多三处 `final_checks.sites`。用 `file` 可限定文件。对照 `line` 和可选的 `condition_line`，用 `snippet` 核实 `$fatal`、`$error`、`$stop` 或 UVM 报错的使能条件。先查实际握手时会触发的比较，再判断后续数据检查是否执行。排序、源码行序和同名文件行号都不能证明仿真停在哪一行。
+
+**核对运行记录。** `capture_review` 只针对未配置 `--event-map` 和 `--chain-map` 的普通文本日志。用无筛选的 `trace_events(tail=true)` 查询，不传 `terms`、`start`、`end` 或 `from_line`。日志不超过 256 KiB 时，不传 `file`、`module` 的 `debug_start` 和只传 `review=true` 的 `transaction_chain` 也可附带摘要。查看 `first_report_in_window`、`fatal_in_window` 和可能的 `provisional`。窗口里的首条报告不一定是全程首错，出现 FATAL 也需核对是否真正终止。返回空间不足时可省略摘要。
+
+以下是虚构的三行日志，末行也有换行。作为 `--capture` 附加后调用 `trace_events(tail=true)`。
+
+```text
+ns=4 scope=io.q edge=sys phase=pre valid=1 ready=1 wp=2 wdata=0x1c
+ns=7 scope=io.q edge=per phase=pre valid=1 ready=0 rp=2 rdata=28
+ns=9 scope=io.q edge=per phase=pre valid=1 ready=1 rp=2 rdata=28
+```
+
+`capture_review.sampled_cdc` 中 `write` 是 4 ns。7 ns 已看到数据，但 `ready=0`，列在 `not_consumed`。9 ns 才是 `consume`。这里 `basis` 为 `wp=rp`，还要结合 RTL 排除同槽复用。摘要只看本次扫描末尾至多 512 行，要求同一实例、不同具名时钟、沿前采样，并核对事务标签、槽号或同步指针变化。仅有相同数据无法确认身份。若为 `partial`，按 `gaps` 补证，不能把 `read_candidate` 当成消费。只扫描到文件尾部时至多给出部分线索，时间单位混用时不生成该路径。
+
+**核对数值。** 对无事件标签、没有 `event=` 列且列名唯一的纯键值文本行，在 `transaction_chain` 的 `self_check` 步骤中使用 `event="@fields"`。带标签的行和 JSONL 必须使用实际事件名。以下调用故意把第 3 行读值写错，只演示单行反例。
+
+```json
+{"self_check":[{"line":3,"time":"9","event":"@fields","role":"consume","fields":{"rdata":"0x18","valid":1,"ready":1}}]}
+```
+
+`issues[].numeric_diff` 给出期望 `0x18` 和实际 `28`（`0x1c`），`xor_hex` 为 `0x4`，`observed_only_bits` 为 `[2]`。最低位编号为 0。仅比较已知的无符号数，最多 256 位，支持十进制、`0x` 和 `0b`。大量差异位只列首尾样本，完整差异看异或值。数据、地址、槽号、ID 或流编号的 `claims` 遇到矛盾时也可在 `proof.claims` 对应项查看差异。字段缺失不能推出相等。[完整路径的提交方法](#transaction-checks)
 
 ### 0.26.0 从中文故障描述到可信证据
 
@@ -825,4 +853,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.26.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.27.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

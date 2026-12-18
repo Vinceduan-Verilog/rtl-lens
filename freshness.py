@@ -52,6 +52,8 @@ def evidence(reader, name, args, out, definition_paths):
             "scope": "Files scanned on this page (size and mtime).",
         }
     paths = dict(definition_paths)
+    for site in out.get("final_checks", {}).get("sites", ()):
+        paths[site["file"]] = None
     if out.get("fault_hint"):
         paths[out["fault_hint"]["file"]] = None
     if out.get("cycle_hint"):

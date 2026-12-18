@@ -103,10 +103,12 @@ def unique(values, n):
 
 
 def vocabulary(symptom, terms, log, aliases=()):
-    return _ranking_terms(debug_clues.focus(symptom), terms, log, aliases)[:3]
+    text = debug_clues.focus(symptom)
+    intent = debug_intent.parse(text)
+    return _ranking_terms(text, terms, log, aliases or intent.terms, intent)[:3]
 
 
-def _ranking_terms(text, terms, log, aliases):
+def _ranking_terms(text, terms, log, aliases, intent):
     """Use the same focused vocabulary for retrieval and local scoring."""
     cleaned = PRODUCT.sub(r"\1 *", text)
     categories = [
@@ -114,6 +116,10 @@ def _ranking_terms(text, terms, log, aliases):
         for key, (pattern, _, _) in RULES.items()
         if re.search(pattern, cleaned, re.I | re.ASCII)
     ]
+    if "read_zero" in intent.roles and "register" not in categories:
+        categories.insert(0, "register")
+    if not categories and "boundary" in intent.roles:
+        categories.append("data")
     explicit = unique([w.lower() for w in lex_sv.identifiers(terms) if IDENT.fullmatch(w)], 16)
     tokens = IDENT.findall(cleaned)
     mentioned = [v.lower() for v in tokens if len(v) > 2 and v.lower() not in STOP]
@@ -527,7 +533,7 @@ def investigate(
     intent = debug_intent.parse(focus_text)
     replica = debug_replica.parse(focus_text)
     aliases = (replica.terms if replica else []) + intent.terms
-    categories, hints, words, topics, roles = _ranking_terms(focus_text, terms, log, aliases)
+    categories, hints, words, topics, roles = _ranking_terms(focus_text, terms, log, aliases, intent)
     pins = unique([n for n in lex_sv.identifiers(terms) if IDENT.fullmatch(n)], 16)
     connections = bool(
         re.search(
@@ -548,12 +554,17 @@ def investigate(
         partial=True,
         boundary="Bounded candidates only. Unseen units, later code and unindexed files can change the diagnosis.",
     )
+    from failure_sites import Candidates
+
+    checkers = Candidates(symptom, focus_text, terms)
     sites = report_sites(reader, log, symptom, file, module, coverage)
     context = verification(reader, categories, hints, sites, file, module)
     # A file prefix is not a module scope. Never leak other scopes on a narrowed query.
     if not module:
         anchor_text = geometry["address"] + " " + symptom if geometry else symptom
-        sites += debug_literals.anchors(reader, anchor_text, hints.terms, file, coverage, topics)
+        sites += debug_literals.anchors(
+            reader, anchor_text, hints.terms, file, coverage, topics, checkers=checkers
+        )
     # Names known from the report or the agent deserve exact lookup even if
     # the first declaration page ends before them.
     labels = unique(IDENT.findall(terms) + IDENT.findall(focus_text), 48)
@@ -632,6 +643,26 @@ def investigate(
     focus = unique([s["file"] for s in sites + signals if s["file"] in options] + list(options), 4)
     sites += context
     checks = _checks(categories, log, sites, focus_text)
+    for role, instruction in (
+        (
+            "boundary",
+            "Compare full-width address arithmetic with sliced increments. Separate packet "
+            "acceptance, the stored cursor and the address handshake.",
+        ),
+        (
+            "read_zero",
+            "Compare the stored payload with its valid bit. Check the write guard, clock-domain "
+            "crossing, read capture and completed bus response separately.",
+        ),
+        (
+            "credit",
+            "Trace the class or owner stored with a queue entry through completion and release. "
+            "Check each occupancy counter and its arithmetic width.",
+        ),
+    ):
+        if role in intent.roles:
+            checks.insert(0, instruction)
+            break
     result = dict(
         categories=categories,
         signals=signals,
@@ -642,6 +673,8 @@ def investigate(
     )
     if log.get("first_error"):
         result["first_report_hint"] = log["first_error"]
+    if checkers.items:
+        result["final_checks"] = checkers.result()
     if geometry is not None:
         result["address_check"] = geometry
     if log["components"]:

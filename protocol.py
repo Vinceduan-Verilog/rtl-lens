@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import time
 
+import capture_review
 import wave_tools
 import workflows
 from navigate import Reader
@@ -115,7 +116,7 @@ TIME_WINDOW = {
 register(
     "trace_events",
     "Inspect the operator-attached capture. For mapped failures use transaction_chain(review=true) first. "
-    "Use tail=true to locate the last error, "
+    "Use unfiltered tail=true to see capture_review (reported failures and sampled CDC waits), "
     "then narrow by start/end or terms. Check confidence for unterminated rows and weak time fields. "
     "Log rows or VCD changes in file order, not snapshots. "
     "Use the recorded code with fault_trace, correlate data and IDs across captures, and "
@@ -207,6 +208,7 @@ register(
 register(
     "transaction_chain",
     "For any event log, verify your proposed path before reporting with self_check alone. "
+    "Resolve numeric_diff (bit 0 = LSB) before drawing conclusions. "
     "Use physical line numbers, original labels and fields from trace_events. "
     "For slot ownership assertions use monitor alone to generate SystemVerilog, then verify bindings in RTL. "
     "First call for mapped failures: review=true. Read the first anomaly, accepted owners, consumption, terminal control and software reads in order. "
@@ -284,7 +286,8 @@ register(
 register(
     "debug_start",
     "Start debugging without a known signal. Supply a symptom (Chinese/English) or short UVM/assertion log. "
-    "Keep observations in symptom and inferred terms separate. Optional address (decimal or 0x string), length_bytes and beat_bytes check alignment and 4 KiB boundaries. "
+    "Keep the original language in symptom and guesses in terms. Inspect final_checks for candidate stopping sites, "
+    "capture_review for observed reports and any sampled_cdc. Optional address (decimal or 0x string), length_bytes and beat_bytes check alignment and 4 KiB boundaries. "
     "Optional module or exact indexed file narrows the search. Reuse other_write_lines or other_binding_lines in snippet.also. "
     "Check cycle_hint for indexed updates. Check fault_hint for competing causes of a shared status. "
     "Use cycle_trace on stored data and fault_trace on the error code or flag. "
@@ -501,10 +504,15 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.26.0"}
+INFO = {"name": "rtl-lens", "version": "0.27.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
-    "Check freshness and coverage. Without a signal name start with debug_start(symptom). "
+    "Check freshness and coverage. Start with debug_start using the original symptom, "
+    "preserving Chinese text. Put inferred translations and guesses in terms. "
+    "For capture_review.sampled_cdc cite the write, visible-but-blocked samples and acceptance "
+    "with clock and time. Check source trigger, post-edge state and downstream consumer separately. "
+    "Resolve numeric_diff by checking differing bits. An unequal number is not a base conversion. "
+    "Read final_checks guard lines before naming the first testbench stop. "
     "Check the failing test and assignment guards. Compare offered, accepted and stored values at the first divergence. Cite file and line, separate runtime hypotheses "
     "from source evidence and give a distinguishing check. Optional prompts: diagnose, connectivity, uvm_connections. "
     "Check snippet.width_hint against live bits and the declared range. debug_checkpoint is advisory. "
@@ -749,12 +757,21 @@ def attach(reader, path, event_map=None, snapshot_dir=None, chain_map=None):
 
 
 def _observation(capture, name, args, project=None):
+    window = None
     if name in ("trace_events", "assertion_check") and "from_line" in args:
         from transaction_scan import events
 
         result = events(capture, assertion=name == "assertion_check", **args)
     elif name == "trace_events":
-        result = capture.query(**args)
+        if (
+            args.get("tail")
+            and not any(args.get(k) for k in ("terms", "start", "end"))
+            and capture_review.eligible(capture)
+        ):
+            window = capture_review.Window()
+            result = capture.query(visit=window.visit, **args)
+        else:
+            result = capture.query(**args)
     elif name == "transaction_trace":
         from transaction_trace import trace
 
@@ -812,6 +829,11 @@ def _observation(capture, name, args, project=None):
             "for each row. Compare identity and payload with link and value separately."
         )
     result["freshness"] = {"status": "stale" if stale else "verified", "checked": 1}
+    if not stale:
+        if window:
+            capture_review.attach(result, window.packet(result), MAX_BYTES)
+        elif name == "transaction_chain" and args == {"review": True}:
+            capture_review.attach(result, capture_review.preview(capture), MAX_BYTES)
     return result
 
 
@@ -889,6 +911,14 @@ def invoke(reader, name, args):
     if paged:
         out["page_limit"] = LIM["maximum"]
     while len(encode(out).encode("utf8")) > MAX_BYTES:
+        if "final_checks" in out:
+            sites = out["final_checks"]["sites"]
+            if len(sites) > 1:
+                sites.pop()
+                continue
+            if not any(k in out for k in ("fault_hint", "cycle_hint", "cycle_context")):
+                del out["final_checks"]
+                continue
         if "capture" in out:
             del out["capture"]
             continue
@@ -932,6 +962,14 @@ def invoke(reader, name, args):
                 out["next_offset"] = removed["offset"]
         elif "items" in out and "next_offset" in out:
             out["next_offset"] = args.get("offset", 0) + len(out["items"])
+    if (
+        name == "debug_start"
+        and "signals" in out
+        and not args.get("file")
+        and not args.get("module")
+        and out["freshness"]["status"] != "stale"
+    ):
+        capture_review.attach(out, capture_review.preview(capture), MAX_BYTES)
     if mapped:
         from transaction_guidance import attach_evidence
 

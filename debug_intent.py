@@ -25,6 +25,30 @@ _RESIDUAL = frozenset(_REST.split())
 _PACK = "data payload shift shifted merge joined align lane pack carry tail residual"
 _STRIDE = {"stride", "pitch", "step"}
 _LOCATION = {"base", "addr", "address", "src", "dst", "source", "dest", "cursor", "ptr"}
+_BOUNDARY = "addr address cursor page block next base offset carry step incr awaddr araddr"
+_ADDR_PARTS = _LOCATION | {"block", "page", "offset", "carry"}
+_QUALIFIER = {"valid", "vld", "validity", "present", "seen"}
+_DIAGNOSTIC = {"error", "err", "fault", "record", "detail", "cause", "exception", "status"}
+_ACCOUNT = "credit credits used free slot count occupancy balance available room"
+_RECORD = "record entry class kind tag queue fifo info completion meta type owner event cq"
+_RELEASE = {"dequeue", "pop", "retire", "consume", "release", "return", "ack", "take"}
+_CARRY = re.compile(
+    r"\{\s*([a-zA-Z_][\w$]*)\s*\[[^\[\]]{1,48}:[^\[\]]{1,48}\]\s*,"
+    r"\s*\(?\s*\1\s*\[[^\[\]]{1,48}:[^\[\]]{1,48}\]\s*\+(?![:=])"
+)
+_READ_ZERO = re.compile(
+    r"(?:读(?:到|回|出|取(?=结果|值)|(?=零))|返回|(?:全|均|总|都|一直)(?:为|是)?|只剩|实际)"
+    r"(?:的?值|结果|仍|却|总是|全部|全|均|都|为|是|了|[:：=\s]){0,6}"
+    r"(?:零|0x0+|0+)(?![\w']|\.\d|\s*个?字节)|"
+    r"\b(?:reads?|reading|returns?|returned|got|actual(?: value)?|all)"
+    r"(?:\s+(?:out|only|back|as|all|is|are|always)){0,5}[\s:=]+"
+    r"(?:zero(?:es|s)?|0x0+|0+)\b(?!\.\d|\s*(?:returns?|bytes?|bits?)\b)",
+    re.ASCII,
+)
+_EXPECTED_ZERO = re.compile(
+    r"(?:预期|期望|不得|本应|应该|不应|不能|禁止|应|expected|should|must|never|not)"
+    r"(?:[为是会能]|读取|结果|读回|返回|\s|to|be|read|return){0,6}$"
+)
 _DEPENDENCY = {"dependency", "dependencies", "deps", "older", "predecessor", "pending", "blocked"}
 _ISSUE = {"dispatch", "issue", "pop", "dequeue", "retire", "grant", "complete", "release"}
 _STATE = "state fsm phase ns cs"
@@ -164,6 +188,45 @@ def _action(text):
     return action
 
 
+def _transaction_roles(roles, text, has):
+    """Require context and symptom together. Constants remain report anchors only."""
+    if has(r"地址|游标|(?<![a-z])(?:[arw]*addr(?:ess)?|cursor)\b") and (
+        has(r"回绕|回卷|折返|进位|跨页|过页|越页|页尾|跨\s*\d+\s*k|wrap|carry|page boundary")
+        or (
+            has(r"[读写]地址|(?:read|write) addr|a[wr]addr\b")
+            and has(
+                r"(?:落在|落到|跳到|本应|预期|期望|实际|expected|instead of)"
+                r"(?:为|是|值|地址|[:：= ]){0,6}0x[0-9a-f]+"
+            )
+            and len(set(re.findall(r"0x[0-9a-f]+", text))) >= 2
+            and not has(r"寄存器|回读|读回|\b(?:register|csr|readback)\b")
+        )
+    ):
+        roles["boundary"] = _BOUNDARY
+    report = has(
+        r"寄存器|状态字|读回|回读|(?:错误|故障|异常)(?:详情|信息|码|记录|状态)|"
+        r"\b(?:registers?|csr|readback|(?:fault|error|exception)[ -](?:record|detail|code|status)s?)\b"
+    )
+    if report and any(
+        not _EXPECTED_ZERO.search(text[max(0, m.start() - 26) : m.start()])
+        for m in _READ_ZERO.finditer(text)
+    ):
+        roles["read_zero"] = "valid vld record rdata prdata data status entry register"
+        if has(r"错误|故障|异常|error|fault|exception"):
+            roles["diagnostic"] = "fault err error detail cause"
+    accounting = has(r"信用|额度|配额|可用(?:数量|槽|空间)|credit|capacity|quota|free slots?")
+    drained = has(
+        r"出队|归还|取走|释放|取空|排空|弹出|收回|回收|"
+        r"\b(?:drain|popp?|retir|consum|releas|dequeue|return)\w*|read(?:ing)? all"
+    )
+    deficit = accounting and has(r"异常|不足|不对|错误|偏[高低大小]|错位|少一|wrong|underflow")
+    if deficit or (accounting and drained) or (
+        drained and has(r"队列|queue|fifo") and has(r"期望|实际|读回|回读|错|expected|readback|mismatch")
+    ):
+        roles["credit"] = _ACCOUNT
+        roles["entry"] = _RECORD
+
+
 def parse(symptom):
     """Resolve bilingual cues once per request. Weak qualifiers need a context."""
     text = symptom[:4096].lower()
@@ -172,6 +235,8 @@ def parse(symptom):
     def has(pattern):
         # HDL words can touch a Chinese verb without a separating space.
         return bool(re.search(pattern, text, re.ASCII))
+
+    _transaction_roles(roles, text, has)
 
     timer = has(r"定时器|定时中断|计时|看门狗|倒数|\b(?:timer|watchdog|countdown|prescaler)\b")
     action = _action(text) or ("down" if has(r"倒计|倒数") else "")
@@ -368,6 +433,8 @@ class Intent:
 
         if "count" in roles or "pointer" in roles or "rotate" in roles:
             self._progress(name, dst, expr, guard, offer)
+        if ("boundary" in roles or "read_zero" in roles or "credit" in roles) and '"' not in expr:
+            self._transaction(dst, expr, guard, event, offer)
         if "irq" in roles and dst & roles["irq"]:
             gate = _gates(guard)
             src = _fields(expr)
@@ -446,6 +513,44 @@ class Intent:
                     "guarded mask clear on same name",
                 )
         return best
+
+    def _transaction(self, dst, expr, guard, event, offer):
+        roles = self.roles
+        src = _fields(expr)
+        if "boundary" in roles and (
+            (dst | src) & _ADDR_PARTS
+            or any(w.endswith("addr") for w in dst | src)
+        ):
+            if "+" in expr and _CARRY.search(expr):
+                offer(90, "incremented slice under unchanged high bits; check carry")
+            elif _SLICE.search(expr) and re.search(r"\]\s*\+(?![:=])", expr):
+                offer(55, "address slice arithmetic; check width")
+            elif (dst | src) & _LOCATION and (("+" in expr) or (event and guard and src)):
+                offer(38, "address step or capture")
+        if "read_zero" in roles:
+            diagnostic = "diagnostic" in roles
+            valid = bool(dst & _QUALIFIER)
+            if valid and event and guard and not _ZERO.fullmatch(expr):
+                points = 42 + 12 * bool(_INDEX.search(expr))
+                points += 24 * bool(dst & _DIAGNOSTIC) * diagnostic
+                points += 16 * bool(src & {"irq", "intr", "mask", "enable", "en"})
+                offer(points, "guarded eligibility update; compare with payload capture")
+            if dst & roles["read_zero"] and (src or "?" in expr):
+                select = "?" in expr or _fields(guard) & _QUALIFIER
+                if select or (event and _INDEX.search(expr)):
+                    offer(38 + 20 * bool(select), "readback selection or capture")
+        if "credit" in roles:
+            gate = _gates(guard)
+            if dst & roles["credit"]:
+                if "-" in expr and gate & _RELEASE:
+                    offer(60 + 14 * bool(_INDEX.search(guard)), "guarded resource release")
+                elif "-" in expr or "+" in expr:
+                    offer(34, "occupancy or availability arithmetic")
+            if dst & roles["entry"] and event and guard and src & roles["entry"]:
+                packed = "{" in expr and _joined(expr)
+                points = 30 + 26 * packed + 18 * bool(_INDEX.search(expr))
+                points += 18 * bool(gate & (_DONE | _ACCEPT | _RELEASE))
+                offer(points, "guarded entry metadata; verify owner at release")
 
     @staticmethod
     def _packing(dst, expr, offer):

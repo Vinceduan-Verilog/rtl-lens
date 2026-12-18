@@ -4,15 +4,16 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+
 PACKAGE_DATA = {
     "native/fsdb/build.sh",
     "native/fsdb/reader.cpp",
@@ -109,23 +110,33 @@ def build(folder, commit, version, full):
 
 
 def main():
+    # The entry point runs with -I and cannot rely on the current directory.
+    sys.path.insert(0, str(ROOT))
+    from dev.retention import prepare_directory, publish
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="New or empty artifact folder")
     parser.add_argument("--all", action="store_true", help="Also run all tests from the archive")
+    parser.add_argument(
+        "--publish-dir",
+        type=Path,
+        help="Local distribution folder. Verify packages and retain two releases there.",
+    )
     args = parser.parse_args()
     commit = git("rev-parse", "HEAD")
     if git("status", "--porcelain", "--untracked-files=all"):
         parser.error("Commit or isolate pending changes before building from HEAD")
     version = re.search(
-        r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', git("show", commit + ":pyproject.toml"), re.M
+        r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$',
+        git("show", commit + ":pyproject.toml"),
+        re.MULTILINE,
     )[1]
     tag = "v" + version
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != tag:
         parser.error("Tag and project version differ")
     if tag in git("tag", "--list", tag).splitlines() and git("rev-list", "-1", tag) != commit:
         parser.error("This version is already tagged at a different commit")
-    dest = args.out.resolve()
-    dest.mkdir(parents=True, exist_ok=True)
+    dest = prepare_directory(args.out)
     if any(dest.iterdir()):
         parser.error("Choose an empty output folder")
     with TemporaryDirectory(prefix="rtl-release-") as temp:
@@ -138,10 +149,15 @@ def main():
             (dest / (artifact.name + ".sha256")).write_bytes(
                 f"{digest}  {artifact.name}\n".encode("ascii")
             )
-            report["artifacts"].append(dict(path=artifact.name, sha256=digest, bytes=len(data)))
+            report["artifacts"].append(
+                {"path": artifact.name, "sha256": digest, "bytes": len(data)}
+            )
         text = json.dumps(report, indent=2)
         (dest / "release.json").write_bytes((text + "\n").encode("ascii"))
-        print(text)
+        if args.publish_dir:
+            removed = publish(dest, args.publish_dir, version)
+            report["publication"] = {"retention_limit": 2, "removed": removed}
+        print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

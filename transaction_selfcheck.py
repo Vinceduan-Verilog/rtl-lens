@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from evidence import _FIELD, _instant
+from numeric_evidence import numeric_diff
 from sample_check import _number
 from transaction_trace import (
     _LABEL,
@@ -19,7 +20,9 @@ from transaction_trace import (
 _ROLES = ["source", "step", "consume", "sync", "terminal"]
 _TAG = re.compile(r"[A-Za-z_][A-Za-z0-9_.:/-]{0,63}")
 _BARRIER = re.compile(r"\b(?:reset|flush)\b", re.IGNORECASE)
-_METADATA = {"domain", "clock", "clk", "sample", "event", "valid", "ready", "fire"}
+_FIELDS_ONLY = "@fields"
+_METADATA = {"domain", "clock", "clk", "edge", "sample", "phase", "event", "valid", "ready", "fire"}
+_POLARITY = {"posedge", "negedge", "rising", "falling", "rise", "fall", "pos", "neg"}
 _PAIRS = {
     "type": "object",
     "minProperties": 1,
@@ -33,7 +36,11 @@ _STEP = {
     "properties": {
         "line": {"type": "integer", "minimum": 1, "maximum": _MAX_INTEGER},
         "time": {"type": ["string", "integer"], "maxLength": 51, "minimum": 0},
-        "event": {"type": "string", "maxLength": 80},
+        "event": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Literal event, or @fields only for unlabeled key=value text rows.",
+        },
         "role": {"type": "string", "enum": _ROLES},
         "clock": {"type": "string", "maxLength": 64},
         "sample": {"type": "string", "enum": ["pre", "post"]},
@@ -41,7 +48,7 @@ _STEP = {
             "type": "object",
             "minProperties": 1,
             "maxProperties": 16,
-            "additionalProperties": {"type": ["string", "integer", "boolean"], "maxLength": 80},
+            "additionalProperties": {"type": ["string", "integer", "boolean"], "maxLength": 258},
         },
         "link": _PAIRS,
         "value": _PAIRS,
@@ -54,10 +61,14 @@ SELF_CHECK_SCHEMA = {
     "items": _STEP,
     "description": (
         "Use alone. Propose physical samples in order from source through consume to terminal. "
-        "Use raw event and fields (unsigned, tags, mask[slot]), decimal time, optional clock "
-        "(domain/clock/clk) and sample (pre/post). After the first row compare identity and "
+        "Use raw event and fields (unsigned decimal, 0x, 0b up to 256 bits, tags, mask[slot]), "
+        "decimal time, optional clock (domain/clock/clk or named edge) and sample (sample/phase "
+        "pre/post). Use event='@fields' for pure key=value log lines with no label. "
+        "After the first row compare identity and "
         'payload separately: "link":{"id":"tag"},"value":{"data":"word"} maps previous to '
-        "current fields. Omit unsupported links for gap feedback. Does not prove causality."
+        "current fields. Omit unsupported links for gap feedback. Check numeric_diff for "
+        "unequal unsigned values after conversion. Bit positions are zero-based from LSB. "
+        "Does not prove causality."
     ),
 }
 
@@ -94,8 +105,10 @@ def validate_self_check(steps):
             and _instant(time) is not None
         ):
             raise ValueError(where + " needs decimal time in capture units")
-        if not isinstance(step["event"], str) or not _LABEL.fullmatch(step["event"]):
-            raise ValueError(where + " needs a literal event label")
+        if not isinstance(step["event"], str) or not (
+            step["event"] == _FIELDS_ONLY or _LABEL.fullmatch(step["event"])
+        ):
+            raise ValueError(where + " needs a literal event label or @fields")
         if step["role"] not in _ROLES or step.get("sample", "pre") not in ("pre", "post"):
             raise ValueError(where + " needs a valid role and optional pre/post sample")
         if "clock" in step and not isinstance(_literal(step["clock"]), str):
@@ -115,8 +128,6 @@ def validate_self_check(steps):
                         not isinstance(key, str)
                         or not _VALUE.fullmatch(key)
                         or key[0].isdigit()
-                        or isinstance(v, str)
-                        and len(v) > 80
                         or _literal(v) is None
                     ):
                         raise ValueError(
@@ -210,7 +221,66 @@ def _read(capture, lines, issue):
         "truncated": cut,
         "time_unit": unit or "",
     }
-    return rows, window
+    return rows, window, boundary
+
+
+def _fields_only(text):
+    """Do not mistake a phase, a prose token or a repeated column for an event."""
+    fields = {}
+    for word in text.split():
+        key, _, value = word.partition("=")
+        if (
+            not value
+            or "=" in value
+            or key in fields
+            or key.lower() == "event"
+            or not re.fullmatch(_NAME, key)
+        ):
+            return {}
+        fields[key] = value
+    return fields
+
+
+def _sample(step, text, is_json, issue):
+    line = step["line"]
+    if step["event"] == _FIELDS_ONLY:
+        fields = {} if is_json else _fields_only(text)
+        if not fields:
+            issue(line, "Use @fields only for unlabeled key=value text with unique columns.")
+        return fields
+    # A proposed token hidden in prose cannot establish an event.
+    labels = {w for w in text.split() if "=" not in w and not w.startswith("@")}
+    try:
+        event, fields = _decode(text, is_json, labels or {step["event"]})
+    except (ValueError, RecursionError):
+        event, fields = None, {}
+    if not event or not _LABEL.fullmatch(event):
+        issue(
+            line,
+            "Missing/ambiguous label or duplicate field. Check raw event= and columns. "
+            "Use @fields only for unlabeled key=value text.",
+        )
+        return {}
+    if event != step["event"]:
+        issue(line, "Event differs. Observed " + event, True)
+        return {}
+    return fields
+
+
+def _clock(fields):
+    names = [_literal(fields[k]) for k in ("domain", "clock", "clk") if k in fields]
+    edge = _literal(fields.get("edge"))
+    if isinstance(edge, str) and edge.lower() not in _POLARITY:
+        names.append(edge)
+    return names[0] if len(set(names)) == 1 and isinstance(names[0], str) else None
+
+
+def _phase(fields):
+    sample = fields.get("sample")
+    alias = fields.get("phase")
+    if alias in ("pre", "post"):
+        return alias if "sample" not in fields or sample == alias else None
+    return sample if sample in ("pre", "post") else None
 
 
 def _observe(step, row, is_json, issue):
@@ -226,45 +296,42 @@ def _observe(step, row, is_json, issue):
         issue(line, "Missing timestamp. Supply a sampled edge.")
     elif tick != _instant(str(step["time"])):
         issue(line, "Time differs. Observed " + row["time"], True)
-    text = row["text"]
-    # Consider every bare label so a proposed token hidden in prose cannot match.
-    labels = {w for w in text.split() if "=" not in w and not w.startswith("@")}
-    try:
-        event, fields = _decode(text, is_json, labels or {step["event"]})
-    except (ValueError, RecursionError):
-        event, fields = None, {}
-    if not event or not _LABEL.fullmatch(event):
-        issue(line, "Missing/ambiguous label or duplicate field. Check raw event= and columns.")
+    fields = _sample(step, row["text"], is_json, issue)
+    if not fields:
         return {}, tick, None, None
-    if event != step["event"]:
-        issue(line, "Event differs. Observed " + event, True)
-        return {}, tick, None, None
-    names = [_literal(fields[k]) for k in ("domain", "clock", "clk") if k in fields]
-    clock = names[0] if len(set(names)) == 1 and isinstance(names[0], str) else None
+    clock = _clock(fields)
     if not clock:
-        issue(line, "Record one clock name as domain, clock or clk.")
+        issue(line, "Record one unambiguous clock name as domain, clock, clk or edge.")
     elif step.get("clock", clock) != clock:
         issue(line, "Clock differs. Observed " + clock, True)
-    phase = fields.get("sample")
-    if phase not in ("pre", "post"):
-        phase = None
-        if "sample" in step or "sample" in fields:
+    phase = _phase(fields)
+    if phase is None:
+        if "sample" in step or "sample" in fields or "phase" in fields:
             issue(line, "Missing/unknown sample phase. Check pre/post instrumentation.")
     elif step.get("sample", phase) != phase:
         issue(line, "Sample phase differs. Observed " + phase, True)
     for name, expected in step["fields"].items():
+        bit = None
         if "[" in name:
-            actual = _resolve(_reference(name), fields)
+            ref = _reference(name)
+            actual = _resolve(ref, fields)
+            bit = ref[1] if isinstance(ref[1], int) else _number(fields.get(ref[1]))
         else:
             actual = _literal(fields.get(name))
         if actual is None:
             issue(line, "Missing or unknown field " + name)
         elif actual != _literal(expected):
-            issue(line, f"{name} differs. Observed {actual}", True)
+            issue(
+                line,
+                f"{name} differs. Observed {actual}",
+                True,
+                compare=(expected, actual),
+                source_bit=bit,
+            )
     return fields, tick, clock, phase
 
 
-def _handoff(step, previous, current, issue):
+def _handoff(step, previous, current, issue, previous_line):
     line = step["line"]
     before, first, source, start = previous
     after, last, dest, end = current
@@ -297,7 +364,13 @@ def _handoff(step, previous, current, issue):
             if a is None or b is None:
                 issue(line, pair + " missing or unknown. Check both samples.")
             elif a != b:
-                issue(line, f"{pair} differs ({a} vs {b}).", True)
+                issue(
+                    line,
+                    f"{pair} differs ({a} vs {b}).",
+                    True,
+                    compare=(a, b),
+                    origin=previous_line,
+                )
 
 
 def _stage(step, fields, rules, event_rules, known, issue):
@@ -322,7 +395,7 @@ def _stage(step, fields, rules, event_rules, known, issue):
             issue(
                 line, "No enabled event-map action. Verify the transfer gate and presence fields."
             )
-    if consume and fields.get("sample") == "post":
+    if consume and (fields.get("sample") == "post" or fields.get("phase") == "post"):
         issue(line, "Post-NBA levels cannot establish acceptance. Check the pre-edge handshake.")
         return None
     if consume:
@@ -354,9 +427,40 @@ def _stage(step, fields, rules, event_rules, known, issue):
             if val is None:
                 issue(line, "Check missing/unknown mapped " + name + " field " + ref)
                 enabled = False
-            elif known.setdefault(name, val) != val:
-                issue(line, "Mapped " + name + " differs from the earlier stage.", True)
+            else:
+                earlier, origin = known.setdefault(name, (val, line))
+                if earlier != val:
+                    issue(
+                        line,
+                        "Mapped " + name + " differs from the earlier stage.",
+                        True,
+                        compare=(earlier, val),
+                        origin=origin,
+                    )
         return role if enabled else None
+
+
+def _explain(item, unbound, boundary):
+    """Decorate only visible, unambiguous samples. Never compare through a barrier."""
+    line = item["line"]
+    pair = item.pop("_comparison", None)
+    if pair is None or line in unbound:
+        return
+    values, origin, source_bit = pair
+    if origin is not None and (
+        origin in unbound or origin >= line or (boundary is not None and line >= boundary)
+    ):
+        return
+    diff = numeric_diff(*values)
+    if diff:
+        if origin is not None:
+            diff["expected_from_line"] = origin
+        if source_bit is not None:
+            diff["selected_source_bit"] = source_bit
+        item["numeric_diff"] = diff
+        item["detail"] = (
+            item["detail"].rstrip(".") + ". Unequal unsigned values after base conversion."
+        )
 
 
 def self_check(capture, steps):
@@ -366,13 +470,17 @@ def self_check(capture, steps):
     if fmt not in ("log", "jsonl"):
         raise ValueError("Use sampled logs or JSONL. VCD changes cannot establish sampled edges.")
     issues, timeline = [], []
+    unbound = set()
 
-    def issue(line, detail, conflict=False):
+    def issue(line, detail, conflict=False, *, compare=None, origin=None, source_bit=None):
         status = "contradicted" if conflict else "unknown"
-        issues.append({"line": line, "status": status, "detail": detail})
+        item = {"line": line, "status": status, "detail": detail}
+        if compare is not None:
+            item["_comparison"] = compare, origin, source_bit
+        issues.append(item)
 
     try:
-        rows, window = _read(capture, {s["line"] for s in steps}, issue)
+        rows, window, boundary = _read(capture, {s["line"] for s in steps}, issue)
     except OSError:
         return {
             "status": "stale",
@@ -404,13 +512,24 @@ def self_check(capture, steps):
             issue(line, "Only the first row can be source and only the last can be terminal.")
         if line <= previous_line:
             issue(line, "Use distinct sampled rows in physical order.", True)
-        previous_line = line
         row = rows.get(line)
         current = _observe(step, row, fmt == "jsonl", issue)
+        fields, tick, clock, phase = current
+        if (
+            not fields
+            or line <= previous_line
+            or tick != _instant(str(step["time"]))
+            or step.get("clock", clock) != clock
+            or step.get("sample", phase) != phase
+            or (clock is None and fields.keys() & {"domain", "clock", "clk", "edge"})
+            or (phase is None and fields.keys() & {"sample", "phase"})
+        ):
+            unbound.add(line)
         if previous is not None:
-            _handoff(step, previous, current, issue)
+            _handoff(step, previous, current, issue, previous_line)
+        previous_line = line
         previous = current
-        stage = _stage(step, current[0], rules, event_rules, known, issue)
+        stage = _stage(step, fields, rules, event_rules, known, issue)
         if stage:
             if (
                 stage == "consume"
@@ -421,10 +540,10 @@ def self_check(capture, steps):
                 issue(line, "Mapped order must follow consume, transform, report.", True)
             mapped.add(stage)
         point = {"line": line, "role": step["role"], "time": row["time"] if row else None}
-        if current[2]:
-            point["clock"] = current[2]
-        if current[3]:
-            point["sample"] = current[3]
+        if clock:
+            point["clock"] = clock
+        if phase:
+            point["sample"] = phase
         timeline.append(point)
     missing.extend("mapped_" + r for r in sorted({r for r, _ in rules.values()} - mapped))
     if not capture.fresh():
@@ -460,6 +579,7 @@ def self_check(capture, steps):
         ),
     }
     for item in issues[:24]:
+        _explain(item, unbound, boundary)
         out["issues"].append(item)
         if _size(out) > 13400:
             out["issues"].pop()

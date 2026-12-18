@@ -1,6 +1,15 @@
-# RTL Lens 0.26.0 测试与复现
+# RTL Lens 0.27.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.27.0 跨时钟观测、数值复核与最终检查点
+
+用 `python3 -I -B -X utf8 selftest.py --all` 运行全套测试。可在仓库根目录用 `python3 -B -m unittest discover -s tests -p test_sampled_cdc.py` 只复查跨时钟观测，替换文件名可复查其他模块。
+
+- `test_sampled_cdc.py` 覆盖可见但为空、背压、复位、重复事务、方向不明和无可靠行号的尾窗。遇到未知事务号、同一行两个方向的指针或不完整记录，不应仅凭载荷相同就认定消费。
+- `test_capture_review.py` 检查日志中的报告、下一行的 Icarus 时间和作用域、UVM 汇总计数、静态检查候选、过期输入和返回预算。静态检查只说明源码中存在该分支。
+- `test_numeric_evidence.py` 检查无标签字段、进制等值、位选、宽值、时钟与采样阶段。位差只解释已经可信的不等比较。
+- `test_zh27.py` 覆盖地址跨界、记录读零、额度回收及容易误导的正常描述。固定开发样例用于复现排序变化，不能推算未知工程上的准确率。
 
 ## 0.26.0 候选排序、检索和日志可信度
 
@@ -34,7 +43,11 @@ python3 -I -B dev/fsdb/mock/check.py
 
 ### 发布复核
 
-从干净 Git 仓库运行 `python3 -I -B -X utf8 dev/release.py --out dist --all`。输出目录须为空，开发机需有 Git、pip 和支持 wheel 的 setuptools。脚本用 `git archive` 从 HEAD 生成 ZIP，保留提交号，解压后运行测试，离线构建和安装 wheel 并比对包内源码及配套文档。`release.json` 记录提交与散列。运行服务仍然只需 Python 标准库。CI 的 SDK 为测试替身，发布前应单独核对 Linux 真实 SDK。
+本地每次发版都使用 `python3 -I -B -X utf8 dev/release.py --out dist --all --publish-dir ..`。这里以仓库的上一级为发布目录，请按实际位置指定固定的本地目录，串行发布。`--out` 是独立的空暂存目录。开发机需有 Git、pip 和支持 wheel 的 setuptools。脚本从干净的 HEAD 生成 ZIP，保留提交号，解压后运行测试，离线构建和安装 wheel 并比对包内源码及配套文档。`release.json` 记录提交与散列。
+
+每次发布自动保留最新和上一个版本。脚本先核验这两代包的 SHA-256 与归档内容，再清理发布目录顶层更早的 `rtl-lens-X.Y.Z-offline.zip`、`rtl_lens-X.Y.Z-py3-none-any.whl` 及对应的 `.sha256`。不会递归清理、改动 Git 历史或删除评测记录。遇到同名冲突、较新版本包、异常链接或校验失败时停止。仅构建或 CI 验证时省略 `--publish-dir`，不会清理发布目录。`test_retention.py` 用临时目录覆盖失败重试和跨版本保留。
+
+运行服务仍然只需 Python 标准库。CI 的 SDK 为测试替身，发布前应单独核对 Linux 真实 SDK。
 
 ## 0.25.0 采样、数组发现与恢复
 
