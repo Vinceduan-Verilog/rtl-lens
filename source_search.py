@@ -1,5 +1,6 @@
 """Bounded literal search on one indexed source or a page of HDL files."""
 
+import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -221,7 +222,8 @@ def _scan(
 
 
 def search(
-    reader, file=None, text="", line=1, whole_word=False, limit=12, contains="", offset=0, context=0
+    reader, file=None, text="", line=1, whole_word=False, limit=12, contains="", offset=0, context=0,
+    search_id=None,
 ):
     """One excerpt per line. Project cursors count filtered files and source lines."""
     terms = text if isinstance(text, list) else [text]
@@ -241,7 +243,28 @@ def search(
     if type(context) is not int or not 0 <= context <= 6:
         raise ValueError("Expected context in 0..6")
     if file is None:
-        return _project(reader, text, line, whole_word, limit, contains, offset, context)
+        generation = reader.db.execute(
+            "SELECT v FROM meta WHERE k='search_generation'"
+        ).fetchone()
+        key = None
+        if generation:
+            # Bind an ordinal to the generation and selection, not to page size or context.
+            selection = json.dumps([generation[0], terms, contains, whole_word])
+            key = hashlib.sha256(selection.encode("ascii")).hexdigest()[:32]
+        if search_id is not None and (key is None or search_id != key):
+            raise ValueError(
+                "Index or search filters changed. Restart without search_id, offset or line."
+            )
+        out = _project(reader, text, line, whole_word, limit, contains, offset, context)
+        if key:
+            out["search_id"] = key
+            if (offset or line > 1) and search_id is None:
+                out["coverage"] += " No search_id supplied. Cannot verify the previous page."
+        else:
+            out["coverage"] += " Refresh this legacy index to enable search_id checks."
+        return out
+    if search_id is not None:
+        raise ValueError("search_id applies only to project search. Omit file.")
     if offset or contains:
         raise ValueError("Omit file when using contains or offset")
     return _single(reader, file, text, line, whole_word, limit, BUDGET, context)

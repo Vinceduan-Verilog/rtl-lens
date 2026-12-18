@@ -538,6 +538,13 @@ def _prepare_index(db, root, profile, focus):
         "WHEN NEW.k IN ('built_utc','focused_utc') BEGIN "
         "DELETE FROM meta WHERE k='unresolved_instances' OR (k='coverage' AND NEW.k='built_utc'); END"
     )
+    # Rotate even for two builds in the same second. Older format-7 writers
+    # publish these keys too, so they cannot silently reuse a cursor.
+    db.execute(
+        "CREATE TRIGGER IF NOT EXISTS search_generation AFTER INSERT ON meta "
+        "WHEN NEW.k IN ('built_utc','focused_utc') BEGIN "
+        "INSERT OR REPLACE INTO meta VALUES('search_generation',lower(hex(randomblob(16)))); END"
+    )
     identity = [("root", str(root)), ("schema", SCHEMA)]
     if profile:
         identity.append(("profile", profile))
