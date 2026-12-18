@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import time
 
+import answer_review
 import capture_review
 import wave_tools
 import workflows
@@ -207,7 +208,9 @@ register(
 )
 register(
     "transaction_chain",
-    "For any event log, verify your proposed path before reporting with self_check alone. "
+    "Before answering call answer_review alone with draft (short numeric claims), lines and "
+    "consume_lines. Check missing samples and correct contradictions. For rigorous path checks "
+    "use self_check alone. "
     "Resolve numeric_diff (bit 0 = LSB) before drawing conclusions. "
     "Use physical line numbers, original labels and fields from trace_events. "
     "For slot ownership assertions use monitor alone to generate SystemVerilog, then verify bindings in RTL. "
@@ -233,6 +236,7 @@ register(
             "type": "boolean",
             "description": "Check the entire scanned ledger by owner and beat. Use alone or with segments/cursor.",
         },
+        answer_review=answer_review.SCHEMA,
         self_check=SELF_CHECK_SCHEMA,
         monitor=MONITOR_SCHEMA,
         clock_line={
@@ -504,11 +508,14 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.27.0"}
+INFO = {"name": "rtl-lens", "version": "0.28.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Start with debug_start using the original symptom, "
     "preserving Chinese text. Put inferred translations and guesses in terms. "
+    "Before the final answer for a sampled log, call transaction_chain(answer_review="
+    "{draft,lines,consume_lines}) with your proposed numbers and physical log lines, "
+    "then correct conflicts. Cite missing evidence or explicitly mark it unknown. "
     "For capture_review.sampled_cdc cite the write, visible-but-blocked samples and acceptance "
     "with clock and time. Check source trigger, post-edge state and downstream consumer separately. "
     "Resolve numeric_diff by checking differing bits. An unequal number is not a base conversion. "
@@ -550,6 +557,11 @@ def validate(name, args, managed=False, observed=False):
         raise ValueError("Expected a known tool and a JSON object")
     if name == "transaction_trace" and "cursor" in args and set(args) - {"cursor", "segments"}:
         raise ValueError("Use cursor with segments only. The initial filters are retained.")
+    if name == "transaction_chain" and "answer_review" in args:
+        if len(args) != 1:
+            raise ValueError("Use answer_review alone, without filters or other modes.")
+        answer_review.validate(args["answer_review"])
+        return
     if name == "transaction_chain" and ("monitor" in args or "self_check" in args):
         if len(args) != 1:
             raise ValueError("Use monitor or self_check alone, without filters or cursors.")
@@ -790,10 +802,13 @@ def _observation(capture, name, args, project=None):
             "monitor": emit_monitor(args["monitor"]),
             "freshness": {"status": "unchecked", "checked": 0},
         }
+    elif name == "transaction_chain" and "answer_review" in args:
+        result = answer_review.review(capture, args["answer_review"])
     elif name == "transaction_chain" and "self_check" in args:
         from transaction_selfcheck import self_check
 
         result = self_check(capture, args["self_check"])
+        answer_review.supplement(capture, args["self_check"], result, MAX_BYTES)
     elif name == "transaction_chain":
         from transaction_guidance import verified_chain
 
@@ -903,7 +918,8 @@ def invoke(reader, name, args):
             out["capture"]["next"] += (
                 " Check the proposed source, actual consumption and terminal observations with "
                 "transaction_chain(self_check=[...]) using raw line numbers and fields. "
-                "For ledger events use transaction_at(time=...) or transaction_trace."
+                "Before answering, run transaction_chain(answer_review={draft,lines,consume_lines}) "
+                "with short numeric sentences. For ledger events use transaction_at(time=...) or transaction_trace."
             )
             if hasattr(capture, "event_rules"):
                 out["capture"]["event_map"] = "configured"

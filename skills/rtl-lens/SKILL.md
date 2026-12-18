@@ -68,6 +68,18 @@ For sampled text or JSONL with a known error time, start with `transaction_at(ti
 2. Prefer the proposed `wave_read` call. For high-active handshakes include the clock and all acceptance bits in the selection, e.g. `clock="clk", accept=["valid","ready"]`. Only high **before** the edge counts. Distinguish `asserted_at` from acceptance. Confirm reset, priority and transaction identity in RTL. An unknown sample or missing time range cannot prove consumption.
 3. On an error inspect the structured `retry`. Reuse it if the instance, clock, intended word and event remain covered. Do not drop mandatory conditions to obtain a result. Inspect `observed`, `recovery`, `through_tick` and `stops` before claiming coverage. If a channel is unavailable, record the gap and check independent evidence.
 
+## Check the draft before reporting
+
+With a text or JSONL capture attached and `answer_review` available (0.28.0+), call `transaction_chain(answer_review={...})` alone before reporting numeric claims or a sampled path. Include one or more of these fields.
+
+- `draft` holds nonblank Chinese or English text up to 4,096 characters. Use standalone statements for bit positions (LSB=0), base equivalence and time conversions.
+- `lines` lists up to 32 physical log lines actually cited. `consume_lines` lists up to 32 proposed acceptance lines. Use 1-based line numbers from `trace_events` and deduplicate each list.
+- `values` holds up to eight unsigned sample claims such as `{"line":3,"field":"rdata","value":"0x1c"}`. Use strings for wide integers.
+
+Inspect `numbers.issues`, `numbers.unchecked`, `chain.groups`, `consumption.edges`, `values` and `unverified_lines` when present. Review covers at most the last 512 records. Only unmapped plain text supports automatic extraction of clock crossings and error reports. Check any `review_evidence` from `self_check` on small raw logs.
+
+Resolve contradictions and verify gaps, disputed samples and ambiguous statements against raw evidence and RTL. `status=review_required` leaves causality open. Recheck affected claims after editing. RTL Lens cannot intercept the final API response.
+
 ## Report
 
 At an advisory `debug_checkpoint` or once the evidence explains the mismatch, give the strongest supported cause, trigger and smallest check that could disprove it. Respect the user's budget. Cite source lines and capture times with line or byte positions. Distinguish observations, static deductions and unresolved alternatives.

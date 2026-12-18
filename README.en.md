@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.28.0
+
+Does seeing `0x1c` on a read port mean the consumer accepted it? With a text or JSONL capture attached, call `transaction_chain(answer_review={...})` on its own before answering. Check bit positions, base conversions and time units in the draft. Supply physical line numbers to check handshakes, sampled values and gaps in the cited evidence. Try the [three-row example](GUIDE.md#answer-review).
+
+RTL Lens cannot intercept the final API response. The model must submit its draft. Even when no conflict surfaces, `review_required` flags the need to check the raw samples and revisit claims after editing.
+
 ## Version 0.27.0
 
 Keep the original Chinese or English symptom in `debug_start`. Register reads returning zero, address wraparound and missing credits after release now guide candidate ranking. Check `final_checks.sites` for possible testbench failures. Verify the guard and runtime report before naming a stopping point.

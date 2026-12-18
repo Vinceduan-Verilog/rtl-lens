@@ -1,10 +1,57 @@
-# RTL Lens 0.27.0 使用指南
+# RTL Lens 0.28.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.27.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.28.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="answer-review"></a>
+
+### 0.28.0 作答前复核数字、消费沿和引用
+
+用 `--capture` 附加文本日志或 JSONL 后，在交稿前向 `transaction_chain` 单独传 `answer_review`。下表四项至少填一项，省略未用字段。物理行号从 1 开始，可用 `trace_events` 查找。每个行号列表内不得重复。工具合并 `lines`、`consume_lines` 和 `values` 中的行号核对引用，不从草稿推断引用关系。
+
+| 字段 | 提交内容 |
+| --- | --- |
+| `draft` | 最多 4,096 字符的非空中英文草稿。用独立句子表达位号、进制等价或时间换算。最低位是 bit 0。 |
+| `lines` | 答案实际引用的物理日志行号，最多 32 个。用来查漏引的跨域样本和错误报告。 |
+| `consume_lines` | 答案声称发生消费的物理行号，最多 32 个。核对当时的握手信号。 |
+| `values` | 最多 8 项 `{line,field,value}`，对照指定行的无符号采样值，最多 256 位。十六进制、二进制和超过 2⁵³−1 的整数用字符串。 |
+
+附加[下节的三行虚构日志](#sampled-cdc)，不配置事件或事务映射。下面的 MCP 参数故意漏引第 1、3 行，还把第 2 行列为消费沿。
+
+```json
+{"answer_review":{
+  "draft":"0x1c 置 bit5。7 ns = 700 ps。",
+  "lines":[2],
+  "consume_lines":[2],
+  "values":[{"line":2,"field":"rdata","value":"0x18"}]
+}}
+```
+
+本例返回 `status=contradicted`。先按 `numbers.issues` 的草稿行列定位两处错误。`0x1c` 置位的是 bit 2、3、4，7 ns 等于 7,000 ps。再核对日志。
+
+- `values[0].numeric_diff` 显示第 2 行的 `rdata=28` 等于 `0x1c`，和提交的 `0x18` 相差 bit 2。
+- `consumption.edges` 显示第 2 行 `ready=0`，数据可见，握手尚未发生。
+- `chain.groups` 提醒补查第 1 行写入和第 3 行消费。第 3 行的 9 ns 才满足 `valid=ready=1`。
+
+用修正后的说法再查一次。
+
+```json
+{"answer_review":{
+  "draft":"0x1c 的 bit 3 置位。7 ns = 7000 ps。",
+  "lines":[1,2,3],
+  "consume_lines":[3],
+  "values":[{"line":3,"field":"rdata","value":"0x1c"}]
+}}
+```
+
+修正后仍返回 `status=review_required` 和 `partial=true`。`numbers.unchecked` 统计未核对的含数字语句，例如有条件或否定的表述。核对范围最多覆盖日志末尾 512 条记录。查看 `window.limited` 和 `unverified_lines`，另查窗口外的记录和时间不可靠的样本。行号齐全、握手成立也不能证明读写属于同一事务。
+
+只有未配置 `--event-map` 和 `--chain-map` 的普通文本日志才自动提取跨时钟域样本和报错。窗口内的错误或致命报告需另查是否相关、仿真是否终止。此类小日志的 `self_check` 在有相关证据且返回空间足够时，也会附带 `review_evidence`。
+
+RTL Lens 无法截获 API 的最终输出。模型需主动提交草稿，再对照原始日志和 RTL 审阅结果。修改了位号、引用或消费沿后，重新核对相应内容。
 
 <a id="sampled-cdc"></a>
 
@@ -853,4 +900,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.27.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.28.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

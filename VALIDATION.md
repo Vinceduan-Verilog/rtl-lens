@@ -1,6 +1,14 @@
-# RTL Lens 0.27.0 测试与复现
+# RTL Lens 0.28.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.28.0 因果链、数值草稿与消费沿
+
+用 `python3 -I -B -X utf8 selftest.py --all` 运行全套测试。针对本次变化也可运行 `python3 -B -m unittest discover -s tests -p "test_answer*.py"`，并分别运行 `test_consumption_review.py` 和 `test_causal_gaps.py`。
+
+- 检查遗漏的观测、同拍冲突、握手失败、复位、报告行与真实采样的区别。日志末尾不完整、缺少时基或无法可靠定位时，不把候选当作已证明的消费。
+- 复核主动提交的数值草稿与指定行字段。用不同进制的等值、错误位号、超宽字段和预算上限作为回归输入。工具无法看到客户端未提交的最终文本。
+- 这些测试使用合成样例验证工具行为。模型能否自行调用及修正结论，需另外检查实际会话。
 
 ## 0.27.0 跨时钟观测、数值复核与最终检查点
 
