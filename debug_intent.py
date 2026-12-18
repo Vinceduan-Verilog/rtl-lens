@@ -37,11 +37,22 @@ _LOAD = {"load", "reload", "preset", "init", "start", "setup", "begin", "launch"
 _CLEAR = {"clear", "clr", "ack", "w1c"}
 _RESET = re.compile(r"^(?:[apsh]?rst|[apsh]?reset)n?$")
 _ACTION = re.compile(
-    r"(?P<clear>清除|清零|清空|写一清|clear|w1c)|"
+    r"(?P<clear>清除|清零|清空|写一清|\b(?:clear(?:ed|s|ing)?|w1c)\b)|"
     r"(?P<load>装载|加载|重装|预置|初值|\b(?:re|pre)?load(?:ed|s|ing)?\b|preset)|"
     r"(?P<down>递减|减一|自减|decrement|count(?:s|ing)?[ -]?down)|"
-    r"(?P<up>递增|加一|自增|累加|increment|increase|count(?:s|ing)?[ -]?up)"
+    r"(?P<up>递增|加一|自增|累加|increment|increase|count(?:s|ing)?[ -]?up)",
+    re.ASCII,
 )
+_FAIL_BEFORE = re.compile(
+    r"(?:不|未|没(?:有)?|无法|停止|漏|误|意外|重复|异常|错误地|never|not|cannot)"
+    r"(?:能|会|再|自动|继续|正常|正确|被|按时|地){0,3}\s*$"
+)
+_FAIL_AFTER = re.compile(
+    r"\s*(?:了|操作|功能)?(?:失败|无效|异常|不生效|错误|不对|两次|多次|[2-9]次|twice|failed)"
+)
+_OBSERVED = re.compile(r"(?:实际|结果|反而|却)(?:仍|却|会|是|发生|了|自动|被){0,2}\s*$")
+_EXPECTED = re.compile(r"(?:预期|期望|应该|应当|本应)(?:会|是|正常|自动|被){0,2}\s*$")
+_CONDITION = re.compile(r"\s*(?:之?[前后]|[时再]|期间)")
 _STATE_HINTS = (
     (r"启动|开始|start|launch", _LOAD),
     (r"结束|终止|最后|finish|terminal|last|stop|\bend\b", _DONE),
@@ -78,7 +89,8 @@ _OBSERVED_ZERO = re.compile(
     r"(?:实际|读到|读回|变成|变为|全为|都是|补成|得到|出现|"
     r"(?:字节|数据)(?:局部|部分|全)?为|"
     r"\b(?:actual(?: value)?|got|reads?(?: as)?|observed|returned|received|becomes?|turns? into)\b)"
-    r"[\s:=：为是值到]*(?:0x0+|0+|零|zeros?)(?![a-z0-9_']|\s*(?:bytes?\b|个?字节))"
+    r"[\s:=：为是值到]*(?:0x0+|0+|零|zeros?)(?![a-z0-9_']|\s*(?:bytes?\b|个?字节))",
+    re.ASCII,
 )
 _ONE = re.compile(r"(?:\d*'s?[bodh]|')?0*1", re.IGNORECASE)
 _ZERO = re.compile(r"(?:\d*'s?[bodh]|')?0+", re.IGNORECASE)
@@ -122,6 +134,7 @@ def _ordinal(text):
         r"\b(first|second|third|fourth|[1-4](?:st|nd|rd|th))[- ](?:read|operand|source)|"
         r"\b(?:operand|read port|source)\s*([a-d1-4])\b",
         text,
+        re.ASCII,
     )
     if not matches:
         return ()
@@ -132,24 +145,43 @@ def _ordinal(text):
     return ()
 
 
+def _action(text):
+    """Prefer the failing update over setup or a later incidental action."""
+    best, action = -2, ""
+    for match in _ACTION.finditer(text):
+        before = text[max(0, match.start() - 12) : match.start()]
+        after = text[match.end() : match.end() + 12]
+        if _OBSERVED.search(before):
+            return match.lastgroup
+        if _EXPECTED.search(before):
+            score = -1
+        elif _FAIL_BEFORE.search(before) or _FAIL_AFTER.match(after):
+            score = 1
+        else:
+            score = -1 if _CONDITION.match(after) else 0
+        if score > best:
+            best, action = score, match.lastgroup
+    return action
+
+
 def parse(symptom):
     """Resolve bilingual cues once per request. Weak qualifiers need a context."""
     text = symptom[:4096].lower()
     roles = {}
 
     def has(pattern):
-        return bool(re.search(pattern, text))
+        # HDL words can touch a Chinese verb without a separating space.
+        return bool(re.search(pattern, text, re.ASCII))
 
     timer = has(r"定时器|定时中断|计时|看门狗|倒数|\b(?:timer|watchdog|countdown|prescaler)\b")
-    action = "down" if has(r"倒计|倒数") else ""
-    for match in _ACTION.finditer(text):
-        action = match.lastgroup
+    action = _action(text) or ("down" if has(r"倒计|倒数") else "")
     accept = has(r"接收|握手|接受|成功交付|accept|handshake")
     if (
         timer
         or action == "down"
         or has(
-            r"计数|水位|占用量|周期数|剩余(?:长度|数量|字节|位)|\b(?:counters?|counts?|occupancy|increment)\b"
+            r"计数|水位|占用量|(?:周期|字节|报文|包|拍)数(?![据组值])|"
+            r"剩余(?:长度|数量|字节|位)|\b(?:counters?|counts?|occupancy|increment)\b"
         )
     ):
         roles["count"] = (_TIMER + " " if timer else "") + _COUNT
@@ -182,7 +214,8 @@ def parse(symptom):
     ) or (has(r"字节|\bbytes?\b") and has(r"覆盖|误写|overwrit|clobber")):
         roles["mask"] = _MASK
     if has(
-        r"寄存器(?:堆|组|文件)|操作数|读端口|双读|reg(?:ister)?[ -]?file|operand|read port|dual[ -]read"
+        r"寄存器(?:堆|组|文件)|操作数|读端口|双读|第[一二三四1234](?:个|路|组)?读|"
+        r"reg(?:ister)?[ -]?file|operand|read port|dual[ -]read"
     ):
         roles["read"] = _READ
     high = has(r"高半|高(?:\s*\d+\s*)?位|\b(?:upper|high) (?:\d+[ -]?)?(?:half|bits?|word)")
@@ -225,6 +258,7 @@ def parse(symptom):
         r"(?:没有|未|并未)(?:丢失|丢了|丢掉)(?:字节|数据)",
         "",
         text,
+        flags=re.ASCII,
     )
     missing = re.search(
         r"丢失?了?(?:部分|[一二两三四五六七八九十几多\d]{1,8}个?)?(?:字节|数据)|"
@@ -232,6 +266,7 @@ def parse(symptom):
         r"\b(?:missing|lost|dropped|zeroed) bytes?\b|"
         r"\bbytes? (?:(?:is|are) )?(?:lost|missing|dropped|zeroed|zeros?)\b",
         loss_text,
+        re.ASCII,
     )
     payload = has(r"字节|数据|载荷|\b(?:bytes?|data|payload|lanes?)\b")
     unaligned = has(r"非对齐|未对齐|不对齐|unaligned|misalign")

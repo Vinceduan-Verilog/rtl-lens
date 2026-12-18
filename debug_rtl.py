@@ -33,6 +33,13 @@ def _short(text, limit=68):
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def _other_lines(lines, selected):
+    other = sorted(lines - {selected})
+    if len(other) > 5:
+        return other[:2] + [other[len(other) // 2]] + other[-2:]
+    return other
+
+
 def candidates(
     reader,
     module,
@@ -227,13 +234,9 @@ def candidates(
     if unique and any(len(lines) > 1 for lines in writes.values()):
         for item in selected:
             if item["kind"] == "driver":
-                lines = sorted(writes[item["file"], item["signal"]] - {item["line"]})
+                lines = _other_lines(writes[item["file"], item["signal"]], item["line"])
                 if lines:
-                    item["other_write_lines"] = (
-                        lines
-                        if len(lines) <= 5
-                        else lines[:2] + [lines[len(lines) // 2]] + lines[-2:]
-                    )
+                    item["other_write_lines"] = lines
     return selected
 
 
@@ -265,11 +268,15 @@ def _upstream(reader, lead):
         return
 
     def drivers(net):
-        return [
-            r
-            for r in reader.facts("f.scope=? AND f.kind='driver' AND f.name=?", [module, net], 8)
-            if r["file"] == path
-        ]
+        where = "f.scope=? AND f.kind='driver' AND f.name=?"
+        rows = reader.facts(where + " ORDER BY f.id", [module, net], 8, numbered=True)
+        if len(rows) == 8:
+            rows.extend(
+                reader.facts(
+                    where + " AND f.id>? ORDER BY f.id DESC", [module, net, rows[-1]["seq"]], 4
+                )
+            )
+        return [r for r in rows if r["file"] == path]
 
     origins = [r for r in drivers(name) if r["line"] == lead["line"]]
     if len(origins) != 1 or not any(k == "event" for k, _ in origins[0].get("controls", ())):
@@ -283,6 +290,7 @@ def _upstream(reader, lead):
         row = max(
             writes, key=lambda r: (bool(_names(r.get("detail", ""))), bool(r.get("controls")))
         )
+        alternatives = _other_lines({w["line"] for w in writes}, row["line"])
         yield dict(
             kind="rhs_update",
             file=row["file"],
@@ -294,25 +302,34 @@ def _upstream(reader, lead):
             role=role,
             used_at=lead["line"],
             basis="Sampled local writer. Verify guard, index and cycle.",
+            **({"other_write_lines": alternatives} if alternatives else {}),
         )
 
 
 def upstream_updates(reader, signals):
     """At most three distinct first-hop writers, separate from trace steps."""
     shown = {(s["file"], s["line"], s["signal"]) for s in signals}
-    used = set()
+    roles, seen = set(), set()
+    deferred = []
     for lead in signals[:3]:
         if lead["kind"] != "driver" or lead["tier"] != "full":
             continue
         for update in _upstream(reader, lead):
             site = update["file"], update["line"], update["name"]
             role = (lead["module"], lead["signal"], update["role"])
-            if role in used:
+            if (role, site) in seen:
                 continue
+            seen.add((role, site))
             if site in shown:
                 update.pop("detail", None)
             shown.add(site)
-            used.add(role)
+            # Give each role a chance, then fill remaining slots with the
+            # other operands (e.g. both data branches of a ternary).
+            if role in roles:
+                deferred.append(update)
+                continue
+            roles.add(role)
             yield update
-            if len(used) >= 3:
+            if len(roles) >= 3:
                 return
+    yield from deferred[: 3 - len(roles)]

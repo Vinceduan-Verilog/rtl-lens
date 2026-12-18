@@ -21,7 +21,9 @@ _HINT = re.compile(
     r"\s*(?:#|号|编号|id\s*[:=]?)?\s*(\d{1,6})(?![a-z0-9_]|\.\d|['’])",
     re.I | re.ASCII,
 )
-_GROUP = re.compile(r"\s*(?:[/,、~&，至到-]|and\b|or\b|和|与)\s*#?\s*\d", re.I)
+_GROUP = re.compile(
+    r"\s*(?:[/,、~&，至到和与–—-]|(?:and|or|to|through|thru)\b)\s*#?\s*\d", re.I
+)
 _CAMEL = re.compile(r"([a-z0-9])([A-Z])")
 
 

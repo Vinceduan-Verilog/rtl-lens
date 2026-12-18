@@ -189,7 +189,12 @@ class Reader:
             if prefix:
                 tests.append("f.name>=? AND f.name<?")
                 params.extend((prefix, prefix + chr(0x10FFFF)))
-            if name and name != prefix + "*":
+            if name.startswith("*") and name.endswith("*") and name.count("*") == 2:
+                # The sole interior literal can be checked inside SQLite.
+                # instr keeps case and treats ?, [], % and _ as ordinary text.
+                tests.append("instr(f.name,?)>0")
+                params.append(name[1:-1])
+            elif name and name != prefix + "*":
                 tests.append("name_matches(f.name,?)")
                 params.append(name)
         elif name:

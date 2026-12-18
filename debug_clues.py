@@ -52,24 +52,55 @@ _TOPICS = (
         "fault error err",
     ),
 )
-_READ = re.compile(r"读(?:取|突发|请求|操作|返回|响应|出错)|\bread\b|\brresp\b", re.I)
-_WRITE = re.compile(r"写(?:入|突发|请求|操作|返回|响应|出错)|\bwrite\b|\bbresp\b", re.I)
+_READ = re.compile(r"读(?:取|突发|请求|操作|返回|响应|出错)|\bread\b|\brresp\b", re.I | re.ASCII)
+_WRITE = re.compile(r"写(?:入|突发|请求|操作|返回|响应|出错)|\bwrite\b|\bbresp\b", re.I | re.ASCII)
 _ADDRESS = re.compile(r"地址|addr(?:ess)?|偏移|offset", re.I)
+_CLAUSE = re.compile(
+    r"[，,。；;！\r\n]+|(?<![不非])但(?:是)?|然而|可是|(?<=正常)[而却]|(?<=正确)[而却]"
+)
 _OK = re.compile(
-    r"(?:^|(?<=[，,。；;\n]))[^，,。；;\n]{0,35}(?<![不未非])(?:都正常|也正常|正常结束|均正常|全部正确|符合预期|均正确|都正确)(?=[，,。；;\n]|$)"
+    r"(?:正常(?:结束|完成|工作)?|正确|符合预期|成功|无误|通过|"
+    r"(?:没有|无)(?:错误|问题|异常)|没问题)[.!]?$"
+)
+# Keep uncertain clauses intact. A negation may be several characters away
+# from the status, and a healthy suffix may describe recovery from a fault.
+_DOUBT = re.compile(
+    r"[未不非没]|无(?:法|效|响应)|失败|异常|超时|卡住|停滞|丢失|重复|错位|错误(?!地址|码|类型)|"
+    r"偶尔|有时|平时|原本|本来|起初|此前|先前|一开始|应该|应当|本应|期望|预期|假如|如果|是否|"
+    r"注错|注入|反而|[?？]|"
+    r"\b(?:not|never|no|unable|failed|failure|mismatch|timeout|stuck)\b|uvm_(?:error|fatal)",
+    re.I | re.ASCII,
+)
+_CONTINUATION = re.compile(
+    r"^(?:之后|随后|后来|然后|接着|从此|偶尔|有时|下一拍|现在)?(?:就|再也|仍|才|开始)?"
+    r"(?:卡死|卡住|超时|异常|停滞|失败|死锁|出错|未|不再|没有|无法|无响应|丢失)"
 )
 
 
 def focus(symptom):
     """Exclude short, explicitly healthy clauses only from weak scoring."""
-    reduced = _OK.sub(" ", symptom)
-    return reduced if reduced.strip() else symptom
+    keep = []
+    removed = False
+    parts = [p for p in map(str.strip, _CLAUSE.split(symptom)) if p]
+    for i, part in enumerate(parts):
+        # "没有错误" can be reassuring, "并非没有错误" cannot.
+        status = _OK.search(part) if len(part) <= 64 else None
+        if (
+            status
+            and not _DOUBT.search(part[: status.start()])
+            # "计数器正常，随后卡死" needs the subject of the first clause.
+            and not (i + 1 < len(parts) and _CONTINUATION.match(parts[i + 1]))
+        ):
+            removed = True
+        else:
+            keep.append(part)
+    return "，".join(keep) if removed and keep else symptom
 
 
 def topics(symptom):
     names = []
     for pattern, words in _TOPICS:
-        if re.search(pattern, symptom, re.I):
+        if re.search(pattern, symptom, re.I | re.ASCII):
             names.extend(words.split())
     return list(dict.fromkeys(names))[:12]
 
@@ -88,19 +119,19 @@ def qualifiers(symptom, labels):
                 words.extend(terms.split())
         if re.search(r"slverr|decerr|[rb]resp", symptom, re.I):
             words.append("axi")
-    if re.search(r"源(?:地址|数据|端)|\bsource\b", symptom, re.I):
+    if re.search(r"源(?:地址|数据|端)|\bsource\b", symptom, re.I | re.ASCII):
         words.extend(["source", "src"])
     if "frame" in labels and _ADDRESS.search(symptom):
         # A comparison at the destination alone says nothing about which
         # endpoint advanced incorrectly. Narrow this hint to addressing strides.
-        if re.search(r"目的(?:地址|数据|端|区)|目标地址|\bdestination\b", symptom, re.I):
+        if re.search(r"目的(?:地址|数据|端|区)|目标地址|\bdestination\b", symptom, re.I | re.ASCII):
             words.extend(["destination", "dest", "dst"])
         words.extend(["base", "addr", "address"])
     if "chain" in labels and re.search(r"切换|下一|后继|next|advance", symptom, re.I):
         words.extend(["next", "advance", "successor", "channel"])
     if "prefetch" in labels and re.search(r"撤销|失效|取消|invalid|cancel", symptom, re.I):
         words.extend(["valid", "invalidate", "cancel", "clear"])
-    if "irq" in labels and re.search(r"队列|\bqueue\b", symptom, re.I):
+    if "irq" in labels and re.search(r"队列|\bqueue\b", symptom, re.I | re.ASCII):
         words.extend(["queue", "fifo"])
     if re.search(r"应答|响应|response|acknowledg", symptom, re.I):
         words.extend(["ack", "resp", "return"])

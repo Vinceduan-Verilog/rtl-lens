@@ -43,7 +43,8 @@ RULES = {
         "Find the last accepted transfer. Check whether the producer holds its offer and payload while blocked, and whether a credit, slot or completion is returned.",
     ),
     "data": (
-        r"数据|丢包|丢失|丢数|少一|错包|错位|不匹配|不一致|比对|比错|校验|mismatch|corrupt|dropped|data loss|lost |payload|scoreboard",
+        r"数据|字节数(?![据组值])|丢包|丢失|丢数|少一|错包|错位|不匹配|不一致|比对|比错|校验|"
+        r"mismatch|corrupt|dropped|data loss|lost |payload|scoreboard",
         "data payload keep strb mask last len count byte valid ready pop push fifo",
         "Compare the first differing accepted beat at ingress, egress and the monitor. Check beat count, byte enables and end markers before blaming the datapath.",
     ),
@@ -102,17 +103,24 @@ def unique(values, n):
 
 
 def vocabulary(symptom, terms, log, aliases=()):
-    cleaned = PRODUCT.sub(r"\1 *", debug_clues.focus(symptom))
+    return _ranking_terms(debug_clues.focus(symptom), terms, log, aliases)[:3]
+
+
+def _ranking_terms(text, terms, log, aliases):
+    """Use the same focused vocabulary for retrieval and local scoring."""
+    cleaned = PRODUCT.sub(r"\1 *", text)
     categories = [
-        key for key, (pattern, _, _) in RULES.items() if re.search(pattern, cleaned, re.I)
+        key
+        for key, (pattern, _, _) in RULES.items()
+        if re.search(pattern, cleaned, re.I | re.ASCII)
     ]
     explicit = unique([w.lower() for w in lex_sv.identifiers(terms) if IDENT.fullmatch(w)], 16)
-    tokens = IDENT.findall(symptom)
+    tokens = IDENT.findall(cleaned)
     mentioned = [v.lower() for v in tokens if len(v) > 2 and v.lower() not in STOP]
-    if re.search("axi", symptom, re.I):
-        if re.search(r"写|write", symptom, re.I):
+    if re.search("axi", cleaned, re.I):
+        if re.search(r"写|write", cleaned, re.I):
             mentioned += ["bvalid", "bready", "wlast", "wvalid", "wready", "awvalid", "awready"]
-        if re.search(r"读|read\b", symptom, re.I):
+        if re.search(r"读|read\b", cleaned, re.I | re.ASCII):
             mentioned += ["rvalid", "rready", "rlast", "arvalid", "arready"]
     for path in log["components"]:
         mentioned.extend(
@@ -121,21 +129,17 @@ def vocabulary(symptom, terms, log, aliases=()):
     concepts = [
         word
         for pattern, names in CONCEPTS
-        if re.search(pattern, cleaned, re.I)
+        if re.search(pattern, cleaned, re.I | re.ASCII)
         for word in names.split()
     ]
-    topics = debug_clues.topics(symptom)
+    topics = debug_clues.topics(cleaned)
+    roles = debug_clues.qualifiers(cleaned, topics)
     hints = unique(
-        explicit
-        + list(aliases[:12])
-        + topics
-        + debug_clues.qualifiers(symptom, topics)
-        + concepts
-        + mentioned,
+        explicit + list(aliases[:12]) + topics + roles + concepts + mentioned,
         32,
     )
     words = unique(hints + [w for cat in categories for w in RULES[cat][1].split()], 64)
-    return categories or ["unknown"], Keywords(hints), Keywords(words)
+    return categories or ["unknown"], Keywords(hints), Keywords(words), topics, roles
 
 
 def module_window(reader, row, budget):
@@ -374,7 +378,7 @@ def _select_units(reader, module, file, labels, hints, words, sites, coverage, p
             # Confirm both the declaring file and type before admitting a late
             # match. A duplicate name in a different file receives no bonus.
             for fid, scope in sorted(probes, key=probes.get, reverse=True)[:12]:
-                for hit in facts(reader, kinds, 8, [scope]):
+                for hit in facts(reader, kinds, 8, [scope], file):
                     if hit["id"] == fid:
                         pinned.append(hit)
         coverage["scopes_from_names"] = len(probes)
@@ -523,19 +527,17 @@ def investigate(
     intent = debug_intent.parse(focus_text)
     replica = debug_replica.parse(focus_text)
     aliases = (replica.terms if replica else []) + intent.terms
-    categories, hints, words = vocabulary(symptom, terms, log, aliases)
+    categories, hints, words, topics, roles = _ranking_terms(focus_text, terms, log, aliases)
     pins = unique([n for n in lex_sv.identifiers(terms) if IDENT.fullmatch(n)], 16)
     connections = bool(
         re.search(
             r"级间|模块间|实例间|串联|级联|(?:实例|模块|流水级).{0,12}(?:连接|互连)|"
             r"interconnect|cascad|between (?:the )?(?:two )?(?:instances|stages|modules)|"
             r"(?:instances|stages|modules).{0,80}connect",
-            symptom,
+            focus_text,
             re.I,
         )
     )
-    topics = debug_clues.topics(symptom)
-    roles = debug_clues.qualifiers(symptom, topics)
     geometry = None
     if any(v is not None for v in (address, length_bytes, beat_bytes)):
         geometry = debug_clues.geometry(address, length_bytes, beat_bytes)
@@ -554,7 +556,9 @@ def investigate(
         sites += debug_literals.anchors(reader, anchor_text, hints.terms, file, coverage, topics)
     # Names known from the report or the agent deserve exact lookup even if
     # the first declaration page ends before them.
-    labels = unique(IDENT.findall(terms) + IDENT.findall(symptom), 48)
+    labels = unique(IDENT.findall(terms) + IDENT.findall(focus_text), 48)
+    # Report IDs, exact paths and literal examples still come from the full input.
+    preview_labels = unique(log["ids"] + labels + IDENT.findall(symptom), 48)
     selected = _select_units(
         reader, module, file, labels, hints, words, sites, coverage, pins, aliases
     )
@@ -572,7 +576,7 @@ def investigate(
             try:
                 text, n = module_window(reader, r, left)
                 coverage["bytes_read"] += n
-                sampled = preview(r, text, labels, sites)
+                sampled = preview(r, text, preview_labels, sites)
                 coverage["unit_previews"] = coverage.get("unit_previews", 0) + 1
             except (OSError, ValueError):
                 coverage["skipped"] += 1
@@ -627,7 +631,7 @@ def investigate(
             options[site["file"]] = dict(file=site["file"], tier="full", bytes=source["size"])
     focus = unique([s["file"] for s in sites + signals if s["file"] in options] + list(options), 4)
     sites += context
-    checks = _checks(categories, log, sites, symptom)
+    checks = _checks(categories, log, sites, focus_text)
     result = dict(
         categories=categories,
         signals=signals,

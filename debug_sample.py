@@ -165,8 +165,12 @@ def sample(db, module, terms, file, topics, coverage=None, *, pins=(), replica=N
                 bounds = (first[0]["id"], last[0]["id"])
 
     # At most 1536 + 416 driver keys and 384 + 416 each for port and
-    # wiring. At most 24 * 14 driver, 16 * 2 port and 16 * 3 bind details.
+    # wiring. Reserve all driver and binding details. Use spare rows from
+    # overlapping slices for wider port sampling, within the 912-site cap.
     if gaps and (terms or topics or pins):
+        port_room = 912 - len(found) - (24 * 14 if "driver" in gaps else 0)
+        if "bind" in gaps:
+            port_room -= 16 * 3
         pins = list(dict.fromkeys(pins[:16]))
         words = list(dict.fromkeys([*terms[:48], *sorted(topics)]))[:64]
         for kind in ("port", "bind", "driver"):
@@ -200,12 +204,13 @@ def sample(db, module, terms, file, topics, coverage=None, *, pins=(), replica=N
                     continue
                 query = where + " AND f.name=? AND f.id BETWEEN ? AND ?"
                 args = (module, kind, name, *bounds)
-                head = fetch("ix_scope", query, args, 6 if kind == "driver" else 2, "f.id ASC")
-                if len(head) < 6:
+                side = 6 if kind == "driver" else (2 if port_room >= 16 * 6 else 1)
+                head = fetch("ix_scope", query, args, side, "f.id ASC")
+                if len(head) < side:
                     continue
-                tail = fetch("ix_scope", query, args, 6, "f.id DESC")
+                tail = fetch("ix_scope", query, args, side, "f.id DESC")
                 lo, hi = head[-1]["id"], tail[-1]["id"]
-                if hi - lo > 1:
+                if side > 1 and hi - lo > 1:
                     mid = (lo + hi) // 2
                     fetch("ix_scope", query, (module, kind, name, mid, hi - 1), 1, "f.id ASC")
                     fetch("ix_scope", query, (module, kind, name, lo + 1, mid - 1), 1, "f.id DESC")
