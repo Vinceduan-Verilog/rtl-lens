@@ -6,6 +6,8 @@ import assertion_semantics
 import assertion_timing
 import capture_review
 import chain_coverage
+import chain_followup
+import draft_bits
 import final_review
 from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
@@ -44,6 +46,12 @@ SCHEMA = {
             },
         },
         "assertion": assertion_timing.SCHEMA,
+        "module": {"type": "string", "pattern": "^" + _FIELD + "$",
+                   "description": "Exact RTL module containing the primary SVA. Use to complete "
+                                  "sample widths, constants and array indices from one small indexed file."},
+        "assume_enabled": {"type": "boolean", "description": "Try missing simple disable iff "
+                           "inputs as inactive. Conditional result only. Prefer explicit samples."},
+        "fields": draft_bits.FIELDS_SCHEMA,
         "healthy": assertion_semantics.HEALTHY_SCHEMA,
         "lines": dict(_LINES, description="Physical log lines cited in the explanation."),
         "consume_lines": dict(_LINES, description="Proposed acceptance edges, not post-state rows."),
@@ -75,6 +83,16 @@ def validate(args):
         raise ValueError("Use a positive physical anchor line.")
     if "assertion" in args:
         assertion_timing.validate(args["assertion"])
+    if "module" in args and (not isinstance(args["module"], str)
+                             or not re.fullmatch(_FIELD, args["module"])):
+        raise ValueError("Use one exact RTL module name.")
+    if "assume_enabled" in args and (type(args["assume_enabled"]) is not bool
+                                     or "healthy" not in args):
+        raise ValueError("Use boolean assume_enabled with a healthy sample.")
+    if "module" in args and not (args.get("assertion", {}).get("property_text") or args.get("draft")):
+        raise ValueError("Supply a property for declaration lookup.")
+    if "fields" in args:
+        draft_bits.validate(args["fields"])
     if "healthy" in args:
         assertion_semantics.validate(args["healthy"])
         if not args.get("assertion", {}).get("property_text") and "draft" not in args:
@@ -202,8 +220,18 @@ def _bounded(out, maximum):
     if fits():
         return out
     out["reduced"] = []
-    for key in ("coverage", "prose", "chain", "numbers", "table", "reverse", "consumption",
-                "semantics", "assertion"):
+    if "followup" in out:
+        plan = out["followup"]
+        out["reduced"].append("followup")
+        for item in plan["items"]:
+            item.pop("controls", None)
+        while plan["items"] and not fits():
+            plan["items"].pop()
+            plan["omitted"] += 1
+        if fits():
+            return out
+    for key in ("examples", "coverage", "prose", "bits", "inputs", "chain",
+                "numbers", "table", "reverse", "consumption", "semantics", "assertion"):
         if key not in out:
             continue
         part = out[key]
@@ -212,6 +240,7 @@ def _bounded(out, maximum):
             "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
             "period_check", "reason", "operator_matches", "unresolved", "healthy",
             "omitted_issues", "omitted", "unit", "trigger_time",
+            "conditional_healthy", "synthetic", "tried", "triggered", "total",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -221,7 +250,7 @@ def _bounded(out, maximum):
             "scope": "Resubmit smaller independent claims for details."}
 
 
-def review(capture, args, maximum=14500):
+def review(capture, args, maximum=14500, *, project=None):
     from answer_numbers import check
 
     validate(args)
@@ -247,7 +276,8 @@ def review(capture, args, maximum=14500):
         and not row.get("unterminated") and not row.get("clipped")
         and not on_final_edge(tail, row["line"], row["time"])
     }
-    out["unverified_lines"] = [n for n in cited if n not in live]
+    draft_refs = chain_coverage.references(args.get("draft", ""))
+    out["unverified_lines"] = sorted((set(cited) | set(draft_refs)) - live.keys())
     samples = list(live.values())
     if "draft" in args:
         from table_review import check as review_table
@@ -257,7 +287,7 @@ def review(capture, args, maximum=14500):
             table = review_table(args["draft"], samples)
             if table["tables"]:
                 out["table"] = table
-    selected = cited or chain_coverage.references(args.get("draft", ""))
+    selected = cited or draft_refs
     if anchor or (selected and data[0].get("sampled_cdc")):
         from reverse_transaction import trace
 
@@ -273,7 +303,7 @@ def review(capture, args, maximum=14500):
                 out["chain"]["selection"] = "Latest window hints only. Use reverse for the selected transaction."
     if values:
         out["values"] = _values(live, values)
-    final_review.check(args, out, samples, rows, page["time_unit"])
+    final_review.check(args, out, samples, rows, page["time_unit"], project=project)
     out["partial"] = True
     out["window"] = {"rows": len(rows), "time_unit": page["time_unit"],
                      "limited": bool(not reliable or page["matched"] > len(rows) or tail),
@@ -298,6 +328,9 @@ def review(capture, args, maximum=14500):
         coverage = chain_coverage.review(rows, args, out)
         if coverage:
             out["coverage"] = coverage
+            followup = chain_followup.plan(samples, args, out, raw=rows)
+            if followup:
+                out["followup"] = followup
     final_review.summarize(args, out)
     out["scope"] = (
         "Draft and supplied claims only. Line references are not proof. Check identity, "

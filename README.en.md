@@ -8,6 +8,10 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.32.0
+
+Submit the RTL module name, primary assertion and healthy inputs to `transaction_chain` in `answer_review`. The review infers literal widths and constants from small indexed files, lists missing inputs, tries synthetic boundary cases and checks unsigned masks, shifts and register slices. Inspect `followup.items` for omitted stalls and related log windows. Verify the assumptions of any generated example against the design specification. [Examples and limits](GUIDE.md#review-032)
+
 ## Version 0.31.0
 
 RTL Lens is now EdgeWeave. The wheel installs both `edgeweave` and `rtl-lens`. Distribution names, server ID, skill, existing indexes and client settings are compatible.

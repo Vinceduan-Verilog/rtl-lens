@@ -1,0 +1,77 @@
+"""Resolve only the explicitly selected module in a bounded, indexed RTL source."""
+
+import os
+from pathlib import Path
+
+import assertion_declarations
+import assertion_examples
+import assertion_inputs
+import assertion_semantics
+from source_search import _check, _path_stat
+
+
+def _source(reader, name, args):
+    module = args["module"]
+    rows = reader.db.execute(
+        "SELECT s.* FROM fact f JOIN src s ON s.id=f.fid "
+        "WHERE f.name=? AND f.kind='module' LIMIT 2", (module,)
+    ).fetchall()
+    if len(rows) != 1:
+        return {"reason": "Need a unique indexed module definition."}
+    row = rows[0]
+    path = Path(row["path"])
+    if path.anchor or ".." in path.parts or row["size"] > assertion_declarations.MAX_SOURCE:
+        return {"reason": "Need an indexed source file within 256 KiB."}
+    source = reader.root / path
+    before = _path_stat(source, reader.root)
+    _check(before, row)
+    with source.open("rb") as stream:
+        _check(os.fstat(stream.fileno()), row, before)
+        raw = stream.read(row["size"] + 1)
+        _check(os.fstat(stream.fileno()), row, before)
+    _check(_path_stat(source, reader.root), row, before)
+    if len(raw) != row["size"]:
+        raise ValueError("Stale source.")
+    return {"file": row["path"], "text": raw.decode("utf-8-sig")}
+
+
+def _resolve(reader, module):
+    if not reader or not (hasattr(reader, "call") or hasattr(reader, "db")):
+        return {"reason": "Source index unavailable."}
+    params = {"module": module}
+    try:
+        if hasattr(reader, "call"):
+            return reader.call("assertion_context", params, _source)
+        return _source(reader, "assertion_context", params)
+    except (ValueError, OSError):
+        return {"reason": "Source unreadable or changed. Refresh the index."}
+
+
+def inspect(reader, args, text):
+    module = args.get("module", "")
+    source = _resolve(reader, module) if module else {}
+    code = source.get("text", "")
+    scanned = assertion_declarations.scan(code, module) if code else ({}, {})
+    healthy = args.get("healthy")
+    sample, info = assertion_inputs.complete(
+        text, healthy, code, module, assume_enabled=args.get("assume_enabled", False),
+        scanned=scanned,
+    )
+    if module:
+        info["module"] = module
+        if code:
+            info["file"] = source["file"]
+        else:
+            info["warnings"].append(source.get("reason", "Index unavailable. Retry when ready."))
+    result = assertion_semantics.review(text, sample)
+    if healthy is not None and sample is None:
+        result["healthy"] = "unknown"
+    if info["assumptions"] and sample:
+        # An assumed deassertion is not part of the caller's supplied trace.
+        result["conditional_healthy"] = result["healthy"]
+        result.update(healthy="unknown", status="conditional")
+    if info.get("unresolved_layout") or info["status"] == "unknown":
+        examples = dict(status="unsupported", synthetic=True, tried=0, triggered=0, examples=[])
+    else:
+        examples = assertion_examples.review(text, sample if not info["assumptions"] else None, scanned)
+    return dict(inputs=info, semantics=result, examples=examples)

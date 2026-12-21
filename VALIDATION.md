@@ -1,6 +1,14 @@
-# EdgeWeave 0.31.0 测试与复现
+# EdgeWeave 0.32.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="checks-032"></a>
+
+## 0.32.0 输入、反例和补查
+
+使用 `python -I -B -X utf8 selftest.py --all`。Windows Python 3.12.10 下另用 `tests/test_join32.py` 从真实索引到 MCP 调用复核了文件变更、重复模块、超出文件上限、时钟冲突、复位屏障、同时间多行与返回字节预算。可按[操作示例](GUIDE.md#review-032)检查每个结果的适用范围。
+
+`test_assertion_inputs32.py` 检查参数化数组、升序范围及常量歧义。`test_assertion_examples32.py` 逐条回放生成的候选并与修正的表达式对照。`test_draft_bits32.py` 用独立的二进制字符串切片核对 100 组随机 256 位样本。上述检查不代表完整 SystemVerilog 仿真或真实诊断准确率。本版未实测 Linux、Verdi SDK、商业 SVA 仿真器或生产规模 SoC。
 
 ## 0.31.0 断言与草稿检查
 

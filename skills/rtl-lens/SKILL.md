@@ -72,6 +72,8 @@ For sampled text or JSONL with a known error time, start with `transaction_at(ti
 
 With a text or JSONL capture attached and `answer_review` available (0.28.0+), call `transaction_chain(answer_review={...})` alone before reporting numeric claims or a sampled path. Include one or more of these fields.
 
+For EdgeWeave 0.32.0 and later, add the exact RTL `module` for literal declaration lookup. Provide the real disable inputs on both edges, sized values for uncertain widths and exact array elements. Check `inputs.missing` and `inputs.warnings`. Only count observed healthy failures as false alarms. Verify the reachability of synthetic `examples` and keep reset assumptions conditional. Check bit formulas in `bits` and pass explicit register slices via `fields`. Work through `followup.items`, execute the applicable calls and confirm the physical lines. Keep unlinked neighbors provisional. Resubmit the revised draft.
+
 For EdgeWeave 0.31.0 and later, review the exact draft before sending.
 
 - Include the evidence table and the proposed conclusion in `draft`. Mark physical log citations with L3 or a 日志行 column. Read `coverage` even when all requested field checks matched. State how the write, visible stall, transfer, post-state, readback and first enabled check relate. A later post or nearby readback is only a lead.

@@ -2,9 +2,10 @@
 
 import re
 
-import assertion_semantics
+import assertion_context
 import assertion_syntax
 import assertion_timing
+import draft_bits
 import draft_numbers
 
 _FENCE = re.compile(r"^```(?:systemverilog|verilog|sv|sva)?[ \t]*$", re.I)
@@ -55,7 +56,7 @@ def _binding(explicit, candidate):
     return "same_expression"
 
 
-def check(args, out, samples, rows, unit):
+def check(args, out, samples, rows, unit, *, project=None):
     """Run bounded checks independently. No inference of a healthy state from a bad log."""
     timing = args.get("assertion")
     draft = args.get("draft", "")
@@ -69,15 +70,27 @@ def check(args, out, samples, rows, unit):
         if candidate and not explicit:
             timing = dict(timing, property_text=candidate)
         out["assertion"] = assertion_timing.derive(samples, timing, unit, context=rows)
+        report = out["assertion"]
+        if (report["status"] == "unknown" and "period_check" not in report and
+                timing.get("period") and timing.get("property_text")):
+            # Even if the SVA is outside our grammar, the monitor clock grid
+            # can falsify an asserted period. Never transfer an evaluation time.
+            grid = {k: v for k, v in timing.items() if k != "property_text"}
+            check = assertion_timing.derive(samples, grid, unit, context=rows).get("period_check")
+            if check and check["status"] == "conflict":
+                report["period_check"] = dict(check, scope="Monitor clock only. SVA clock unverified.")
     if text:
-        result = assertion_semantics.review(text, args.get("healthy"))
-        result["binding"] = binding
-        out["semantics"] = result
+        out.update(assertion_context.inspect(project, args, text))
+        out["semantics"]["binding"] = binding
     elif "healthy" in args or _OPERATOR.search(draft):
         out["semantics"] = {
             "status": "unknown", "healthy": "unknown",
             "reason": "Pass one primary implication in assertion.property_text.",
         }
+    if draft or args.get("fields"):
+        bits = draft_bits.review(draft, args.get("fields"))
+        if bits["checked"] or bits["unchecked"]:
+            out["bits"] = bits
     if draft:
         stats = draft_numbers.review(
             draft, out.get("assertion") if binding not in ("different_text", "unverified") else None
@@ -102,14 +115,21 @@ def summarize(args, out):
         issues.append("Try a legal trigger in healthy.pre and, for |=>, healthy.next.")
     if sem.get("warnings"):
         issues.extend(sem["warnings"][:2])
+    if out.get("examples", {}).get("status") == "candidate":
+        issues.append("Replay the synthetic candidate only if its assumptions are legal. "
+                      "It is not a measured false alarm.")
+    if out.get("inputs", {}).get("warnings"):
+        issues.append("Check inputs.warnings before relying on inferred values.")
     timing = out.get("assertion", {})
     if timing and not sem:
         issues.append("No primary property supplied. Send assertion.property_text for semantic checks.")
     if timing.get("status") == "unknown":
         issues.append("Evaluation time unverified. Check reset and clock period before stating a time.")
+    if timing.get("period_check", {}).get("status") == "conflict":
+        issues.append("Stated period conflicts with the logged monitor clock. Inspect period_check.")
     if out.get("coverage", {}).get("status") in ("partial", "gaps"):
         issues.append("Use coverage to restore missing stages or explicitly mark them unobserved.")
-    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose")
+    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")

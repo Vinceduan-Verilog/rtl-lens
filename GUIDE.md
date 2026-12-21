@@ -1,10 +1,40 @@
-# EdgeWeave（沿迹）0.31.0 使用指南
+# EdgeWeave（沿迹）0.32.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-032"></a>
+
+### 0.32.0 从缺失输入到可复查的证据
+
+在附带文本或 JSONL 日志的会话中，单独给 `transaction_chain` 发送下列参数。示例模块 `packet` 声明了 `localparam logic [2:0] DONE=3'd5;`、`logic [2:0] state;`、`logic signed [7:0] offset;`。场景假设完成时允许负偏移量。
+
+```json
+{"answer_review":{
+  "module":"packet",
+  "draft":"state == DONE |-> offset < 0",
+  "healthy":{"pre":{"state":5,"offset":128}}
+}}
+```
+
+`inputs.filled` 显示常量与位宽来源。这里 128 是原始位模式，按 8 位有符号数解释为 −128。示例只检查这一组取值。提交完整报告时，把主断言放入 `assertion.property_text` 并填写触发行和操作符，在 `draft` 中写实际结论及行号。若缺少时钟极性或属性超出支持范围，工具只会提示监视器采样间隔中可确定的冲突，不据此计算断言失败时刻。
+
+- `module` 必须在当前索引中唯一，源码文件不超过 256 KiB。按索引校验文件身份和元数据。支持静态字面量范围、部分枚举及局部常量。宏、参数化布局和实例覆盖无法可靠展开，查看 `inputs.warnings`、`unresolved_layout` 与 `missing`。超大文件可直接提供定宽样本和确切元素名，如 `buf_data[2]`。沿间不复制变化的输入，也不从故障日志抄取健康值。
+- `healthy.pre`、`healthy.next` 要包含真实使能。显式传入 `assume_enabled:true` 时，仅对缺失的简单禁用条件尝试未禁用假设。只读 `conditional_healthy`，原样本仍未知。每次最多尝试 12 组合成边界，覆盖部分负偏移、进位、独立握手和保持模式。对 `examples.status=candidate` 先看假设，再确认可达性并用健康设计复仿。无候选也不能证明断言正确。
+
+```json
+{"answer_review":{
+  "draft":"位图 = (3 << 4) | 1 = 0x31。0x31[5:4]=3。",
+  "fields":[{"value":"0x31","hi":5,"lo":4,"expected":3}]
+}}
+```
+
+`bits` 按无符号数学值检验，位 0 为最低位，切片含两端。支持 256 位以内的移位、掩码和异或。超出安全整数范围时传字符串。最多 8 个显式字段。核对寄存器身份和读数仍需原始读事务与地址解码。
+
+把 `anchor` 放在最早受影响的接纳行。对一行多接口的情况分别传 `channels`。查看 `followup.items`，优先处理遗漏的等待拍，按 `call.name` 和 `call.arguments` 调用并核对返回行号。最多展示 8 项，留意 `omitted` 和 `reduced`。同一时间记录过多时可能不提供调用。邻行的装载控制、较晚状态和软件访问只是待查线索。未观测到检查器时回到测试平台核对使能。改完后重新提交草稿。
 
 <a id="submission-031"></a>
 
