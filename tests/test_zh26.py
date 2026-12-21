@@ -10,11 +10,66 @@ import debug_clues
 import debug_intent
 import debug_replica
 from debug_start import vocabulary
+from failure_sites import Candidates
 from navigate import Reader
 from protocol import invoke
 
 
 class ChineseClues(unittest.TestCase):
+    def test_qualified_success_can_describe_the_failure(self):
+        for symptom in (
+            "写寄存器要写两次才成功，中断没有使能",
+            "加载后计数器值才正确，偶发超时",
+            "读10次只有1次正确，偶发丢数",
+            "Only 1 of 3 reads passed, lane 1 is stuck",
+            "Only the low byte is correct, upper byte reads 0",
+            "接口只在空闲时通过，随后掉线",
+        ):
+            self.assertEqual(debug_clues.focus(symptom), symptom)
+        self.assertEqual(debug_clues.focus("报文正常，中断未响应"), "中断未响应")
+
+    def test_continuations_keep_the_subject(self):
+        for text in ("状态机复位正常，启动后卡死", "计数器正常，递增出错",
+                     "DMA正常，上电后死锁", "接口正常，初始化之后无响应"):
+            self.assertEqual(debug_clues.focus(text), text)
+        self.assertEqual(debug_clues.focus("写地址正常，启动后中断丢失"), "启动后中断丢失")
+
+    def test_english_failure_actions(self):
+        for text, action in (
+            ("After a software clear the counter doesn't increment", "up"),
+            ("Software clears the counter but it fails to count down", "down"),
+            ("The counter is loaded correctly but doesn't count up", "up"),
+            ("The timer is reloaded on match but stops decrementing", "down"),
+            ("Software clears the counter and the counter no longer increments", "up"),
+            ("After reload the counter won’t increment", "up"),
+            ("The counter is unable to decrement after clear", "down"),
+            ("Clear failed while counter increments", "clear"),
+            ("Load works but increment is broken", "up"),
+        ):
+            self.assertEqual(debug_intent.parse(text).action, action, text)
+
+    def test_zero_readback_and_expected_values(self):
+        for text in ("SPI读回数据为0", "读到的数据为 0", "read data is 0", "回读数据为零",
+                     "期望寄存器读回0x10，实际读回0", "APB寄存器读回的数据是零"):
+            intent = debug_intent.parse(text)
+            self.assertIn("read_zero", intent.roles, text)
+            self.assertNotIn("packing", intent.roles, text)
+            self.assertLess(intent.rank("u", "result", "driver", "data >> shift", "", "")[0],
+                            intent.rank("u", "rdata", "driver", "en ? payload : 0", "", "")[0])
+        for text in ("期望寄存器读回0，实际读回0x10", "期望信号读出数据为0，实际为1",
+                     "expected register read 0, got 0x1", "SPI读回数据为0.5", "写数据为0",
+                     "expect read data 0, got 1", "bytes observed 0.5"):
+            self.assertFalse({"read_zero", "packing"} & debug_intent.parse(text).roles.keys(), text)
+        for text in ("读回数据部分为0", "移位后数据为0", "高字节为0"):
+            self.assertIn("packing", debug_intent.parse(text).roles, text)
+
+    def test_checker_terms_next_to_chinese(self):
+        for text, word in (("awready一直为0", "aw"), ("该ARVALID错了", "ar"),
+                           ("apb读回数据为0", "prdata")):
+            self.assertIn(word, Candidates(text, text).concepts)
+        for text in ("awready_q卡死", "my_apb读失败", "araddr2悬空"):
+            self.assertFalse(Candidates(text, text).concepts)
+
     def test_negation_and_intermittent_failures_survive(self):
         for failed in (
             "中断未能正常结束",
@@ -126,6 +181,8 @@ endmodule
         for tier, reader in self.readers.items():
             for symptom in (
                 "报文计数器递增两次",
+                "错误地址正常，报文计数器递增两次才成功，中断没有使能",
+                "After a software clear the counter doesn't increment",
                 "报文计数器递增两次，清零功能正常",
                 "清零功能正常，报文计数器递增两次",
                 "报文计数器递增两次但清零功能正常",

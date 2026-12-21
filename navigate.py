@@ -128,7 +128,9 @@ class Reader:
         return [short(r) for r in self.db.execute(sql, (*args, limit, offset))]
 
     def overview(self):
-        meta = dict(self.db.execute("SELECT k,v FROM meta WHERE k NOT IN ('root','profile')"))
+        meta = dict(self.db.execute(
+            "SELECT k,v FROM meta WHERE k NOT IN ('root','profile','search_generation')"
+        ))
         sources = [
             dict(r)
             for r in self.db.execute(

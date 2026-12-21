@@ -37,17 +37,18 @@ _CARRY = re.compile(
     r"\s*\(?\s*\1\s*\[[^\[\]]{1,48}:[^\[\]]{1,48}\]\s*\+(?![:=])"
 )
 _READ_ZERO = re.compile(
-    r"(?:读(?:到|回|出|取(?=结果|值)|(?=零))|返回|(?:全|均|总|都|一直)(?:为|是)?|只剩|实际)"
-    r"(?:的?值|结果|仍|却|总是|全部|全|均|都|为|是|了|[:：=\s]){0,6}"
+    r"(?:读(?:到|回|出|取(?=结果|值)|(?=零))|回读|返回|(?:全|均|总|都|一直)(?:为|是)?|只剩|实际)"
+    r"(?:的?值|的?数据|结果|仍|却|总是|一直|全部|全|均|都|为|是|了|[:：=\s]){0,8}"
     r"(?:零|0x0+|0+)(?![\w']|\.\d|\s*个?字节)|"
-    r"\b(?:reads?|reading|returns?|returned|got|actual(?: value)?|all)"
-    r"(?:\s+(?:out|only|back|as|all|is|are|always)){0,5}[\s:=]+"
+    r"\b(?:reads?|reading|readback|returns?|returned|got|actual(?: value)?|all)"
+    r"(?:\s+(?:out|only|back|as|all|is|are|always|data|value)){0,5}[\s:=]+"
     r"(?:zero(?:es|s)?|0x0+|0+)\b(?!\.\d|\s*(?:returns?|bytes?|bits?)\b)",
     re.ASCII,
 )
-_EXPECTED_ZERO = re.compile(
-    r"(?:预期|期望|不得|本应|应该|不应|不能|禁止|应|expected|should|must|never|not)"
-    r"(?:[为是会能]|读取|结果|读回|返回|\s|to|be|read|return){0,6}$"
+_ZERO_CONTEXT = re.compile(
+    r"(?P<expected>预期|期望|不得|本应|应该|不应|不能|禁止|(?<!响)应|"
+    r"\b(?:expect(?:ed)?|should|must|never|not)\b)|"
+    r"实际|但|却|反而|[，,。；;！!?\n]|\b(?:actual|but|instead|observed|got)\b", re.ASCII
 )
 _DEPENDENCY = {"dependency", "dependencies", "deps", "older", "predecessor", "pending", "blocked"}
 _ISSUE = {"dispatch", "issue", "pop", "dequeue", "retire", "grant", "complete", "release"}
@@ -68,11 +69,14 @@ _ACTION = re.compile(
     re.ASCII,
 )
 _FAIL_BEFORE = re.compile(
-    r"(?:不|未|没(?:有)?|无法|停止|漏|误|意外|重复|异常|错误地|never|not|cannot)"
-    r"(?:能|会|再|自动|继续|正常|正确|被|按时|地){0,3}\s*$"
+    r"(?:不|未|没(?:有)?|无法|停止|漏|误|意外|重复|异常|错误地|"
+    r"\b(?:never|not|cannot|(?:doesn|isn|won|can|didn|aren)['’]t|stops?|stopped|"
+    r"no\s+longer|(?:fails?|failed|unable)\s+to)\b)"
+    r"(?:能|会|再|自动|继续|正常|正确|被|按时|地){0,3}\s*$", re.ASCII
 )
 _FAIL_AFTER = re.compile(
-    r"\s*(?:了|操作|功能)?(?:失败|无效|异常|不生效|错误|不对|两次|多次|[2-9]次|twice|failed)"
+    r"\s*(?:了|操作|功能)?(?:失败|无效|异常|不生效|错误|出错|不对|两次|多次|[2-9]次|"
+    r"(?:s|ing|ed)?\s*(?:twice|failed|is (?:wrong|broken)|doesn['’]t work)\b)", re.ASCII
 )
 _OBSERVED = re.compile(r"(?:实际|结果|反而|却)(?:仍|却|会|是|发生|了|自动|被){0,2}\s*$")
 _EXPECTED = re.compile(r"(?:预期|期望|应该|应当|本应)(?:会|是|正常|自动|被){0,2}\s*$")
@@ -113,7 +117,7 @@ _OBSERVED_ZERO = re.compile(
     r"(?:实际|读到|读回|变成|变为|全为|都是|补成|得到|出现|"
     r"(?:字节|数据)(?:局部|部分|全)?为|"
     r"\b(?:actual(?: value)?|got|reads?(?: as)?|observed|returned|received|becomes?|turns? into)\b)"
-    r"[\s:=：为是值到]*(?:0x0+|0+|零|zeros?)(?![a-z0-9_']|\s*(?:bytes?\b|个?字节))",
+    r"[\s:=：为是值到]*(?:0x0+|0+|零|zeros?)(?![a-z0-9_']|\.\d|\s*(?:bytes?\b|个?字节))",
     re.ASCII,
 )
 _ONE = re.compile(r"(?:\d*'s?[bodh]|')?0*1", re.IGNORECASE)
@@ -126,6 +130,17 @@ _BIT_OR = re.compile(r"(?<!\|)\|(?!\|)")
 _ELSE = re.compile(r"!\(\s*[^()]{1,160}\)")
 _LOW = re.compile(r":\s*0\s*\]")
 _DATA_ROLES = {"result", "mux", "buffer", "capture", "commit", "accumulate", "invert", "state"}
+
+
+def _observed(pattern, text):
+    """A later observation supersedes a preceding expectation in the same clause."""
+    for m in pattern.finditer(text):
+        if m[0].startswith(("实际", "actual", "observed", "got")):
+            return True
+        context = list(_ZERO_CONTEXT.finditer(text[max(0, m.start() - 80) : m.start()]))
+        if not context or not context[-1]["expected"]:
+            return True
+    return False
 
 
 def _fields(text):
@@ -173,8 +188,8 @@ def _action(text):
     """Prefer the failing update over setup or a later incidental action."""
     best, action = -2, ""
     for match in _ACTION.finditer(text):
-        before = text[max(0, match.start() - 12) : match.start()]
-        after = text[match.end() : match.end() + 12]
+        before = text[max(0, match.start() - 24) : match.start()]
+        after = text[match.end() : match.end() + 24]
         if _OBSERVED.search(before):
             return match.lastgroup
         if _EXPECTED.search(before):
@@ -204,13 +219,10 @@ def _transaction_roles(roles, text, has):
     ):
         roles["boundary"] = _BOUNDARY
     report = has(
-        r"寄存器|状态字|读回|回读|(?:错误|故障|异常)(?:详情|信息|码|记录|状态)|"
+        r"寄存器|状态字|读回|回读|读到|读出|\bread data\b|(?:错误|故障|异常)(?:详情|信息|码|记录|状态)|"
         r"\b(?:registers?|csr|readback|(?:fault|error|exception)[ -](?:record|detail|code|status)s?)\b"
     )
-    if report and any(
-        not _EXPECTED_ZERO.search(text[max(0, m.start() - 26) : m.start()])
-        for m in _READ_ZERO.finditer(text)
-    ):
+    if report and _observed(_READ_ZERO, text):
         roles["read_zero"] = "valid vld record rdata prdata data status entry register"
         if has(r"错误|故障|异常|error|fault|exception"):
             roles["diagnostic"] = "fault err error detail cause"
@@ -337,7 +349,9 @@ def parse(symptom):
     unaligned = has(r"非对齐|未对齐|不对齐|unaligned|misalign")
     packing = (
         missing
-        or (payload and _OBSERVED_ZERO.search(text))
+        or (payload and has(r"字节|局部|部分|移位|打包|拼接|分片|"
+                            r"\b(?:bytes?|lanes?|shift\w*|pack\w*|slice\w*)\b")
+            and _observed(_OBSERVED_ZERO, text))
         or (unaligned and (payload or has(r"搬运|写入|读出|拷贝|\b(?:copy|transfer|write|read)\b")))
     )
     if (

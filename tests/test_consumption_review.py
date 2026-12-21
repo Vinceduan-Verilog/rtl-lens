@@ -232,6 +232,18 @@ class ConsumptionTests(unittest.TestCase):
         at_43 = row(other.replace("ns=42", "ns=43"), 2, "43")
         self.assertEqual(check([row(text), at_43], [CLAIM])["status"], SUPPORT)
 
+    def test_unknown_peer_gates_disqualify_both_legacy_and_default(self):
+        for prefix in (BASE, BASE.replace("scope=top.q ", "")):
+            for claim in (CLAIM, dict(CLAIM, channel="default")):
+                for gate in ("fire=X", "pop=Z", "empty=x", "valid=z", "ready=2"):
+                    with self.subTest(prefix=prefix, claim=claim, gate=gate):
+                        data = [row(prefix + "valid=1 ready=1"), row(prefix + gate, 2)]
+                        self.assertEqual(check(data, [claim])["edges"][0]["status"], "unknown")
+                low = [row(prefix + "fire=1"), row(prefix + "ready=0", 2)]
+                self.assertEqual(check(low, [claim])["status"], "inconclusive")
+                other = [row(prefix + "fire=1"), row(prefix + "aw_valid=X data=Z", 2)]
+                self.assertEqual(check(other, [claim])["status"], SUPPORT)
+
     def test_report_is_not_a_monitor_edge(self):
         for event in ("UVM_FATAL", "UVM_ERROR", "ERROR", "ASSERT_FAIL"):
             self.review(BASE.replace("TAKE", event) + "valid=1 ready=1", "inconclusive")

@@ -49,6 +49,10 @@ class ProjectResume(unittest.TestCase):
     def page(self, **kwargs):
         return self.client.call("search_file", text="module", limit=1, **kwargs)
 
+    def test_overview_hides_internal_resume_generation(self):
+        self.assertNotIn("search_generation", self.client.call("overview"))
+        self.assertTrue(self.page().get("search_id"))
+
     def error(self, **kwargs):
         out = self.client.rpc("tools/call", {"name": "search_file", "arguments": kwargs})
         self.assertTrue(out.get("isError"), out)

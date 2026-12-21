@@ -37,7 +37,7 @@ _CONCEPTS = (
     (r"超时|超時|timeout|timed out", ("timeout", "timed")),
     (r"比对|失配|mismatch|miscompare", ("mismatch", "compare")),
 )
-_RULES = [(re.compile(p, re.IGNORECASE), words) for p, words in _CONCEPTS]
+_RULES = [(re.compile(p, re.IGNORECASE | re.ASCII), words) for p, words in _CONCEPTS]
 
 
 class Candidates:

@@ -206,13 +206,13 @@ def _conflicts(records, selected, channels):
             for name, bits, status in _probes(fields, channels):
                 if status != _UNKNOWN:
                     bits["accepted"] = int(status == _SUPPORTED)
-                elif name and (bits.get("valid") == 0 or bits.get("ready") == 0):
+                elif bits.get("valid") == 0 or bits.get("ready") == 0:
                     # A lone low gate can disqualify a peer's fire, never prove a transfer.
                     bits["accepted"] = 0
                 probes[domain, event, name].append((line, bits))
         for (domain, _, channel), peers in probes.items():
             blocked = any(affects(scope, domain[0]) for scope in inhibited)
-            if not blocked and (len(peers) == 1 or (not channel and domain[0] is None)):
+            if not blocked and len(peers) == 1:
                 continue
             seen = defaultdict(set)
             uncertain = False
@@ -220,7 +220,7 @@ def _conflicts(records, selected, channels):
                 for key, value in bits.items():
                     if value in (0, 1):
                         seen[key].add(value)
-                    elif channel:
+                    else:
                         uncertain = True
             if blocked or uncertain or any(len(v) > 1 for v in seen.values()):
                 conflicts.update((line, channel) for line, _ in peers)

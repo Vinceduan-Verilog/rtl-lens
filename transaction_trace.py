@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 import re
 
-from evidence import confidence_notes, on_final_edge
+from evidence import _LOG_TIME, confidence_notes, on_final_edge
 from reset_barrier import inhibited, mapped_label, plausible, text_barrier
 from sample_check import _number
 
@@ -26,6 +26,11 @@ _MAX_INTEGER = (1 << 53) - 1
 _MAX_RULES = 32
 _MAX_EVENTS_PER_SAMPLE = 128
 _MAX_WORK = 1200000
+# Timestamp parts can be separate words, e.g. "@ 10 ns" or "time : 10".
+_TIME_PART = re.compile(
+    r"(?:[0-9]+(?:\.[0-9]+)?(?:[munpf]?s)?|(?:time_)?[munpf]?s|\$?time|t|ts|timestamp|[:=#])",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def _reference(token):
@@ -120,8 +125,17 @@ def _decode(text, is_json, rules):
                 duplicate |= name in fields
                 fields[name] = value
             elif word in rules or (not rules and word.lower() in _SCHEMA):
+                # Only the first bare non-time word can introduce a canonical
+                # transaction. Preserve duplicate labels and strict barriers.
+                if (
+                    bare_words and not labels and not rules
+                    and word.lower() not in ("reset", "flush")
+                ):
+                    continue
                 labels.append(word)
-            elif not word.startswith("@"):
+            elif not word.startswith("@") and not (
+                _TIME_PART.fullmatch(word) or _LOG_TIME.fullmatch(word)
+            ):
                 bare_words += 1
         if "event" in fields:
             label = fields["event"]

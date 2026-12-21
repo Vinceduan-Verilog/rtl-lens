@@ -193,6 +193,27 @@ ns=9 RETURN id=5 data=21"""
         out = trace(self.capture(FIRST + "ns=2 event=retire RETIRE slot=2 stream=0"))
         self.assertEqual(out["counts"]["retire"], 1)
 
+    def test_prose_is_not_a_canonical_ledger_event(self):
+        for note in ("NOTE function return value", "log accept return id=4",
+                     "INFO pick item slot=2", "monitor REPLAY RETIRE slot=2 stream=0"):
+            with self.subTest(note=note):
+                out = trace(self.capture(FIRST + "ns=2 " + note + "\n" + SECOND + THIRD))
+                self.assertEqual(out["status"], "observed")
+                self.assertEqual(out["ignored_rows"], 1)
+                self.assertEqual(out["counts"]["replay_early"], 1)
+        for text in ("ns=2 RETURN", "ns=2 NOTE event=RETURN", "ns=2 RETURN PICK id=4"):
+            self.assertTrue(trace(self.capture(FIRST + text + "\n" + THIRD))["partial"])
+
+    def test_explicit_mapped_and_split_time_labels(self):
+        for text in ("ns=2 NOTE event=RETURN id=4", "@ 2 ns RETURN id=4",
+                     "time=2 ns return id=4", "ns=2 id=4 RETURN", "time:2ns RETURN id=4"):
+            with self.subTest(text=text):
+                out = trace(self.capture(FIRST + text + "\n"))
+                self.assertEqual(out["counts"]["return"], 1)
+        out = trace(self.capture("ns=2 NOTE function return value id=4\n"),
+                    mapping="return return id=id")
+        self.assertEqual(out["channels"]["return"], 1)
+
     def test_stop_before_rejected_edge(self):
         with patch.object(ownership, "_MAX", 2):
             for size in (3, 4):
