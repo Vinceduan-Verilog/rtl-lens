@@ -1,6 +1,12 @@
-# EdgeWeave 0.32.0 测试与复现
+# EdgeWeave 0.33.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="checks-033"></a>
+
+## 0.33.0 逐段证据与答卷
+
+用 `python -I -B -X utf8 selftest.py --all` 运行全量回归。[使用示例](GUIDE.md#review-033)对应的合成反例包括复位打断、载荷错配、同名多次传输、空闲期配置保持有效、常量关闭、断言绑定歧义、时间范围末端错误、歧义进制、跨页表格、拆批末项故意错值。专项入口为 `tests/test_segments33.py`、`test_assertion_scope33.py`、`test_answer_consistency33.py`、`test_audit33.py` 和 `test_argument_repair33.py`。用子进程向命令行送入合成 Stop 事件并检查一次重试保护。真实模型答卷应在相同工具和提示条件下单独保存，交卷后复核，单独统计受控修订的效果。
 
 <a id="checks-032"></a>
 

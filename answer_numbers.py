@@ -82,6 +82,8 @@ def _evaluate(quote):
             return dict(kind="bit", bit=bit, claimed=claimed, actual=actual, **_describe(value))
     match = _BASE.fullmatch(text) or _DECIMAL.fullmatch(text)
     if match:
+        if not match[2] and any(re.fullmatch(r"[01]{4}(?:_[01]{4})+", v) for v in match.group(1, 3)):
+            return None
         left, right = (token.replace("_", "").lower() for token in match.group(1, 3))
         a, b = _number(left), _number(right)
         convert = _RADIX.get(right[:2], str)

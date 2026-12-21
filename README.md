@@ -8,6 +8,12 @@ EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.33.0 逐段追踪并复核最终答卷
+
+从一条异常采样出发，用 `transaction_chain.answer_review` 查找漏掉的握手、等待、状态更新和软件读回。用 `scope.active` 检查断言在任务空闲时是否仍可能触发。部分超长调用会拆批，请执行返回的 `argument_repair.next_calls`。交卷后可用 `lens.py review-answer` 检查实际文本，或在 Claude Code 项目中按需接入 Stop 钩子。
+
+[使用和限制](GUIDE.md#review-033) · [验证方法](VALIDATION.md#checks-033)
+
 ## 0.32.0 补全断言输入，逐项查漏
 
 向 `transaction_chain` 的 `answer_review` 提交主断言、健康样本和目标模块。工具会从小文件的静态声明中补齐可确定的位宽与常量，列出缺失输入，尝试构造可回放的反例。合成样例需要先核实协议是否合法。草稿中的移位、掩码和寄存器切片可一并检查，漏掉的等待拍会附带日志复查建议。

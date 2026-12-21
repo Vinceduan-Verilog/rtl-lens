@@ -113,6 +113,9 @@ def plan(samples, args, out, *, raw=None):
     missing_names = hints.get("channel_not_named", [])
     if missing_names:
         add("channel", [n for n, _ in missing_names], requested=missing_names)
+    for stage in out.get("segments", {}).get("stages", ()):
+        if stage["stage"] != "anchor":
+            add(stage["stage"], stage["missing"])
     for stage, entry in stages.items():
         add(stage, entry["missing"])
     add("citation", hints.get("claims_not_in_draft", []))

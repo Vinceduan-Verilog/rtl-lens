@@ -3,6 +3,7 @@
 import re
 
 import assertion_context
+import answer_consistency
 import assertion_syntax
 import assertion_timing
 import draft_bits
@@ -80,9 +81,9 @@ def check(args, out, samples, rows, unit, *, project=None):
             if check and check["status"] == "conflict":
                 report["period_check"] = dict(check, scope="Monitor clock only. SVA clock unverified.")
     if text:
-        out.update(assertion_context.inspect(project, args, text))
+        out.update(assertion_context.inspect(project, args, text, samples=samples))
         out["semantics"]["binding"] = binding
-    elif "healthy" in args or _OPERATOR.search(draft):
+    elif "healthy" in args or "scope" in args or _OPERATOR.search(draft):
         out["semantics"] = {
             "status": "unknown", "healthy": "unknown",
             "reason": "Pass one primary implication in assertion.property_text.",
@@ -92,6 +93,9 @@ def check(args, out, samples, rows, unit, *, project=None):
         if bits["checked"] or bits["unchecked"]:
             out["bits"] = bits
     if draft:
+        consistency = answer_consistency.check(draft, samples)
+        if consistency["checked"] or consistency["unchecked"]:
+            out["consistency"] = consistency
         stats = draft_numbers.review(
             draft, out.get("assertion") if binding not in ("different_text", "unverified") else None
         )
@@ -129,7 +133,11 @@ def summarize(args, out):
         issues.append("Stated period conflicts with the logged monitor clock. Inspect period_check.")
     if out.get("coverage", {}).get("status") in ("partial", "gaps"):
         issues.append("Use coverage to restore missing stages or explicitly mark them unobserved.")
-    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits")
+    if out.get("segments", {}).get("missing"):
+        issues.append("Read segments.missing and verify downstream handoffs even after finding the bug.")
+    if out.get("assertion_scope", {}).get("status") == "risk":
+        issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
+    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits", "consistency")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")

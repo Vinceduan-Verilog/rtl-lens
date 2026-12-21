@@ -1,10 +1,13 @@
 """Bounded, explicit pre-submission review of an agent's proposed evidence."""
+import hashlib
 import json
 import re
 
 import assertion_semantics
+import assertion_scope
 import assertion_timing
 import capture_review
+import causal_segments
 import chain_coverage
 import chain_followup
 import draft_bits
@@ -31,8 +34,8 @@ SCHEMA = {
                   "description": "Actual draft. Cite physical L3 or Markdown 日志行 | 时刻(ps) | 事件 "
                                  "with channel, exact field=value and changes. Include the checker "
                                  "and claimed evaluation time. Do not just pass a list of lines."},
-        "anchor": dict(_LINE, description="Earliest abnormal FIFO acceptance or post-state line. "
-                       "Trace back from this sample, not the latest transaction."),
+        "anchor": dict(_LINE, description="First abnormal physical sample or confirmed FIFO acceptance. "
+                       "Inspect segments for omitted downstream events. Use reverse for the selected crossing."),
         "channels": {
             "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": True,
             "description": "Verify named acceptances independently, including multiple on one line. "
@@ -46,6 +49,7 @@ SCHEMA = {
             },
         },
         "assertion": assertion_timing.SCHEMA,
+        "scope": assertion_scope.SCHEMA,
         "module": {"type": "string", "pattern": "^" + _FIELD + "$",
                    "description": "Exact RTL module containing the primary SVA. Use to complete "
                                   "sample widths, constants and array indices from one small indexed file."},
@@ -83,6 +87,10 @@ def validate(args):
         raise ValueError("Use a positive physical anchor line.")
     if "assertion" in args:
         assertion_timing.validate(args["assertion"])
+    if "scope" in args:
+        assertion_scope.validate(args["scope"])
+        if not args.get("assertion", {}).get("property_text") and "draft" not in args:
+            raise ValueError("Supply a primary assertion for the transaction scope.")
     if "module" in args and (not isinstance(args["module"], str)
                              or not re.fullmatch(_FIELD, args["module"])):
         raise ValueError("Use one exact RTL module name.")
@@ -230,7 +238,8 @@ def _bounded(out, maximum):
             plan["omitted"] += 1
         if fits():
             return out
-    for key in ("examples", "coverage", "prose", "bits", "inputs", "chain",
+    for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
+                "assertion_scope", "chain",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion"):
         if key not in out:
             continue
@@ -241,6 +250,7 @@ def _bounded(out, maximum):
             "period_check", "reason", "operator_matches", "unresolved", "healthy",
             "omitted_issues", "omitted", "unit", "trigger_time",
             "conditional_healthy", "synthetic", "tried", "triggered", "total",
+            "missing", "anchor", "gate", "clock", "reset",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -248,6 +258,20 @@ def _bounded(out, maximum):
     # Unreachable with current input bounds. Never let transport truncation imply success.
     return {"status": out["status"], "partial": True, "reduced": list(out),
             "scope": "Resubmit smaller independent claims for details."}
+
+
+def trusted(data):
+    """Use the same evidence boundary for live reviews and final answer files."""
+    _, rows, page = data
+    if page["partial"] or page["time_unit"] == "mixed":
+        return {}
+    tail = page.get("confidence", {}).get("unterminated")
+    return {
+        row["line"]: row for row in rows
+        if row.get("time") and not row.get("weak_time_field")
+        and not row.get("unterminated") and not row.get("clipped")
+        and not on_final_edge(tail, row["line"], row["time"])
+    }
 
 
 def review(capture, args, maximum=14500, *, project=None):
@@ -270,18 +294,14 @@ def review(capture, args, maximum=14500, *, project=None):
     out = _evidence(data, cited, claims)
     tail = page.get("confidence", {}).get("unterminated")
     reliable = not page["partial"] and page["time_unit"] != "mixed"
-    live = {
-        row["line"]: row for row in rows
-        if reliable and row.get("time") and not row.get("weak_time_field")
-        and not row.get("unterminated") and not row.get("clipped")
-        and not on_final_edge(tail, row["line"], row["time"])
-    }
+    live = trusted(data)
     draft_refs = chain_coverage.references(args.get("draft", ""))
     out["unverified_lines"] = sorted((set(cited) | set(draft_refs)) - live.keys())
     samples = list(live.values())
     if "draft" in args:
         from table_review import check as review_table
 
+        out["draft_sha256"] = hashlib.sha256(args["draft"].encode("utf8")).hexdigest()
         out["numbers"] = check(args["draft"])
         if "|" in args["draft"]:
             table = review_table(args["draft"], samples)
@@ -324,6 +344,10 @@ def review(capture, args, maximum=14500, *, project=None):
             out["reverse"]["gaps"] = [reason]
     elif set(cited).difference(r["line"] for r in rows):
         out["window"]["reason"] = "Some citations are outside the last 512 rows or missing."
+    if reliable and not (hasattr(capture, "chain_rules") or hasattr(capture, "event_rules")):
+        route = causal_segments.review(rows, args, out, samples)
+        if route:
+            out["segments"] = route
     if reliable and "draft" in args:
         coverage = chain_coverage.review(rows, args, out)
         if coverage:

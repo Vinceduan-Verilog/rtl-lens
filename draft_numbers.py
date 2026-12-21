@@ -73,6 +73,9 @@ def _integer(text):
             if pop() != ")":
                 raise ValueError
         else:
+            if re.fullmatch(r"[01]{4}(?:_[01]{4})+", token):
+                # Unprefixed grouped bits may also be decimal. Require a radix.
+                raise ValueError
             value = _number(token.replace("_", ""))
             if value is None:
                 raise ValueError

@@ -7,6 +7,7 @@ import assertion_declarations
 import assertion_examples
 import assertion_inputs
 import assertion_semantics
+import assertion_scope
 from source_search import _check, _path_stat
 
 
@@ -47,7 +48,7 @@ def _resolve(reader, module):
         return {"reason": "Source unreadable or changed. Refresh the index."}
 
 
-def inspect(reader, args, text):
+def inspect(reader, args, text, *, samples=()):
     module = args.get("module", "")
     source = _resolve(reader, module) if module else {}
     code = source.get("text", "")
@@ -74,4 +75,5 @@ def inspect(reader, args, text):
         examples = dict(status="unsupported", synthetic=True, tried=0, triggered=0, examples=[])
     else:
         examples = assertion_examples.review(text, sample if not info["assumptions"] else None, scanned)
-    return dict(inputs=info, semantics=result, examples=examples)
+    scope = assertion_scope.review(text, args, samples=samples, scanned=scanned)
+    return dict(inputs=info, semantics=result, examples=examples, assertion_scope=scope)

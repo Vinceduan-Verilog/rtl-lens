@@ -1,10 +1,49 @@
-# EdgeWeave（沿迹）0.32.0 使用指南
+# EdgeWeave（沿迹）0.33.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-033"></a>
+
+### 0.33.0 追踪每个阶段并检查最终文本
+
+在原始文本或 JSONL 采样日志上调用 `transaction_chain`。下面是一个假设的例子。第 12 行是发送端接收请求的时刻，配置位可以在空闲期保持为 1。
+
+```json
+{"answer_review":{
+  "anchor":12,
+  "draft":"L12 请求被接收，实际载荷仍需核实。",
+  "channels":[{"line":12,"channel":"default"}],
+  "assertion":{"line":12,"operator":"|->","property_text":"@(posedge clk) disable iff (!rst_n) cfg_en && active |-> ok"},
+  "scope":{"active":"active","enable":"cfg_en","clock":"clk","edge":"posedge","reset":"rst_n","reset_active":0},
+  "healthy":{"pre":{"active":1,"cfg_en":1,"rst_n":1,"ok":1}}
+}}
+```
+
+1. 检查 `segments.stages` 的行号，回到原始日志确认门控、事务标识、载荷及复位。区分写入、可见但受阻、真正接收、更新前采样、更新后状态、下一次观测和读回。连续行号不能证明因果关系。`missing` 仅表示缺少引用，`unexplained_waits` 提醒检查文字是否同时说明载荷可见和阻塞条件。候选太多、证据不完整、跨复位或时刻不可靠时允许留空。结合 `reverse`、`followup.items` 和 RTL 找到第一次使能的比较。
+2. 在 `assertion_scope` 中查看配置单独触发、常量关闭、活动极性、时钟、复位及合成空闲样本。`active` 为一位无符号控制，默认高有效，低有效用 `active_value: 0`。可另给高有效配置 `enable`。复位信号及其有效值须成对给出。提供真实健康样本验证可达性。空闲探针触发只提示风险，误报须由合法健康流量确认。跨拍还需排除任务切换。
+3. MCP 原始日志模式对部分参数自动拆批。`snippet.also` 超过 5 个，或多行请求的 `context` 超过 24 时，保留原上下文拆分。`answer_review.values` 每批最多 8 项。首批立即执行，其余依次调用 `argument_repair.next_calls`。后续批只核对剩余数值，需自行汇总。超过 16 批或字节预算时显式报错。未配置快照且尚未扫描时，`trace_events.from_line` 可在首个有界窗口内直接定位。不会猜测字段、放宽类型或改写采样时刻。
+
+#### 核对真正交出的答卷
+
+MCP 只看到调用者提交的草稿。可把最终 Markdown 文件交给本机命令，或通过标准输入传入。
+
+```bash
+python3 -I -B -X utf8 lens.py review-answer --capture /data/run.log answer.md
+```
+
+输入为 UTF-8，最多 32768 个字符。报告给出原文摘要 `draft_sha256`、答卷行号、数值矛盾、超出窗口的引用和待查环节。按 4096 字符分页，跨页延续常规表头。超长单行跳过。引用、代码和示例会尽量排除。仅尝试检查首个支持的断言代码块。显式算式、十六进制字段、时间范围和位图只在可判定时核对。不能判定的项、备选阶段、可能重叠的计数均不可当作通过率。仅取有界日志窗口，请先核对 `window`。普通文本复核无需联网。
+
+如希望在 Claude Code 结束回复时自动检查，可在可信项目的本地配置中按需合入以下 [Stop 钩子](https://code.claude.com/docs/en/hooks#stop)，将两个绝对路径换成实际路径。默认安装不修改钩子。
+
+```json
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 -I -B -X utf8 /opt/edgeweave/lens.py review-answer --capture /data/run.log --claude-stop"}]}]}}
+```
+
+只解析不超过 1 MiB 的事件中的 `last_assistant_message`。默认只提示。命令末尾可加 `--retry`，仅在明确数值冲突且 `stop_hook_active` 为 false 时请求一次修正。缺失、格式异常、作用域风险和证据不足仅提示。钩子不回传原文片段。自动修订可能增加耗时和模型用量。未配置时使用文件命令即可。
 
 <a id="review-032"></a>
 

@@ -212,7 +212,8 @@ register(
     "line), channels, draft (actual table and conclusion), assertion (line, operator, period, "
     "property_text copied from the primary SVA), module (exact RTL name for widths/constants) "
     "and healthy (one legal triggering example including resets and indexed elements). "
-    "Inspect followup.items, inputs.missing, examples, bits and submission. Recheck gaps. "
+    "Add scope.active for a sampled task gate. Inspect segments, followup.items, inputs.missing, "
+    "assertion_scope, consistency and submission. Recheck gaps, including the final checker. "
     "For rigorous path checks use self_check alone. "
     "Resolve numeric_diff (bit 0 = LSB) before drawing conclusions. "
     "Use physical line numbers, original labels and fields from trace_events. "
@@ -511,12 +512,12 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.32.0"}
+INFO = {"name": "rtl-lens", "version": "0.33.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "EdgeWeave (rtl-lens). Check freshness and coverage. Start with debug_start using the original symptom, "
     "preserving Chinese text. Put inferred translations and guesses in terms. "
-    "Before reporting, call transaction_chain(answer_review={anchor,channels,draft,assertion,module,healthy}) "
+    "Before reporting, call transaction_chain(answer_review={anchor,channels,draft,assertion,module,healthy,scope}) "
     "on sampled logs. Select the earliest affected transaction. Cite enqueue, blocked reads, "
     "acceptance, post-state and first enabled checker separately. For each transfer show both "
     "gates or actual fire and time. Check your Markdown table with columns 日志行 | 时刻(ps) | "
@@ -527,9 +528,12 @@ DEBUG_INSTRUCTIONS = (
     "Give the RTL module, healthy.pre/next including disable iff inputs, exact names like "
     "array[2] and typed values for unknown widths. Inspect inputs.missing and test whether "
     "synthetic examples are legal. Check bit formulas and register slices with fields. "
-    "Resolve followup.items one by one. Inspect missing edges with the suggested calls, "
-    "check the first enabled comparison in source, then revise and recheck the draft. "
-    "Unchecked values and unknown gates remain unverified. "
+    "Read segments and resolve followup.items one by one. Trace the payload beyond the local fault "
+    "through every sampled destination. State what legally changed and what should have held. "
+    "Check scope.active in RTL, distinguish idle from task failures and inspect missing edges. "
+    "Check the first enabled comparison in source, then revise and recheck the draft. "
+    "Unchecked values and unknown gates remain unverified. Complete argument_repair.next_calls. "
+    "Do not change formulas or invent times after review. Keep packed fields at their full widths. "
     "For capture_review.sampled_cdc cite the write, visible-but-blocked samples and acceptance "
     "with clock and time. Check source trigger, post-edge state and downstream consumer separately. "
     "Resolve numeric_diff by checking differing bits. An unequal number is not a base conversion. "
@@ -861,7 +865,7 @@ def _observation(capture, name, args, project=None):
             "for each row. Compare identity and payload with link and value separately. "
             "Then call answer_review with draft, module, assertion.property_text, period in raw units "
             "and a legal trigger including reset in healthy.pre (add healthy.next for |=>). "
-            "Check followup.items and inputs.missing."
+            "Check segments and inputs.missing. Include scope.active for a transaction-bound assertion."
         )
     result["freshness"] = {"status": "stale" if stale else "verified", "checked": 1}
     if not stale:
@@ -1111,7 +1115,16 @@ def handle(req, reader, version=None):
         return {"tools": tools}
     if method == "tools/call":
         try:
-            out = invoke(reader, p.get("name"), p.get("arguments", {}))
+            name, args = p.get("name"), p.get("arguments", {})
+            capture = getattr(reader, "capture", None)
+            if (name in ("snippet", "transaction_chain", "trace_events") and capture is not None
+                    and not hasattr(capture, "chain_rules") and not hasattr(capture, "event_rules")
+                    and capture.summary()["format"] in ("log", "jsonl")):
+                import argument_repair
+
+                out = argument_repair.call(reader, name, args, invoke, validate, MAX_BYTES)
+            else:
+                out = invoke(reader, name, args)
             text = encode(out)
             diagnosis = getattr(reader, "diagnosis", None)
             if diagnosis:

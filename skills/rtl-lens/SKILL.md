@@ -72,6 +72,8 @@ For sampled text or JSONL with a known error time, start with `transaction_at(ti
 
 With a text or JSONL capture attached and `answer_review` available (0.28.0+), call `transaction_chain(answer_review={...})` alone before reporting numeric claims or a sampled path. Include one or more of these fields.
 
+For EdgeWeave 0.33.0 and later, resolve each `segments.stages` candidate from the earliest anomaly through the first enabled checker. Explain when data is visible but blocked. Check identity, state changes and readback separately. Set `scope.active` to a sampled one-bit task control when checking an assertion. Inspect idle triggers and legal back-to-back transfers. Complete each pending `argument_repair.next_calls` batch. A partial review covers only the executed batch. If the final Markdown is available locally, run `python3 -I -B -X utf8 lens.py review-answer --capture LOG ANSWER.md`. Confirm any numeric conflicts against primary evidence. Treat unverified lines and unsupported expressions as open.
+
 For EdgeWeave 0.32.0 and later, add the exact RTL `module` for literal declaration lookup. Provide the real disable inputs on both edges, sized values for uncertain widths and exact array elements. Check `inputs.missing` and `inputs.warnings`. Only count observed healthy failures as false alarms. Verify the reachability of synthetic `examples` and keep reset assumptions conditional. Check bit formulas in `bits` and pass explicit register slices via `fields`. Work through `followup.items`, execute the applicable calls and confirm the physical lines. Keep unlinked neighbors provisional. Resubmit the revised draft.
 
 For EdgeWeave 0.31.0 and later, review the exact draft before sending.

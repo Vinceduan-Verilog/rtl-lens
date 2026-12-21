@@ -12,6 +12,11 @@ import cli_views
 def _run():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
+    review = sub.add_parser("review-answer", help="Check a final answer or Claude Code Stop event")
+    review.add_argument("answer", nargs="?", default="-", help="UTF-8 answer file, or - for stdin")
+    review.add_argument("--capture", required=True, help="Completed operator-selected text or JSONL log")
+    review.add_argument("--claude-stop", action="store_true", help="Read a Claude Code Stop event on stdin")
+    review.add_argument("--retry", action="store_true", help="Ask once for correction on definite conflicts")
     doctor = sub.add_parser("doctor", help="Inspect the environment and print stdio settings")
     doctor.add_argument("--db", default="rtl-lens.db", help="Index path (default: rtl-lens.db)")
     doctor.add_argument("--root", help="Include this project root for a managed server")
@@ -133,6 +138,10 @@ def _run():
             p.add_argument("arguments", nargs="*", help="key=value pairs or one JSON object")
             p.add_argument("--json", action="store_true", help="Print compact JSON on one line")
     args = cli.parse_args()
+    if args.action == "review-answer":
+        import answer_audit
+
+        return answer_audit.main(args)
     if args.action == "doctor":
         return cli_views.doctor(args)
     if args.action == "monitor":
