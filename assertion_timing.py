@@ -4,8 +4,9 @@ The input describes the user's property, not an executable SVA fragment. A
 period supplied by the caller is an assumption, never inferred from sparse logs.
 """
 import re
-from decimal import Decimal, localcontext
+from decimal import Decimal, Inexact, localcontext
 
+import reset_barrier
 from sample_check import _number
 from sampled_cdc import _DECIMAL, _NAME, _UNKNOWN_TAG
 from transaction_selfcheck import _POLARITY, _clock
@@ -21,11 +22,14 @@ SCHEMA = {
         "or the edge scheduling an enable via NBA. period and claimed_time use raw log "
         "units. Use enable_after=1 if the new enable is first sampled on the next edge. "
         "Without period, a unique same-clock cycle counter can identify the evaluation sample. "
-        "delay is an extra fixed ##N. Optional field and expected test equality at evaluation."
+        "delay is an extra fixed ##N. Optional field and expected test equality at evaluation. "
+        "Check period_check. A sparse sample gap cannot prove a period. Supply property_text "
+        "to cross-check the implication operator with the actual draft."
     ),
     "properties": {
         "line": {"type": "integer", "minimum": 1, "maximum": _LIMIT},
         "operator": {"type": "string", "enum": ["|->", "|=>"]},
+        "property_text": {"type": "string", "maxLength": 1024, "minLength": 1},
         "period": _TIME, "claimed_time": _TIME,
         "enable_after": {"type": "integer", "minimum": 0, "maximum": 1},
         "delay": {"type": "integer", "minimum": 0, "maximum": 1024},
@@ -40,6 +44,10 @@ def validate(spec):
     if (not isinstance(spec, dict) or spec.keys() - SCHEMA["properties"].keys()
             or spec.get("operator") not in ("|->", "|=>")):
         raise ValueError("Provide assertion with line and operator |-> or |=>.")
+    if "property_text" in spec:
+        text = spec["property_text"]
+        if not isinstance(text, str) or not text.strip() or len(text) > 1024:
+            raise ValueError("Provide 1..1024 characters of the draft property.")
     for key, low, high in (("line", 1, _LIMIT), ("delay", 0, 1024), ("enable_after", 0, 1)):
         n = spec.get(key, 0)
         if type(n) is not int or not low <= n <= high:
@@ -96,31 +104,102 @@ def _pre(fields):
     return bool(phases) and all(p == "pre" for p in phases)
 
 
-def _cycles(samples, ref, offset):
+def _cycles(samples, ref, offset, end):
     """Only use explicit cycle counts. Reject reused counters or contradictory edges."""
-    start, identity, fields, _ = ref
-    initial = _number(fields.get("cycle"))
-    if initial is None:
+    start, identity = ref[:2]
+    pairs = [(tick, _number(fields["cycle"]))
+             for _, (tick, key, fields, _) in samples
+             if key == identity and _pre(fields) and tick >= start and "cycle" in fields]
+    anchors = {n for tick, n in pairs if tick == start}
+    if not anchors:
         return {}
-    indices = {}
-    times = {}
-    for _, (tick, key, fields, _) in samples:
-        if key != identity or not _pre(fields) or tick < start or "cycle" not in fields:
-            continue
-        n = _number(fields["cycle"])
-        if n is None or n < initial or n > _LIMIT:
+    if len(anchors) != 1:
+        return None
+    initial = anchors.pop()
+    if initial is None or initial > _LIMIT:
+        return None
+    target_ticks = {tick for tick, n in pairs if n == initial + offset}
+    if end is None:
+        if not target_ticks:
             return {}
+        if len(target_ticks) != 1:
+            return None
+        end = target_ticks.pop()
+    indices, times = {}, {}
+    for tick, n in pairs:
+        if tick > end:
+            if n is not None and initial <= n <= initial + offset:
+                return None
+            continue
+        if n is None or not initial <= n <= min(initial + offset, _LIMIT):
+            return None
         index = n - initial
-        if index > offset:
-            continue
         if indices.setdefault(index, tick) != tick or times.setdefault(tick, index) != index:
-            return {}
+            return None
     if sorted(indices) != [times[t] for t in sorted(times)]:
-        return {}
+        return None
     return indices
 
 
-def derive(rows, spec, unit):
+def _barriers(rows, scope, start, first_line):
+    """An asynchronous reset can occur without an edge of the sampled clock."""
+    from consumption_review import _columns
+
+    for row in rows:
+        stamp = row.get("time")
+        if isinstance(stamp, str) and _DECIMAL.fullmatch(stamp) and not row.get("weak_time_field"):
+            if Decimal(stamp) < start:
+                continue
+        elif row["line"] < first_line:
+            continue
+        text = row.get("text", "")
+        try:
+            event, fields = _columns(text)
+        except (ValueError, RecursionError):
+            event, fields = None, {}
+        if ((not event and reset_barrier.text_barrier(text))
+                or (event and reset_barrier.affects(fields.get("scope"), scope)
+                    and reset_barrier.inhibited(event, fields))):
+            if row.get("weak_time_field") or not stamp or not _DECIMAL.fullmatch(stamp):
+                yield start
+            else:
+                yield Decimal(stamp)
+
+
+def _period_check(samples, ref, target, period, cycles):
+    """Use pre-edge samples to falsify a period, never infer one from sparse prints."""
+    start, identity = ref[:2]
+    count = 0
+    counter = {}
+    for row, (tick, key, fields, _) in samples:
+        if key != identity or not _pre(fields) or not start < tick <= target:
+            continue
+        delta = tick - start
+        if delta % period:
+            return dict(status="conflict", line=row["line"], elapsed=format(delta, "f"),
+                        reason="Same edge sampled off grid. Verify the period, units and clock.")
+        if "cycle" in fields:
+            n = _number(fields["cycle"])
+            if (n is None or n > _LIMIT or counter.setdefault(tick, n) != n):
+                return dict(status="conflict", line=row["line"],
+                            reason="Unknown or inconsistent counter on a sampled edge.")
+        count += 1
+    spans = [n for n in cycles if n]
+    if spans:
+        n = max(spans)
+        return dict(status="counter_supported", cycles=n, elapsed=format(cycles[n] - start, "f"),
+                    period=format(period, "f"))
+    if len(counter) >= 2:
+        first, last = min(counter), max(counter)
+        if any((n - counter[first]) * period != t - first for t, n in counter.items()):
+            return dict(status="conflict", reason="Counter span conflicts with supplied period.")
+        return dict(status="counter_supported", cycles=counter[last] - counter[first],
+                    elapsed=format(last - first, "f"), period=format(period, "f"))
+    return dict(status="compatible" if count else "unverified", observations=count,
+                reason="Sparse prints only constrain a period. Verify clock settings or cycle counts.")
+
+
+def derive(rows, spec, unit, *, context=None):
     """Check timing separately from any claim of a property failure."""
     validate(spec)
     offset = spec.get("enable_after", 0) + int(spec["operator"] == "|=>") + spec.get("delay", 0)
@@ -128,6 +207,18 @@ def derive(rows, spec, unit):
            "unit": unit, "comparison": "unknown",
            "scope": ("Conditional on antecedent, continuous clock, stated enable timing and no "
                      "disable. A pre-edge value mismatch is not an observed assertion report.")}
+    if "property_text" in spec:
+        if any(token in spec["property_text"] for token in ('"', "//", "/*", "*/", '`')):
+            out["reason"] = "Use a single plain implication without comments, strings or macros."
+            return out
+        ops = re.findall(r"\|[-=]>", spec["property_text"])
+        if len(ops) != 1:
+            out["reason"] = "Supply a single implication. No SVA parsing or simulation performed."
+            return out
+        if ops[0] != spec["operator"]:
+            out.update(status="contradicted", reason="Draft implication differs from operator.")
+            return out
+        out["operator_matches"] = True
     anchors = [row for row in rows if row.get("line") == spec["line"]]
     ref = _sample(anchors[0]) if len(anchors) == 1 else None
     if not ref or not _pre(ref[2]) or ref[3]:
@@ -136,7 +227,22 @@ def derive(rows, spec, unit):
     start, identity, _, _ = ref
     out.update(clock=identity[1], start_time=format(start, "f"))
     samples = [(r, item) for r in rows if (item := _sample(r)) and item[1][:2] == identity[:2]]
-    cycles = _cycles(samples, ref, offset) if offset else {}
+    period = Decimal(spec.get("period", 0))
+    with localcontext() as ctx:
+        ctx.prec = 64
+        end = start + period * offset if period else None
+    barrier = min(_barriers(rows if context is None else context, identity[0], start, spec["line"]),
+                  default=None)
+    if barrier is not None:
+        if barrier == start or (end is not None and barrier <= end):
+            out["reason"] = "Reset or flush may cancel the property attempt."
+            return out
+        samples = [(r, item) for r, item in samples if item[0] < barrier]
+    cycles = _cycles(samples, ref, offset, end) if offset else {}
+    if cycles is None:
+        out.update(period_check={"status": "conflict"},
+                   reason="Inconsistent, reused or unknown cycle count. Verify clock and reset.")
+        return out
     lag = spec.get("enable_after", 0)
     if offset and "period" not in spec:
         if offset not in cycles:
@@ -144,15 +250,37 @@ def derive(rows, spec, unit):
             return out
         trigger, target = cycles.get(lag), cycles[offset]
         out["basis"] = "Assumes cycle is a free-running counter of this sampling edge."
+        with localcontext() as ctx:
+            ctx.prec = 64
+            ctx.clear_flags()
+            elapsed = target - start
+            period = elapsed / offset
+            if (any((t - start) * offset != elapsed * n for n, t in cycles.items())
+                    or any(key == identity and _pre(fields) and start < tick <= target
+                           and ((tick - start) * offset) % elapsed
+                           for _, (tick, key, fields, _) in samples)):
+                out.update(period_check={"status": "conflict"},
+                           reason="Observed edges disagree with the free-running cycle counter.")
+                return out
+            check = dict(status="counter_supported", cycles=offset, elapsed=format(elapsed, "f"))
+            if not ctx.flags[Inexact]:
+                check["period"] = format(period, "f")
+            out["period_check"] = check
     else:
         with localcontext() as ctx:
             ctx.prec = 64
-            period = Decimal(spec.get("period", 0))
             trigger = start + period * lag
             target = start + period * offset
             if any(start + period * count != t for count, t in cycles.items()):
+                out["period_check"] = {"status": "conflict"}
                 out["reason"] = "Stated period disagrees with logged cycle counts."
                 return out
+            if offset:
+                check = _period_check(samples, ref, target, period, cycles)
+                out["period_check"] = check
+                if check["status"] == "conflict":
+                    out["reason"] = check["reason"]
+                    return out
         if offset:
             out["assumed_period"] = format(period, "f")
     checks = []

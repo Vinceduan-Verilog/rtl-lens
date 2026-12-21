@@ -15,6 +15,19 @@ _CLAIM = {"line": 1, "field": "data", "value": 99}
 
 
 class ReviewLimits(unittest.TestCase):
+    def test_public_budget_reduction_explicitly_preserves_clock_conflict(self):
+        from answer_review import _bounded
+
+        data = {"status": "review_required", "assertion": {
+            "status": "unknown", "period_check": {"status": "conflict"}, "text": "s" * 1024,
+        }}
+        reduced = _bounded(data, 512)
+        self.assertIn("assertion", reduced["reduced"])
+        self.assertEqual(reduced["assertion"]["period_check"]["status"], "conflict")
+        tiny = _bounded(reduced, 128)
+        self.assertTrue(tiny["partial"])
+        self.assertIn("assertion", tiny["reduced"])
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

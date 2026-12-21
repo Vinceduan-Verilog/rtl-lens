@@ -5,7 +5,8 @@ from collections import defaultdict
 from decimal import Decimal
 
 from clock_crossing import crossing
-from evidence import confidence_notes
+from evidence import confidence_notes, on_final_edge
+from reset_barrier import text_barrier
 from sample_check import _number
 from transaction_scan import stale
 
@@ -110,16 +111,29 @@ class ClockWindow:
         self.limited = False
         self.cut = False
 
-    def add(self, row):
-        if self.limited or "CDC_" not in row["text"]:
+    def add(self, row, rules=None):
+        if self.limited:
             return
+        if "CDC_" not in row["text"]:
+            if rules:
+                from transaction_selfcheck import _barrier
+
+                try:
+                    blocked = _barrier(row["text"], False, rules)
+                except (ValueError, RecursionError):
+                    blocked = True
+            else:
+                blocked = text_barrier(row["text"])
+            if not blocked:
+                return
+            row = dict(row, barrier="reset")
         self.size += len(row["text"].encode("utf8"))
         if len(self.rows) >= 512 or self.size > 524288:
             self.limited = True
         else:
             self.rows.append(row)
 
-    def evaluate(self, transform=None, cut=False):
+    def evaluate(self, transform=None, cut=False, tail=None):
         """Require exactly one explicit transform reference before claiming a link."""
         if self.limited:
             return dict(status="partial", gaps=["Clock sample budget exceeded."], anchored=False)
@@ -154,6 +168,10 @@ class ClockWindow:
             clocks.pop("outcome", None)
             clocks["status"] = "partial"
             clocks["gaps"].append("Window ended before the capture was exhausted.")
+        if any(r.get("unterminated") or on_final_edge(tail, r["line"], r["time"]) for r in self.rows):
+            clocks.pop("outcome", None)
+            clocks["status"] = "partial"
+            clocks["gaps"].append("Verify the unterminated final CDC sample.")
         clocks["anchored"] = transform is not None
         return clocks
 
@@ -162,12 +180,8 @@ class ClockWindow:
             return
         transform = next((e for e in result["timeline"] if e["action"] == "transform"), None)
         if transform is not None:
-            clock = self.evaluate(transform, cut)
-            if any(r.get("unterminated") for r in self.rows):
-                clock.pop("outcome", None)
-                clock["status"] = "partial"
-                clock["gaps"].append("Verify the unterminated final CDC sample.")
-            result["clock_crossing"] = clock
+            tail = result["scan"].get("confidence", {}).get("unterminated")
+            result["clock_crossing"] = self.evaluate(transform, cut, tail)
 
 
 def neighbors(ledger, result):
@@ -239,6 +253,46 @@ def enrich(result):
     result.setdefault("clock_crossing", dict(status="unobserved", anchored=False, gaps=[_MISSING]))
 
 
+def _source_boundary(capture, scan, source):
+    """Look behind a requested source for resets printed first on that edge."""
+    from transaction_selfcheck import _barrier
+
+    line = source["line"]
+    if line == 1 or not source.get("time"):
+        return False
+    start = max(line - 128, 1)
+    tick = Decimal(source["time"])
+    links = {w for w in source["text"].split() if w.startswith("link=")}
+    blocked = False
+
+    def visit(row):
+        nonlocal blocked
+        if row["line"] >= line:
+            return False
+        if not row.get("time") or Decimal(row["time"]) != tick:
+            return
+        text = row["text"]
+        if row["line"] == start and start > 1:
+            blocked = True
+            return False
+        if "CDC_" in text:
+            other = [w for w in text.split() if w.startswith("link=")]
+            if len(other) == len(links) == 1 and other[0] not in links:
+                return
+        if _barrier(text, False, scan.stream.rules):
+            blocked = True
+            return False
+
+    try:
+        pos = capture.locate(scan.anchor(start), start)
+        prefix = capture.segment(*pos, visit, scan.unit)
+    except (ValueError, RecursionError):
+        return True
+    if prefix["status"] == "stale":
+        raise OSError("Stale capture")
+    return blocked or prefix["line"] < line
+
+
 def standalone(capture, source, line):
     """Use a scanned physical CDC_SOURCE line when there is no replay anomaly."""
     if capture.summary()["format"] != "log":
@@ -252,13 +306,14 @@ def standalone(capture, source, line):
             first.append(row)
         if row["line"] >= line + 4096 or row["line"] >= scan.line:
             return False
-        clock.add(row)
+        clock.add(row, scan.stream.rules)
         if clock.limited:
             return False
 
     try:
         pos = capture.locate(scan.anchor(line), line)
         chunk = capture.segment(*pos, visit, scan.unit)
+        blocked = bool(first) and _source_boundary(capture, scan, first[0])
     except OSError:
         return dict(stale(capture), timeline=[])
     if chunk["status"] == "stale" or not capture.fresh():
@@ -266,7 +321,12 @@ def standalone(capture, source, line):
     words = first[0]["text"].split() if first else []
     if len(words) < 2 or words[1] != "CDC_SOURCE" or "sample=pre" not in words:
         raise ValueError("clock_line must point to a CDC_SOURCE pre row.")
-    c = clock.evaluate(cut=chunk["partial"] or not chunk["eof"])
+    tail = chunk.get("confidence", {}).get("unterminated")
+    c = clock.evaluate(cut=chunk["partial"] or not chunk["eof"], tail=tail)
+    if blocked:
+        c.pop("outcome", None)
+        c["status"] = "partial"
+        c["gaps"].append("Cannot exclude a reset before the source sample on this edge.")
     out = dict(
         status=c["status"],
         timeline=[],

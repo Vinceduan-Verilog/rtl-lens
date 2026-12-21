@@ -6,15 +6,15 @@ alone cannot prove ownership. No event is inferred between sampled edges.
 
 import json
 import re
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from reset_barrier import affects, inhibited, provisional_ticks
 from sample_check import _number
 
 _TIME = re.compile(r"(?:time_)?(fs|ps|ns|us|ms|s|time)=([0-9]{1,32}(?:\.[0-9]{1,18})?)")
 _NAME = re.compile(r"[A-Za-z0-9_.:/\[\]-]{1,128}")
-_RESET = re.compile(r"(?:[a-z]\w*_)?[awrp]?(?:rst|reset)(_?n)?(?:_?i)?", re.IGNORECASE)
 _UNKNOWN_TAG = re.compile(
     r"[xz_-]+|0x[0-9a-f_]*[xz][0-9a-fxz_]*|0b[01_]*[xz][01xz_]*|unknown|none|null",
     re.IGNORECASE,
@@ -111,16 +111,12 @@ def _parse(row):
         elif not sep or not v or "=" in v or k in fields or _TIME.fullmatch(word):
             return None
         else:
-            if "rst" in k.lower() or "reset" in k.lower():
-                reset = _RESET.fullmatch(k)
-                if reset and _number(v) != int(bool(reset[1])):
-                    return None
             fields[k] = v
     event = fields.get("event", "").upper()
-    if any(_RESET.fullmatch(tag) or tag.endswith("_RESET") for tag in (label, event)):
-        return None
-    label = label or event
     scope = fields.get("scope", "")
+    if inhibited(label, fields):
+        return _Event(row, time[1], Decimal(time[2]), scope, "", "@barrier", label, fields)
+    label = label or event
     clock = (
         _one(fields, "domain", "clock")
         if fields.get("edge") in ("posedge", "negedge")
@@ -201,7 +197,12 @@ def _nearby(events, w, r):
     ch = w.get("ch")
     setup = None
     for e in events:
-        if not e or e.unit != w.unit or not e.scope:
+        if e.phase == "@barrier":
+            if e.tick >= r.tick:
+                break
+            hints.clear()
+            continue
+        if e.unit != w.unit or not e.scope:
             continue
         if e.clock == w.clock and ch is not None and e.tick <= w.tick and e.phase == "pre":
             if (
@@ -348,14 +349,20 @@ def _adjacent(a, b):
     return gap in (1, 2)
 
 
-def summarize(rows):
+def summarize(rows, *, prefix_missing=False):
     """Return the most recent sampled crossing within the last 512 rows."""
     window = []
     pending = {}
     selected = None
     suspect_tick = None
-    for row in deque(rows, maxlen=_WINDOW):
-        event = _parse(row)
+    rows = deque(rows, maxlen=_WINDOW)
+    parsed = [_parse(row) for row in rows]
+    uncertain = set(provisional_ticks(rows))
+    barriers = defaultdict(set)
+    for event in parsed:
+        if event and event.phase == "@barrier":
+            barriers[event.tick].add(event.scope)
+    for row, event in zip(rows, parsed):
         if not event:
             time = row.get("time")
             suspect_tick = (
@@ -375,6 +382,14 @@ def summarize(rows):
         window.append(event)
         side = event.side()
         scope = event.scope
+        if event.phase == "@barrier":
+            pending = {k: trace for k, trace in pending.items() if not affects(scope, k)}
+            continue
+        if event.tick in uncertain or any(
+            affects(s, scope) for s in barriers.get(event.tick, ())
+        ):
+            pending.pop(scope, None)
+            continue
         if side == "w":
             valid, ready = event.handshake("w")
             if valid == 0 or ready == 0:
@@ -388,6 +403,8 @@ def summarize(rows):
                 pending[scope] = _Trace(event, window)
                 if event.row.get("line") is None:
                     pending[scope].gaps.add("byte offsets only; check earlier history")
+                elif prefix_missing:
+                    pending[scope].gaps.add("earlier rows omitted; check earlier history")
                 if event.tick == suspect_tick:
                     pending[scope].gaps.add("uncertain event at write edge")
         elif side in ("?", "r"):

@@ -138,15 +138,32 @@ def _values(records, claims):
     return answers
 
 
-def _read(capture):
+def _read(capture, focus=()):
     window = capture_review.Window()
-    page = capture.query(tail=True, limit=1, visit=window.visit)
+    # For self_check, select a contiguous slice around the actual cited rows.
+    # Never splice distant records into a seemingly continuous CDC history.
+    left = 0
+    if focus:
+        span = max(focus) - min(focus) + 1
+        left = max(1, min(focus) - (512 - span) // 2)
+
+    def visit(row):
+        if not focus or (row["line"] is not None and left <= row["line"] < left + 512):
+            window.visit(row)
+        else:
+            window.exclude(row)
+
+    page = capture.query(tail=True, limit=1, visit=visit)
     if page["status"] == "stale" or not capture.fresh():
         return None
     raw = capture_review.eligible(capture)
     packet = window.packet(page) if raw else {}
     # Explicit row checks cannot trust a synthetic line number from a byte-only tail.
-    rows = [r for r in window.rows if r.get("line") is not None]
+    rows = [r for r in window.trusted_rows() if r.get("line") is not None]
+    tail = page.get("confidence", {}).get("unterminated")
+    if tail and tail.get("possible_time"):
+        rows = [dict(r, unterminated=True) if on_final_edge(tail, r["line"], r.get("time"))
+                else r for r in rows]
     return packet, rows, page
 
 
@@ -183,6 +200,7 @@ def _bounded(out, maximum):
         out[key] = {name: part[name] for name in (
             "status", "checked", "unchecked", "matched", "partial", "counts", "comparison",
             "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
+            "period_check", "reason", "operator_matches",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -215,7 +233,7 @@ def review(capture, args, maximum=14500):
     live = {
         row["line"]: row for row in rows
         if reliable and row.get("time") and not row.get("weak_time_field")
-        and not row.get("unterminated")
+        and not row.get("unterminated") and not row.get("clipped")
         and not on_final_edge(tail, row["line"], row["time"])
     }
     out["unverified_lines"] = [n for n in cited if n not in live]
@@ -229,7 +247,7 @@ def review(capture, args, maximum=14500):
             if table["tables"]:
                 out["table"] = table
     if timing:
-        out["assertion"] = assertion_timing.derive(samples, timing, page["time_unit"])
+        out["assertion"] = assertion_timing.derive(samples, timing, page["time_unit"], context=rows)
     if anchor or (cited and data[0].get("sampled_cdc")):
         from reverse_transaction import trace
 
@@ -255,6 +273,22 @@ def review(capture, args, maximum=14500):
     out["window"] = {"rows": len(rows), "time_unit": page["time_unit"],
                      "limited": bool(not reliable or page["matched"] > len(rows) or tail),
                      "provisional_tail": bool(tail)}
+    if rows:
+        out["window"].update(first=rows[0]["line"], last=rows[-1]["line"])
+    if any(row.get("clipped") for row in rows):
+        out["window"].update(limited=True, boundary="A sampled edge spans the review window.")
+    if page.get("warnings"):
+        out["window"]["warnings"] = [w[:160] for w in page["warnings"][:4]]
+    if not reliable:
+        reason = ("Incomplete scan or mixed time units. Physical-line claims are unverified. "
+                  "Attach a bounded single-unit log and cite its new lines.")
+        out["window"]["reason"] = reason
+        if timing:
+            out["assertion"]["reason"] = reason
+        if "reverse" in out:
+            out["reverse"]["gaps"] = [reason]
+    elif set(cited).difference(r["line"] for r in rows):
+        out["window"]["reason"] = "Some citations are outside the last 512 rows or missing."
     out["scope"] = (
         "Draft and supplied claims only. Line references are not proof. Check identity, "
         "time, pre-edge acceptance, next state and the first enabled checker. "
@@ -268,12 +302,16 @@ def supplement(capture, steps, result, maximum):
     if (result["status"] == "stale" or not capture_review.eligible(capture)
             or capture.summary()["bytes"] > capture_review._AUTO_BYTES):
         return
-    data = _read(capture)
+    lines = [s["line"] for s in steps]
+    if max(lines) - min(lines) >= 512:
+        result["review_evidence_omitted"] = "Citations span more than 512 rows."
+        return
+    data = _read(capture, lines)
     if data is None:
         result.clear()
         result.update(status="stale", partial=True, timeline=[], warnings=["Reopen the capture."])
         return
-    review_data = _evidence(data, [s["line"] for s in steps], steps, result)
+    review_data = _evidence(data, lines, steps, result)
     candidate = dict(result, review_evidence=review_data)
     if review_data and len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode()) < maximum - 120:
         result["review_evidence"] = review_data

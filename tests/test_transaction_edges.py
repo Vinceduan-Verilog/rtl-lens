@@ -171,10 +171,28 @@ class TransactionEdgeTests(unittest.TestCase):
         self.assertFalse(alone["clock_crossing"]["anchored"])
         self.assertEqual(alone["clock_crossing"]["events"], attached["clock_crossing"]["events"])
         self.assertTrue(self.query(reader)["clock_crossing"]["anchored"])
-        standalone = "\n".join(CROSSING.splitlines()[17:]).replace(" anchor=17", "")
+        standalone = "\n".join(CROSSING.splitlines()[17:]).replace(" anchor=17", "") + "\n"
         reader = self.reader(standalone, mapped=False)
         self.assertEqual(self.query(reader)["status"], "no_match")
         self.assertEqual(self.query(reader, clock_line=1)["status"], "complete")
+
+    def test_standalone_and_attached_crossing_reject_unfinished_last_edge(self):
+        for text in (CROSSING.rstrip(), CROSSING.rstrip() + "\nn"):
+            reader = self.reader(text)
+            attached = self.query(reader, claims=CLAIMS)
+            alone = self.query(reader, clock_line=18)
+            self.assertEqual(alone["status"], "partial")
+            self.assertNotIn("proof", alone)
+            self.unconfirmed(attached)
+            for result in (alone, attached):
+                clock = result["clock_crossing"]
+                self.assertTrue(result["partial"])
+                self.assertEqual(clock["status"], "partial")
+                self.assertNotIn("outcome", clock)
+                self.assertIn("unterminated", str(clock["gaps"]))
+        # A later unrelated partial row cannot revoke a closed crossing.
+        later = self.reader(CROSSING.rstrip() + "\nns=44 X")
+        self.assertEqual(self.query(later, clock_line=18)["status"], "complete")
 
     @patch("evidence._MAX_LINES", 18)
     def test_followup_preserves_clock_line_and_claims(self):

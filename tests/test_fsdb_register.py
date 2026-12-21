@@ -53,6 +53,7 @@ class FsdbRegistration(unittest.TestCase):
         for option, low, high in (
             ("--fsdb-mib", 128, 65536),
             ("--fsdb-timeout", 1, 300),
+            ("--fsdb-total-timeout", 1, 300),
             ("--fsdb-max-signals", 1, 16),
             ("--fsdb-max-ticks", 1, 2**64 - 1),
         ):

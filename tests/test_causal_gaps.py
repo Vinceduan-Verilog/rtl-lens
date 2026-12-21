@@ -33,6 +33,7 @@ def packet(*texts, start=1, suffix=False, provisional=False):
         {
             "time_unit": "ns",
             "partial": suffix,
+            "tail_window_only": suffix,
             "warnings": ["Only the final bytes."] if suffix else [],
             "confidence": {"unterminated": provisional},
         }

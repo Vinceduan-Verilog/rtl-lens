@@ -1,10 +1,38 @@
-# RTL Lens 0.29.0 使用指南
+# RTL Lens 0.30.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.29.0 可沿用格式 7 的数据库。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="clock-review-030"></a>
+
+### 0.30.0 检查实际周期、异步复位和证据边界
+
+把以下三行虚构记录保存为 `timing.log`，保留结尾换行，注册时附加 `--capture timing.log`。
+
+```text
+ps=100 BUS scope=top.port clock=aclk sample=pre cycle=30 fire=1 q=1
+ps=101 STATE scope=top.port clock=aclk sample=post q=0
+ps=110 BUS scope=top.port clock=aclk sample=pre cycle=31 fire=0 q=0
+```
+
+向 `transaction_chain` 提交以下参数。
+
+```json
+{"answer_review":{"assertion":{"line":1,"operator":"|=>","period":10,
+  "property_text":"fire |=> q","field":"q","expected":1,"claimed_time":110}}}
+```
+
+第 1 行到第 3 行计数增加 1，实测间隔 10 ps。第 2 行是沿后打印。此时 `period_check.status=counter_supported`，`conditional_failure_time=110`。这是假设前件成立、检查未被禁用时的预期失败点。实际报错还需检查仿真器记录。把周期改成 20，出现 `conflict`，不再给出失败时刻。在第 2、3 行之间插入 `ps=105 nrst=0` 也会停止推导。
+
+- `cycle` 必须是同一作用域、时钟和边沿的自由运行计数器。未填周期时须有可唯一对应的目标计数。只有稀疏事件时，`compatible` 仅表示记录与所填周期相容，`unverified` 表示区间内缺少其他可核对的沿。二者都需要查看仿真参数或波形。不能用相邻打印的差值代替周期。
+- 可选 `property_text` 只核对单一 `|->` 或 `|=>` 运算符。提交不带注释、宏或字符串的表达式，另行核对时钟、极性、`disable iff`、使能、`##N` 和后件。工具不执行 SVA。
+- 对 `rst_n`、`nrst`、`rst_async_n`、`reset_sync_n`、`rst_b`、`por_n` 等低有效字段，激活或不确定位会阻断相关样本的关联。无作用域的复位应保守处理。自定义复位或门控规则仍需明确映射或增加监视器观测。未观察到复位不能证明它没有发生。
+- 尾行中断且无法读出时间时，前一时间组可能仍未结束。查看 `confidence.unterminated.possible_time`、`window.warnings`、`unverified_lines` 和 `provisional`。日志过大、缺行或混用单位时，导出保留上下文的连续小窗，按新文件行号重试。单次 `answer_review` 仍限最后 512 条记录，`self_check` 在小日志上的补充核对会围绕引用行取连续记录。
+- JSONL 时间允许有限范围的十进制科学计数法。ID、数据、槽号和门控仍按无符号整数处理，`1.0` 不能自动当成位值 1。
+- FSDB 用 `--fsdb-total-timeout` 控制一次 `wave_read` 的总预算，详见 [FSDB](FSDB.md)。指定时钟时 `clock_period` 只统计本次返回的完整采样区间，单位与 `time_unit` 一致。
 
 <a id="answer-review-029"></a>
 
@@ -845,7 +873,9 @@ python3 -IB "$TOOL/register_claude.py" --root /path/to/soc --db /local_scratch/s
 ### 运行记录的边界
 
 - `trace_events` 支持 UTF-8 文本、`.jsonl` / `.ndjson` 和 `.vcd`。`terms` 是空格分隔的字面词，最多 16 个，忽略大小写，匹配任一词。日志搜索整行，VCD 搜信号名。`start`、`end` 为含端点的非负十进制字符串，单位按原始数值。VCD 使用原始 tick，`time_unit` 给出 timescale。`tail=true` 取最后的匹配项，结果按文件顺序返回，默认 24 条，最多 64 条。
-- 每个窗口最多 8 MiB 和 120,000 个物理行。长日志的 `tail=true` 从文件尾部截取，行号未知时给字节偏移。VCD 必须先读头部，只能获取开头预算内的变化，最多 8,192 条变量声明、2,048 位、300,000 个词元、120,000 次变化。位向量保留原始比特和 X/Z，不推断边沿。大波形应先导出目标时窗和信号。`partial` 表示扫描有缺口，`truncated` 表示返回内容有裁剪。单行超过 8,192 字节会跳过，长文本最多显示 1,024 字符。
+<a id="vcd-budget"></a>
+
+- 每个窗口最多 8 MiB 和 120,000 个物理行。长日志的 `tail=true` 从文件尾部截取，行号未知时给字节偏移。VCD 必须先读头部，只能获取开头预算内的变化，最多 8,192 条变量声明、2,048 位、300,000 个词元、120,000 次变化。头部声明和变化记录共用词元预算，声明多时可能提前停止。位向量保留原始比特和 X/Z，不推断边沿。大波形应先导出目标时窗和信号。`partial` 表示扫描有缺口，`truncated` 表示返回内容有裁剪。单行超过 8,192 字节会跳过，长文本最多显示 1,024 字符。
 - `assertion_check` 仅适用于文本和 JSONL。文本用空白分隔 `key=value` 和独立事件标签，或用 `event=ISSUE`。JSONL 每行一个扁平对象，例如 `{"ns":15,"event":"ISSUE","busy":"0x3","chosen":0,"finish":1,"saved":0}`。事件标签和字段名区分大小写。`when` 默认为 1。`predicate` 用无符号十进制、`0x`、`0b`、字段、位选、括号、`!`、`&&`、`||` 和比较构成。字段零扩展到 256 位，方括号只取一个比特，解包数组请展开成独立列。相邻比较须拆开写。缺列和 X/Z 作为未知参与三值逻辑。
 - 只检查同一条采样记录，不执行任意 SV 或 Python。检查默认从文件开头扫描一个窗口，提供 `from_line` 可改变起点，最多返回 8 个反例和 8 个未知示例。`violated` 有反例，`inconclusive` 有缺口或未知，`vacuous` 没有触发，`holds_on_samples` 只表示有效样本均满足。运行记录变化时 `stale` 要求重新启动服务。静态索引和采集文件各自核对，文件未变不能证明二者来自同一次构建。
 - 只有在选路、时钟、掩码和所有权写入符合识别模式时才建议具体断言。静态驱动采样超过 1,024 项时省略候选。区分选择时刻、握手时刻、实际释放时刻。占用位本身已经损坏后，还需按接受和退役记录独立维护在途计数。
@@ -941,4 +971,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.29.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.30.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

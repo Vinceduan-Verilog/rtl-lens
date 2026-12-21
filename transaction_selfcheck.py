@@ -5,6 +5,7 @@ from collections import Counter
 
 from evidence import _FIELD, _instant
 from numeric_evidence import numeric_diff
+from reset_barrier import inhibited, mapped_label, plausible, text_barrier
 from sample_check import _number
 from transaction_trace import (
     _LABEL,
@@ -19,7 +20,6 @@ from transaction_trace import (
 
 _ROLES = ["source", "step", "consume", "sync", "terminal"]
 _TAG = re.compile(r"[A-Za-z_][A-Za-z0-9_.:/-]{0,63}")
-_BARRIER = re.compile(r"\b(?:reset|flush)\b", re.IGNORECASE)
 _FIELDS_ONLY = "@fields"
 _METADATA = {"domain", "clock", "clk", "edge", "sample", "phase", "event", "valid", "ready", "fire"}
 _POLARITY = {"posedge", "negedge", "rising", "falling", "rise", "fall", "pos", "neg"}
@@ -139,13 +139,20 @@ def validate_self_check(steps):
 
 def _barrier(text, is_json, rules):
     """Recognize raw reset/flush even when another reset label is mapped."""
-    if not rules and not _BARRIER.search(text) and not (is_json and "\\" in text):
+    if not rules and not plausible(text) and not (is_json and "\\" in text):
         return False
     bare = {w for w in text.split() if w.lower() in ("reset", "flush")} if not is_json else set()
     label, fields = _decode(text, is_json, rules.keys() | bare or {"RESET", "FLUSH"})
+    mapped = mapped_label(label, rules)
+    if (is_json and inhibited(label, fields, mapped=mapped)) or (
+        not is_json and text_barrier(text, mapped=mapped)
+    ):
+        return True
     if label not in rules:
-        return (label or "").lower() in ("reset", "flush")
-    for _, presence, gate, _ in rules[label]:
+        return False
+    for kind, presence, gate, _ in rules[label]:
+        if kind not in ("reset", "flush"):
+            continue
         if presence is not None and presence not in fields:
             continue
         value = _resolve(gate, fields) if gate else 1
@@ -176,24 +183,11 @@ def _read(capture, lines, issue):
     is_json = capture.summary()["format"] == "jsonl"
     previous = None
     boundary = None
+    adjacent = []
 
-    def visit(row):
-        nonlocal previous, boundary
+    def check_boundary(row):
+        nonlocal boundary
         line = row["line"]
-        # Do not parse the rest of a long log after the requested interval.
-        if line > last:
-            return False
-        if line in lines:
-            rows[line] = row
-        if boundary or not first <= line <= last:
-            return
-        tick = _instant(row["time"])
-        if tick is not None:
-            if previous is not None and tick < previous:
-                boundary = line
-                issue(line, "Capture time went backwards. Check time base and resets.")
-                return
-            previous = tick
         try:
             if _barrier(row["text"], is_json, rules):
                 boundary = line
@@ -202,6 +196,62 @@ def _read(capture, lines, issue):
             boundary = line
             issue(line, "Ambiguous transaction sample. Check the event map and raw columns.")
 
+    def visit(row):
+        nonlocal previous, boundary
+        line = row["line"]
+        # Reset priority is independent of print order within the edge.
+        if line < first:
+            if line >= first - 128:
+                adjacent.append(row)
+            return
+        if line > last:
+            if boundary or previous is None or _instant(row["time"]) != previous:
+                return False
+            if line > last + 128:
+                boundary = last
+                issue(last, "End of sampled edge unavailable. Verify reset priority.")
+                return False
+            check_boundary(row)
+            return
+        if line in lines:
+            rows[line] = row
+        if boundary:
+            return
+        tick = _instant(row["time"])
+        if tick is not None:
+            if line == first and first > 1:
+                for earlier in reversed(adjacent):
+                    if _instant(earlier["time"]) != tick:
+                        break
+                    check_boundary(earlier)
+                    if boundary:
+                        return
+                else:
+                    if not adjacent or adjacent[0]["line"] > 1:
+                        boundary = first
+                        issue(first, "Start of sampled edge unavailable. Verify reset priority.")
+                        return
+            if previous is not None and tick < previous:
+                boundary = line
+                issue(line, "Capture time went backwards. Check time base and resets.")
+                return
+            previous = tick
+        check_boundary(row)
+
+    if scan is not None and 1 < start <= first and first - start < 128:
+        # A checkpoint can coincide with the first claimed sample. Read
+        # a bounded suffix of the preceding segment without moving the scan.
+        prior = scan.anchor(start - 1)
+        try:
+            prior = capture.locate(prior, max(prior[1], first - 128))
+        except ValueError:
+            # Blank physical line. Scan from the trusted segment anchor.
+            pass
+        prefix = capture.segment(
+            *prior, lambda row: visit(row) if row["line"] < start else False, unit
+        )
+        if prefix["status"] == "stale":
+            raise OSError("Stale capture")
     for _ in range(2):
         page = capture.segment(*pos, visit, unit)
         if page["status"] == "stale":
@@ -525,6 +575,10 @@ def self_check(capture, steps):
             or (phase is None and fields.keys() & {"sample", "phase"})
         ):
             unbound.add(line)
+        if boundary is not None and line >= boundary:
+            # Never compare observations across an unverified boundary.
+            previous = None
+            known.clear()
         if previous is not None:
             _handoff(step, previous, current, issue, previous_line)
         previous_line = line

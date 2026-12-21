@@ -33,6 +33,9 @@ _LOG_TIME = re.compile(
     rf"(?<![\w$.])(?:({_KEY})\s*[:=]|@(?=\s*[0-9]))\s*(?:{_VALUE})?", re.IGNORECASE
 )
 _JSON_TIME = re.compile(_VALUE, re.IGNORECASE)
+_JSON_EXP_TIME = re.compile(
+    rf"({_NUMBER}[eE][+-]?[0-9]{{1,2}})(?:[ \t]*([munpf]?s))?", re.IGNORECASE
+)
 
 
 class _AmbiguousTime(ValueError):
@@ -50,6 +53,24 @@ def _unique(pairs):
     if len(fields) != len(pairs):
         raise ValueError("Ambiguous JSON key")
     return fields
+
+
+def _json_time(value):
+    """Normalize bounded scientific time literals without rounding or changing signal values."""
+    if isinstance(value, str):
+        match = _JSON_TIME.fullmatch(value)
+        if match:
+            return match[1], (match[2] or "").lower()
+        # Cap the exponent *before* fixed-point expansion. Do not use normalize(),
+        # which can round a 32+18 digit timestamp at the current context precision.
+        match = _JSON_EXP_TIME.fullmatch(value)
+        if match:
+            timestamp = format(Decimal(match[1]), "f")
+            if "." in timestamp:
+                timestamp = timestamp.rstrip("0").rstrip(".")
+            if re.fullmatch(_NUMBER, timestamp):
+                return timestamp, (match[2] or "").lower()
+    return None, ""
 
 
 def _labels(text, is_json):
@@ -71,8 +92,8 @@ def _labels(text, is_json):
         raise ValueError("Expected a JSON object")
     for field, value in obj.items():
         if _FIELD.fullmatch(field):
-            m = _JSON_TIME.fullmatch(value) if isinstance(value, str) else None
-            yield field.lower(), m[1] if m else None, (m[2] or "").lower() if m else ""
+            value, unit = _json_time(value)
+            yield field.lower(), value, unit
 
 
 def _timestamp(text, is_json):
@@ -106,13 +127,13 @@ def _timestamp(text, is_json):
 
 
 def on_final_edge(tail, line, time):
-    """All mapped events with equal timestamps share the final record's uncertainty."""
+    """An untimed fragment can still belong to the preceding timestamp group."""
+    if not tail:
+        return False
+    edge = tail.get("time") or tail.get("possible_time")
     return bool(
-        tail
-        and (
-            line == tail["line"]
-            or (tail.get("time") and time and Decimal(time) == Decimal(tail["time"]))
-        )
+        (line is not None and line == tail["line"])
+        or (edge and time and Decimal(time) == Decimal(edge))
     )
 
 
@@ -125,6 +146,8 @@ def confidence_notes(confidence, *, include_weak=True):
             f"Final log record at byte {tail['byte']} has no newline. It may be truncated. "
             "Treat this record and results depending on it as provisional."
         )
+        if "possible_time" in tail:
+            notes[-1] += " No timestamp. The preceding edge may be incomplete."
     if include_weak and "weak_time_fields" in confidence:
         keys = ", ".join(confidence["weak_time_fields"])
         notes.append(
@@ -134,9 +157,11 @@ def confidence_notes(confidence, *, include_weak=True):
 
 
 def _window(
-    f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None, *, skip=0, confidence=None
+    f, size, log_tail, warn, stop_on_gap=False, anchor=None, cursor=None, *,
+    skip=0, confidence=None, suffix_warn=None,
 ):
     """A partial suffix has exact byte positions but unknown absolute line numbers."""
+    suffix_warn = suffix_warn or warn
     offset, number = anchor or (0, 1)
     if log_tail and size > _MAX_BYTES:
         offset, number = size - _MAX_BYTES, None
@@ -150,7 +175,7 @@ def _window(
         raise OSError("Short read")
     start, end = 0, len(data)
     if number is None:
-        warn("Only the final byte window was scanned. Use byte offsets for positions.")
+        suffix_warn("Only the final byte window was scanned. Use byte offsets for positions.")
         if not boundary:
             start = data.find(b"\n") + 1 or end
     elif offset + end < size:
@@ -162,7 +187,7 @@ def _window(
     if log_tail:
         count = data.count(b"\n", start, end) + int(end > start and data[end - 1] != 10)
         if count > _MAX_LINES:
-            warn("Only the final line window was scanned.")
+            suffix_warn("Only the final line window was scanned.")
             pos = end
             for _ in range(_MAX_LINES):
                 pos = data.rfind(b"\n", start, pos - 1) + 1
@@ -219,6 +244,7 @@ def _window(
 
 def _logs(lines, is_json, warn, unit, confidence, stop_on_gap=False):
     fields = []
+    previous = None
     for line, byte, text in lines:
         if text is None or not text.strip():
             continue
@@ -236,6 +262,7 @@ def _logs(lines, is_json, warn, unit, confidence, stop_on_gap=False):
             continue
         if time:
             unit(suffix)
+            previous = time
         row = dict(line=line, byte=byte, time=time, text=text)
         if weak:
             row["weak_time_field"] = weak
@@ -246,6 +273,8 @@ def _logs(lines, is_json, warn, unit, confidence, stop_on_gap=False):
             row["unterminated"] = True
             if time:
                 confidence["unterminated"]["time"] = time
+            elif previous:
+                confidence["unterminated"]["possible_time"] = previous
         yield row
 
 
@@ -485,6 +514,7 @@ class Source:
         rows = deque(maxlen=limit)
         matched = 0
         warn = notes.setdefault
+        suffix_notes = []
         confidence = {}
         try:
             with self._open() as f:
@@ -496,6 +526,7 @@ class Source:
                     stop_on_gap,
                     anchor,
                     confidence=confidence if self._format == "log" else None,
+                    suffix_warn=suffix_notes.append,
                 )
                 if vcd:
                     records = changes(lines, warn, units.add)
@@ -557,10 +588,12 @@ class Source:
             rows=page,
             time_unit=time_unit,
             matched=matched,
-            partial=bool(notes),
+            partial=bool(notes or suffix_notes),
             truncated=matched > len(page) or any(row.get("clipped") for row in page),
-            warnings=list(notes),
+            warnings=suffix_notes + list(notes),
         )
+        if suffix_notes and not notes:
+            out["tail_window_only"] = True
         if confidence:
             out["confidence"] = confidence
             out["warnings"] += confidence_notes(confidence)

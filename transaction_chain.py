@@ -211,7 +211,7 @@ def _context(capture, scan, candidate, ledger, clock):
         if tick is not None and tick < lower:
             return
         if not scan.stream.is_json:
-            clock.add(row)
+            clock.add(row, scan.stream.rules)
         if tick is None and not scan.stream.is_json:
             # A lone, unmapped token cannot identify an enabled stage.
             text = row["text"].strip()

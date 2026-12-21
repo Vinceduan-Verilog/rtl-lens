@@ -79,6 +79,21 @@ def _classify(row, accept):
         row["asserted_at"] = asserted
 
 
+def _period(timeline):
+    """Adjacent strict edges on the returned prefix only, never across X or glitches."""
+    if any("ambiguous_clock" in row for row in timeline):
+        return {"status": "ambiguous"}
+    if len(timeline) < 2:
+        return {"status": "insufficient_edges"}
+    ticks = [int(row["tick"]) for row in timeline]
+    spans = [b - a for a, b in zip(ticks, ticks[1:])]
+    out = dict(intervals=len(spans), first_tick=str(ticks[0]), last_tick=str(ticks[-1]))
+    if min(spans) != max(spans):
+        return dict(out, status="variable", min_ticks=str(min(spans)), max_ticks=str(max(spans)))
+    return dict(out, status="uniform" if len(spans) > 1 else "single_interval",
+                period_ticks=str(spans[0]))
+
+
 def render(scope, left, right, unit, waves, clock=None, edge="posedge", budget=11800, accept=None):
     if clock and (clock not in waves or waves[clock]["width"] != 1):
         raise ValueError("Select one scalar clock in the source plan.")
@@ -173,4 +188,8 @@ def render(scope, left, right, unit, waves, clock=None, edge="posedge", budget=1
             "Last complete tick is through_tick. Restart there with fewer signals or a "
             "higher changes limit. A single over-budget tick may need a smaller selection."
         )
+    if clock:
+        result["clock_period"] = _period(result["timeline"])
+        if _size(result) > budget:
+            del result["clock_period"]
     return result

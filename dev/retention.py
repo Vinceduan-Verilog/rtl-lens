@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import stat
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
@@ -82,26 +83,39 @@ def _same(expected, actual):
         raise ValueError("Publication changed during retention check")
 
 
-def _verify(folder, files, name):
+def _verify(folder, files, name, *, snapshot=False):
     side = name + ".sha256"
     if name not in files or side not in files or files[side].st_size > 512:
         raise ValueError("Missing package or invalid checksum file: " + name)
     digest = hashlib.sha256()
     with (folder / name).open("rb") as f:
         _same(files[name], os.fstat(f.fileno()))
-        for block in iter(lambda: f.read(1024 * 1024), b""):
+        # Only stage the two new artifacts in memory. Pruning continues to
+        # stream existing packages without keeping them resident.
+        data = f
+        if snapshot:
+            payload = f.read(files[name].st_size + 1)
+            _same(files[name], os.fstat(f.fileno()))
+            if len(payload) != files[name].st_size:
+                raise ValueError(f"Incomplete staged artifact {name}")
+            data = BytesIO(payload)
+        for block in iter(lambda: data.read(1024 * 1024), b""):
             digest.update(block)
         with (folder / side).open("rb") as check:
             _same(files[side], os.fstat(check.fileno()))
             expected = f"{digest.hexdigest()}  {name}".encode("ascii")
-            if check.read(513).rstrip(b"\r\n") != expected:
+            checksum = check.read(513)
+            _same(files[side], os.fstat(check.fileno()))
+            if len(checksum) != files[side].st_size or checksum.rstrip(b"\r\n") != expected:
                 raise ValueError("Checksum mismatch: " + name)
         try:
-            with ZipFile(f) as package:
+            with ZipFile(data) as package:
                 if not package.namelist() or package.testzip() is not None:
                     raise ValueError("Damaged distribution: " + name)
         except BadZipFile as e:
             raise ValueError("Invalid archive: " + name) from e
+    if snapshot:
+        return {name: payload, side: checksum}
 
 
 def publish(staged, folder, version):
@@ -112,11 +126,15 @@ def publish(staged, folder, version):
     artifacts = [name + ext for name in names for ext in ("", ".sha256")]
     staged = Path(staged).absolute()
     _directory(staged)
-    files = {name: (staged / name).lstat() for name in artifacts}
+    try:
+        files = {name: (staged / name).lstat() for name in artifacts}
+    except FileNotFoundError as exc:
+        raise ValueError(f"Missing staged artifact {exc.filename}") from exc
     if not all(_regular(info) for info in files.values()):
         raise ValueError("Use ordinary staged files")
+    verified = {}
     for name in names:
-        _verify(staged, files, name)
+        verified.update(_verify(staged, files, name, snapshot=True))
     folder = prepare_directory(folder)
     _inventory(folder, version)
     missing = []
@@ -129,23 +147,34 @@ def publish(staged, folder, version):
             continue
         if not _regular(info):
             raise ValueError("Refuse non-regular artifact: " + name)
-        if info.st_size != files[name].st_size or path.read_bytes() != (staged / name).read_bytes():
+        if info.st_size != len(verified[name]) or path.read_bytes() != verified[name]:
             raise ValueError("Conflicting artifact: " + name)
     if missing:
         with TemporaryDirectory(dir=folder) as tmp:
             # Finish all writes before exposing any file under its release name.
             for name in missing:
-                data = (staged / name).read_bytes()
-                if (Path(tmp) / name).write_bytes(data) != len(data):
+                data = verified[name]
+                ready = Path(tmp) / name
+                if ready.write_bytes(data) != len(data) or ready.read_bytes() != data:
                     raise OSError("Incomplete publication write: " + name)
+            installed = []
             for name in missing:
                 ready = Path(tmp) / name
                 # Both operations fail if the destination appeared after preflight.
-                if os.name == "nt":
-                    ready.rename(folder / name)
-                else:
-                    os.link(ready, folder / name)
-                    ready.unlink()
+                try:
+                    if os.name == "nt":
+                        ready.rename(folder / name)
+                    else:
+                        os.link(ready, folder / name)
+                    installed.append(name)
+                    if os.name != "nt":
+                        ready.unlink()
+                except OSError as exc:
+                    done = "Added " + ", ".join(installed) if installed else "Added no files"
+                    raise OSError(
+                        f"Publication failed at {name} ({exc}). {done}. "
+                        "No pruning. Check the destination and retry."
+                    ) from exc
     return prune(folder, version)
 
 

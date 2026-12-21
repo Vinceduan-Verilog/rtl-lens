@@ -76,6 +76,10 @@ With a text or JSONL capture attached and `answer_review` available (0.28.0+), c
 - `lines` lists up to 32 physical log lines actually cited. `consume_lines` lists up to 32 proposed acceptance lines. Use 1-based line numbers from `trace_events` and deduplicate each list.
 - `values` holds up to eight unsigned sample claims such as `{"line":3,"field":"rdata","value":"0x1c"}`. Use strings for wide integers.
 
+On 0.30.0+ use `window.warnings` and `window.first/last` to check physical coverage. A truncated timestamp may leave the preceding edge provisional. Stop sampled pairing at reset or flush. For an explicit ownership ledger, FLUSH can leave outstanding bus returns valid. Check reset polarity, scope and asynchronous markers, including between clock samples.
+- Submit the actual plain implication as `assertion.property_text` if possible. This checks only the operator. Recheck clock, extra delays, enable, reset and consequent yourself. Treat `period_check.status=conflict` as a reason to withdraw the time claim. A compatible period is still an assumption. Check simulator settings, free-running cycle counts or `wave_read.clock_period` in its tick units. A post-NBA print delay does not establish an edge.
+- If the capture is incomplete, obtain a narrow complete window. Use its physical lines. Never treat unverified rows or the absence of a final report as a pass.
+
 On 0.29.0+ check the available schema and add the relevant evidence to the same `answer_review` call.
 
 - Paste the intended Markdown table into `draft` with a physical line column (`日志行` or `line`), `时刻(ps)` or another explicit unit, and exact log keys such as `addr`. Separate expectations from observations. Check `table.issues`, `resolved_rows` and `unchecked`. Also pass cited lines in `lines`.

@@ -12,7 +12,8 @@ from decimal import Decimal
 import channel_review
 from evidence import _unique
 from sample_check import _number
-from sampled_cdc import _DECIMAL, _NAME as _PATH, _RESET, _UNKNOWN_TAG
+from reset_barrier import affects, inhibited as _inhibited, plausible, provisional_ticks, text_barrier
+from sampled_cdc import _DECIMAL, _NAME as _PATH, _UNKNOWN_TAG
 from transaction_selfcheck import _FIELDS_ONLY, _POLARITY, _clock, _literal
 from transaction_trace import _LABEL, _MAX_INTEGER, _NAME, _reference, _resolve
 
@@ -29,7 +30,6 @@ _REPORT = re.compile(
     r"(?:^|[_.:-])(?:ERROR|FATAL|REPORT|UVM_(?:INFO|WARNING)|ASSERT(?:ION)?|SVA)(?:$|[_.:-])",
     re.IGNORECASE,
 )
-_FLUSH = re.compile(r"(?:\w+_)?flush(?:_?i)?", re.IGNORECASE)
 _ROLES = ("source", "step", "sync", "terminal", "consume")
 
 
@@ -83,17 +83,6 @@ def _phases(fields):
     ):
         phases.append("post")
     return phases
-
-
-def _inhibited(event, fields):
-    if _RESET.fullmatch(event) or _FLUSH.fullmatch(event):
-        return "Reset or flush may inhibit acceptance."
-    for key, value in fields.items():
-        reset = _RESET.fullmatch(key)
-        if reset and _number(value) != int(bool(reset[1])):
-            return "Active or unknown reset."
-        if _FLUSH.fullmatch(key) and _number(value) != 0:
-            return "Active or unknown flush."
 
 
 def _transfer(fields):
@@ -157,7 +146,7 @@ def _verify_fields(claim, fields):
 
 
 def _probes(fields, channels):
-    if None in channels and fields.get("scope") is not None:
+    if None in channels:
         bits = {
             key: _number(value)
             for key, value in fields.items()
@@ -175,7 +164,7 @@ def _conflicts(records, selected, channels):
     """Other pre samples can disqualify an edge, never supply its missing gates."""
     by_time = defaultdict(list)
     for line, row in records.items():
-        if not row or row.get("weak_time_field"):
+        if not row:
             continue
         time = row.get("time")
         if isinstance(time, str) and _DECIMAL.fullmatch(time):
@@ -187,22 +176,33 @@ def _conflicts(records, selected, channels):
         probes = defaultdict(list)
         inhibited = set()
         for line in lines:
+            text = records[line].get("text")
             try:
-                event, fields = _columns(records[line].get("text"))
+                event, fields = _columns(text)
             except (ValueError, RecursionError):
+                event, fields = None, {}
+            if not event:
+                # Duplicate fields cannot establish a reset level or scope.
+                if isinstance(text, str) and (
+                    (text.lstrip().startswith("{") and plausible(text)) or text_barrier(text)
+                ):
+                    inhibited.add(None)
                 continue
             scope = fields.get("scope")
             clock = _clock(fields)
             phases = _phases(fields)
-            if scope is not None and not isinstance(scope, str):
+            # A distinct asynchronous reset record can lack a clock or phase.
+            # A clearly post-edge observation cannot refute a pre-edge gate.
+            if _inhibited(event, fields) and not (phases and all(p == "post" for p in phases)):
+                inhibited.add(scope if isinstance(scope, str) else None)
+                continue
+            if records[line].get("weak_time_field") or (
+                scope is not None and not isinstance(scope, str)
+            ):
                 continue
             if not clock or not phases or any(p != "pre" for p in phases):
                 continue
             domain = scope, clock
-            if _inhibited(event, fields):
-                # Reset can be logged under its own event on the same sampled clock.
-                inhibited.add(domain)
-                continue
             for name, bits, status in _probes(fields, channels):
                 if status != _UNKNOWN:
                     bits["accepted"] = int(status == _SUPPORTED)
@@ -211,8 +211,8 @@ def _conflicts(records, selected, channels):
                     bits["accepted"] = 0
                 probes[domain, event, name].append((line, bits))
         for (domain, _, channel), peers in probes.items():
-            blocked = domain in inhibited
-            if not blocked and len(peers) == 1:
+            blocked = any(affects(scope, domain[0]) for scope in inhibited)
+            if not blocked and (len(peers) == 1 or (not channel and domain[0] is None)):
                 continue
             seen = defaultdict(set)
             uncertain = False
@@ -347,16 +347,12 @@ def _point(claim, row, provisional, conflicts):
 def check(rows, claims):
     """Review up to 32 submitted samples. Context never substitutes for a consume."""
     records = {}
-    provisional = set()
-    for row in deque(rows, maxlen=512):
+    window = deque(rows, maxlen=512)
+    provisional = set(provisional_ticks(window))
+    for row in window:
         line = row.get("line")
         if type(line) is int:
             records[line] = None if line in records else row
-        time = row.get("time")
-        if (row.get("unterminated") or row.get("clipped") or row.get("truncated")) and (
-            isinstance(time, str) and _DECIMAL.fullmatch(time)
-        ):
-            provisional.add(Decimal(time))
     points = []
     counts = Counter()
     omitted = max(len(claims) - 32, 0)

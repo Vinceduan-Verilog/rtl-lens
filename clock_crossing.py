@@ -3,6 +3,7 @@
 import re
 
 from evidence import _instant
+from reset_barrier import inhibited, text_barrier
 from sample_check import _number
 
 _ID = re.compile(r"[A-Za-z0-9_.:/-]{1,64}")
@@ -39,8 +40,8 @@ class _Sample:
             if not sep or not value or "=" in value or key in self.fields:
                 self.stop("Malformed or duplicate field")
             self.fields[key] = value
-        self.link = self.name("link")
-        if label != "RESET":
+        self.link = self.name("link") if label != "@BARRIER" else ""
+        if label not in ("RESET", "@BARRIER"):
             self.txn = self.name("txn")
             self.domain = self.name("domain")
             self.sample = self.name("sample")
@@ -83,14 +84,15 @@ def _samples(rows):
     last = None
     for row in rows:
         text = row["text"]
-        if "CDC_" not in text:
-            continue
         words = text.split()
         if not any(word.startswith("CDC_") for word in words):
-            continue
-        if len(words) < 2 or not re.fullmatch("CDC_[A-Z_]{1,32}", words[1]):
+            if not (row.get("barrier") or text_barrier(text)):
+                continue
+            event = _Sample(row, "@BARRIER", [])
+        elif len(words) < 2 or not re.fullmatch("CDC_[A-Z_]{1,32}", words[1]):
             raise _Gap(f"Malformed CDC event at line {row.get('line')}")
-        event = _Sample(row, words[1][4:], words[2:])
+        else:
+            event = _Sample(row, words[1][4:], words[2:])
         scale, _, time = words[0].partition("=")
         if not re.fullmatch("[munpf]?s", scale) or time != row["time"]:
             event.stop("Time label mismatch")
@@ -125,11 +127,16 @@ def _select(rows, link, txn, result):
         result["anchor"] = source.point["anchor"]
     path, polls, resets = [], [], []
     for e in samples:
-        if e.label == "RESET":
+        if e.label == "@BARRIER":
+            resets.append(e)
+        elif e.label == "RESET":
             if e.link == source.link:
                 resets.append(e)
-        elif _matches(e, source.link, source.txn):
-            (polls if e.label == "POLL" else path).append(e)
+        else:
+            if e.link == source.link and inhibited(e.label, e.fields):
+                resets.append(e)
+            if _matches(e, source.link, source.txn):
+                (polls if e.label == "POLL" else path).append(e)
     end = max(path[-1].tick, polls[-1].tick if polls else source.tick)
     for reset in resets:
         if source.tick <= reset.tick <= end:

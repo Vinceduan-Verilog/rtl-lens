@@ -1,6 +1,6 @@
 """Bounded selections and fail-closed recovery for a source-verified local plan."""
 
-from fsdb_reader import ReadFailure, parse_time, valid_leaf
+from fsdb_reader import ReadFailure, parse_time, read_budget, remaining, valid_leaf
 
 
 class ReadHint(ValueError):
@@ -110,33 +110,35 @@ def _interval(wave, args):
         )
 
 
-def _index_words(wave, args, base, selected, refs):
+def _index_words(wave, args, base, selected, refs, selectors):
     # An observed selector prioritizes probes. It cannot prove a transfer.
     indices = {row["index"] for row in refs if row["base"] == base}
     if len(indices) != 1 or not indices.issubset(selected):
         return []
     index = indices.pop()
-    _, _, _, data = wave.read(
-        args["scope"], [index], args["start"], args["end"], min(16, args.get("changes", 32))
-    )
-    signal = data[index]
-    if signal["width"] > 32:
-        return []
-    values = [signal["initial"]] + [value for _, value in signal["changes"]]
-    return _unique(
-        f"{base}[{int(bits, 2)}]" for bits in values
-        if bits and set(bits) <= {"0", "1"}
-    )
+    # Scope, window and change cap are fixed within one read_window. Retain
+    # only known small index values, never a signal frame or a failed probe.
+    if index not in selectors:
+        _, _, _, data = wave.read(
+            args["scope"], [index], args["start"], args["end"], min(16, args.get("changes", 32))
+        )
+        signal = data[index]
+        values = [signal["initial"]] + [value for _, value in signal["changes"]]
+        selectors[index] = [
+            int(bits, 2) for bits in values
+            if signal["width"] <= 32 and bits and set(bits) <= {"0", "1"}
+        ]
+    return _unique(f"{base}[{value}]" for value in selectors[index])
 
 
-def _recover_array(wave, args, base, selected, protected, plan):
+def _recover_array(wave, args, base, selected, protected, plan, selectors):
     """Try only concrete dumped words. Keep the original clock, predicates and target."""
     words, cut = wave.elements(args["scope"], base)
     if not words:
         return None
     observed = []
     if len(words) > 2 or cut:
-        observed = _index_words(wave, args, base, selected, plan.get("indexed", []))
+        observed = _index_words(wave, args, base, selected, plan.get("indexed", []), selectors)
         ranked = [word for word in observed if valid_leaf(word) and (cut or word in words)]
         words = _unique(ranked + words)
     # Never evict an explicitly selected neighbour. A sampled subset has no
@@ -165,6 +167,13 @@ def _recover_array(wave, args, base, selected, protected, plan):
 
 
 def read_window(wave, plan, args):
+    # Standalone callers get the same bound. A running tool retains the
+    # earlier deadline that includes the initial RTL plan.
+    with read_budget(wave.total_seconds):
+        return _read_window(wave, plan, args)
+
+
+def _read_window(wave, plan, args):
     selected, must = _selection(wave, plan, args)
     _interval(wave, args)
     explicit = "select" in args
@@ -180,6 +189,7 @@ def read_window(wave, plan, args):
         name for name, roles in plan["roles"].items() if important.intersection(roles)
     }
     recovery = []
+    selectors = {}
     if not explicit:
         omitted = [n for n in plan["signals"] if n not in selected]
         if omitted:
@@ -187,6 +197,7 @@ def read_window(wave, plan, args):
     # Two distinct bases at most. No retry of stale, ambiguous, timeout,
     # recording-gap, helper, protocol, or resource errors.
     for attempt in range(3):
+        remaining()
         try:
             result = wave.read(scope, selected, args["start"], args["end"], args.get("changes", 32))
             return result, recovery
@@ -198,7 +209,8 @@ def read_window(wave, plan, args):
             if name in must or "[" in name or attempt >= 2:
                 raise ValueError(reason) from None
             if name in indexed or name == args["signal"]:
-                fixed = _recover_array(wave, args, name, selected, protected, plan)
+                remaining()
+                fixed = _recover_array(wave, args, name, selected, protected, plan, selectors)
                 if fixed:
                     selected, note = fixed
                     recovery.append(note)

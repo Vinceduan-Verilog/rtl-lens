@@ -17,6 +17,7 @@ from consumption_review import (
     _transfer,
 )
 from evidence import _timestamp
+from reset_barrier import affects, provisional_ticks
 from sampled_cdc import _DECIMAL, _NAME, _UNKNOWN_TAG, _Event, _basis
 from transaction_selfcheck import _POLARITY, _clock, _literal
 from transaction_trace import _MAX_INTEGER
@@ -102,11 +103,11 @@ def _parse(row):
     if not fields or not time or weak or time != row.get("time"):
         return None
     label = event.upper()
+    scope = fields.get("scope", "")
     if _inhibited(event, fields):
-        return None
+        return _Probe(row, unit, Decimal(time), scope, "", "@barrier", event, fields, "", _UNKNOWN)
     if any(k in fields and not _known(fields[k]) for k in _TAGS):
         return None
-    scope = fields.get("scope", "")
     clock = _clock(fields)
     phases = _phases(fields)
     port, gate = "", _UNKNOWN
@@ -138,6 +139,7 @@ def _window(rows):
               for r in rows]
     uncertain = {Decimal(r["time"]) for r, p in zip(rows, probes)
                  if not p and isinstance(r.get("time"), str) and _DECIMAL.fullmatch(r["time"])}
+    uncertain.update(provisional_ticks(rows))
     groups = {}
     chunk = []
     for probe in probes:
@@ -149,8 +151,23 @@ def _window(rows):
             if prev.line + 1 != probe.line or prev.tick > probe.tick or prev.unit != probe.unit:
                 chunk = []
         chunk.append(probe)
-        groups[probe.line] = probe, chunk
+        if probe.phase != "@barrier":
+            groups[probe.line] = probe, chunk
     return groups
+
+
+def _epoch(probes, target):
+    """Reject crossings of a scoped boundary on either side of the selected edge."""
+    barriers = [b for b in probes if b.phase == "@barrier"]
+    if not barriers:
+        return probes
+    return [
+        p for p in probes if p.phase != "@barrier" and not any(
+            min(p.tick, target.tick) <= b.tick <= max(p.tick, target.tick)
+            and (affects(b.scope, target.scope) or affects(b.scope, p.scope))
+            for b in barriers
+        )
+    ]
 
 
 def _near(read, point):
@@ -409,6 +426,10 @@ def trace(rows, lines, *, anchor=None):
         return _finish(out, cited)
     target, probes = groups[anchor]
     out.update(anchor=target.at(), unit=target.unit)
+    probes = _epoch(probes, target)
+    if not any(p is target for p in probes):
+        out["gaps"].append("Reset or flush at the selected edge. Check the transaction epoch.")
+        return _finish(out, cited)
     read = _consume(probes, target, cited, out)
     if read is not None:
         scoped = [p for p in probes if p.scope == read.scope and p.port]

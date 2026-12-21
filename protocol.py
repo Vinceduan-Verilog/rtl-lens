@@ -508,7 +508,7 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.29.0"}
+INFO = {"name": "rtl-lens", "version": "0.30.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "Check freshness and coverage. Start with debug_start using the original symptom, "
@@ -518,7 +518,9 @@ DEBUG_INSTRUCTIONS = (
     "acceptance, post-state and first enabled checker separately. For each transfer show both "
     "gates or actual fire and time. Check your Markdown table with columns 日志行 | 时刻(ps) | "
     "事件 (use the capture unit, exact field=value). Verify assertion trigger, NBA enable and "
-    "failure edge separately. Unchecked values and unknown gates remain unverified. "
+    "failure edge separately. Use the final |-> or |=> and a clock period supported by edge "
+    "or counter evidence. Check period_check and never use post-NBA print delay as a cycle. "
+    "Unchecked values and unknown gates remain unverified. "
     "For capture_review.sampled_cdc cite the write, visible-but-blocked samples and acceptance "
     "with clock and time. Check source trigger, post-edge state and downstream consumer separately. "
     "Resolve numeric_diff by checking differing bits. An unequal number is not a base conversion. "
@@ -707,7 +709,8 @@ def _tool_error(exc, params, managed):
 
 
 def read_query(reader, name, args):
-    end = time.monotonic() + 12
+    wave_end = wave_tools.read_deadline() if name == "wave_plan" else float("inf")
+    end = min(time.monotonic() + 12, wave_end)
     reader.db.set_progress_handler(lambda: int(time.monotonic() > end), 10000)
     reader.db.execute("BEGIN")
     try:
@@ -719,6 +722,8 @@ def read_query(reader, name, args):
             out = reader.query(name, args)
     except sqlite3.OperationalError as exc:
         if str(exc) == "interrupted" and time.monotonic() > end:
+            if end == wave_end:
+                raise wave_tools.ReadFailure("total_timeout") from None
             raise ValueError(
                 "Index query exceeded its 12 second SQL budget. Narrow the file or scope "
                 "where supported, use an exact name or a fixed prefix and retry."
@@ -851,7 +856,14 @@ def _observation(capture, name, args, project=None):
         if window:
             capture_review.attach(result, window.packet(result), MAX_BYTES)
         elif name == "transaction_chain" and args == {"review": True}:
-            capture_review.attach(result, capture_review.preview(capture), MAX_BYTES)
+            packet = capture_review.preview(capture)
+            if packet.get("status") == "stale":
+                capture.transaction_scan = None
+                capture.focus_search = None
+                return {"status": "stale", "partial": True, "timeline": [],
+                        "warnings": [packet["verify"]],
+                        "freshness": {"status": "stale", "checked": 1}}
+            capture_review.attach(result, packet, MAX_BYTES)
     return result
 
 
@@ -935,8 +947,10 @@ def invoke(reader, name, args):
             sites = out["final_checks"]["sites"]
             if len(sites) > 1:
                 sites.pop()
+                out["final_checks_omitted"] = out.get("final_checks_omitted", 0) + 1
                 continue
             if not any(k in out for k in ("fault_hint", "cycle_hint", "cycle_context")):
+                out["final_checks_omitted"] = out.get("final_checks_omitted", 0) + len(sites)
                 del out["final_checks"]
                 continue
         if "capture" in out:

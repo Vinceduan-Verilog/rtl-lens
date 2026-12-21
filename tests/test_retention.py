@@ -86,6 +86,81 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(set(self.out.iterdir()), set(old + self.new))
         self.assertEqual(install(staged, self.out, "1.1.0"), sorted(p.name for p in old))
 
+    def test_copy_uses_verified_bytes_even_if_staging_is_replaced(self):
+        staged = self.root / "stage"
+        staged.mkdir()
+        files = publish(staged, "1.1.0")
+        original = {p.name: p.read_bytes() for p in files}
+        prepare = retention.prepare_directory
+
+        def replace_after_verification(folder):
+            with ZipFile(files[0], "a") as z:
+                z.writestr("late.txt", "unverified change")
+            digest = hashlib.sha256(files[0].read_bytes()).hexdigest()
+            files[1].write_bytes(f"{digest}  {files[0].name}\n".encode("ascii"))
+            return prepare(folder)
+
+        with patch.object(retention, "prepare_directory", replace_after_verification):
+            self.assertEqual(install(staged, self.out, "1.1.0"), [])
+        self.assertNotEqual(files[0].read_bytes(), original[files[0].name])
+        for name, expected in original.items():
+            self.assertEqual((self.out / name).read_bytes(), expected)
+
+    def test_late_conflict_reports_partial_files_without_pruning_or_replacing(self):
+        old = publish(self.out, "0.9.0")
+        staged = self.root / "stage"
+        staged.mkdir()
+        files = publish(staged, "1.1.0")
+        collision = self.out / files[1].name
+        write = Path.write_bytes
+
+        def concurrent_write(path, data):
+            if path.name == files[-1].name:
+                write(collision, b"other publisher")
+            return write(path, data)
+
+        with patch.object(Path, "write_bytes", concurrent_write), self.assertRaises(OSError) as err:
+            install(staged, self.out, "1.1.0")
+        self.assertIn("failed at " + files[1].name, str(err.exception))
+        self.assertIn("Added " + files[0].name, str(err.exception))
+        self.assertIsInstance(err.exception.__cause__, FileExistsError)
+        self.assertEqual(collision.read_bytes(), b"other publisher")
+        self.assertEqual((self.out / files[0].name).read_bytes(), files[0].read_bytes())
+        self.assertFalse((self.out / files[2].name).exists())
+        self.assertTrue(all(p.is_file() for p in old + self.new))
+        collision.write_bytes(files[1].read_bytes())
+        self.assertEqual(install(staged, self.out, "1.1.0"), sorted(p.name for p in old))
+
+    def test_full_length_bad_write_does_not_expose_a_partial_release(self):
+        staged = self.root / "stage"
+        staged.mkdir()
+        files = publish(staged, "1.1.0")
+        write = Path.write_bytes
+
+        def corrupt(path, data):
+            return write(path, b"!" * len(data) if path.name == files[-1].name else data)
+
+        with patch.object(Path, "write_bytes", corrupt), self.assertRaisesRegex(OSError, "write"):
+            install(staged, self.out, "1.1.0")
+        self.assertEqual(set(self.out.iterdir()), set(self.new))
+
+    def test_staged_checksum_boundary_before_creating_nested_destination(self):
+        staged = self.root / "stage"
+        staged.mkdir()
+        side = publish(staged, "1.1.0")[-1]
+        target = self.root / "outer" / "inner"
+        checksum = side.read_bytes()
+        side.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing staged artifact"):
+            install(staged, target, "1.1.0")
+        side.write_bytes(checksum.ljust(513, b"\n"))
+        with self.assertRaisesRegex(ValueError, "invalid checksum"):
+            install(staged, target, "1.1.0")
+        self.assertFalse(target.parent.exists())
+        side.write_bytes(checksum.ljust(512, b"\n"))
+        self.assertEqual(install(staged, target, "1.1.0"), [])
+        self.assertEqual((target / side.name).read_bytes(), side.read_bytes())
+
     def test_reject_reparse_before_creating_child_or_reading_stage(self):
         staged = self.root / "stage"
         staged.mkdir()

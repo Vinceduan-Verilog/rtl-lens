@@ -7,7 +7,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from time import monotonic
 
 from evidence import Source
 
@@ -24,6 +27,7 @@ ERRORS = {
     "stale": "The file or reader changed. Restart with stable, closed inputs.",
     "unavailable": "File or reader unavailable. Check permissions and restart.",
     "timeout": "Reader time limit reached. Narrow the window or select fewer nets.",
+    "total_timeout": "wave_read reached its total time limit. Select fewer exact nets or words.",
     "protocol": "Unexpected native reader response. Check the installed reader version.",
     "guard": "Could not apply Linux limits or launch the selected reader.",
     "open": "Check the FSDB, SDK version and license on the server.",
@@ -49,6 +53,33 @@ class ReadFailure(ValueError):
         self.index = index
         reason = ERRORS.get(kind, "Reader failed. Check the SDK and resource limits locally.")
         super().__init__("FSDB " + kind + ". " + reason)
+
+
+# Only the synchronous work inside one wave_read shares the deadline. Do not
+# store it on the long-lived reader or let recovery allocate a fresh budget.
+_DEADLINE = ContextVar("fsdb_read_deadline", default=float("inf"))
+
+
+def read_deadline():
+    return _DEADLINE.get()
+
+
+def remaining():
+    seconds = read_deadline() - monotonic()
+    if seconds <= 0:
+        raise ReadFailure("total_timeout")
+    return seconds
+
+
+@contextmanager
+def read_budget(seconds):
+    token = _DEADLINE.set(min(read_deadline(), monotonic() + seconds))
+    try:
+        remaining()
+        yield
+        remaining()
+    finally:
+        _DEADLINE.reset(token)
 
 
 def _integer(word, high=MAX_TIME):
@@ -240,6 +271,7 @@ def _run(helper, argv, mib, seconds):
                 )
             }
             env.update(LC_ALL="C", TMPDIR=td)
+            remaining()
             with subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
@@ -249,15 +281,22 @@ def _run(helper, argv, mib, seconds):
                 env=env,
                 start_new_session=True,
             ) as proc:
+                failure = "total_timeout"
                 try:
-                    code = proc.wait(timeout=seconds)
-                except subprocess.TimeoutExpired:
+                    # Spawn time counts against the overall wall budget. Keep
+                    # the CPU limit passed to fsdb_guard an integer.
+                    left = remaining()
+                    if seconds < left:
+                        failure = "timeout"
+                    code = proc.wait(timeout=min(seconds, left))
+                except (ReadFailure, subprocess.TimeoutExpired):
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     proc.wait()
-                    raise ReadFailure("timeout") from None
+                    raise ReadFailure(failure) from None
+            remaining()
             if code:
                 stderr.seek(0)
                 message = stderr.readline(128).strip()
@@ -280,8 +319,12 @@ def _run(helper, argv, mib, seconds):
 class Fsdb(Source):
     """Reuse capture identity checks. Binary contents only enter the separate reader."""
 
-    def __init__(self, path, helper, mib=4096, seconds=30, signals=8, ticks=1000000):
-        limits = ((mib, 128, 65536), (seconds, 1, 300), (signals, 1, 16), (ticks, 1, MAX_TIME))
+    def __init__(self, path, helper, mib=4096, seconds=30, signals=8, ticks=1000000,
+                 total_seconds=60):
+        limits = (
+            (mib, 128, 65536), (seconds, 1, 300), (signals, 1, 16),
+            (ticks, 1, MAX_TIME), (total_seconds, 1, 300),
+        )
         if any(type(v) is not int or not lo <= v <= hi for v, lo, hi in limits):
             raise ValueError("Invalid FSDB limits. Check --fsdb-* option ranges.")
         if not helper or not Path(helper).is_absolute():
@@ -303,6 +346,7 @@ class Fsdb(Source):
         except (OSError, RuntimeError, ValueError, TypeError):
             raise ValueError("Select an existing regular .fsdb and executable reader.") from None
         self.mib, self.seconds, self.max_signals, self.max_ticks = mib, seconds, signals, ticks
+        self.total_seconds = total_seconds
         self._info = None
 
     def summary(self):
@@ -312,6 +356,7 @@ class Fsdb(Source):
             max_ticks=str(self.max_ticks),
             reader_mib=self.mib,
             timeout_s=self.seconds,
+            total_timeout_s=self.total_seconds,
         )
 
     def _verify_paths(self):
@@ -322,6 +367,7 @@ class Fsdb(Source):
             raise ReadFailure("unavailable") from None
 
     def _request(self, *args):
+        remaining()
         self._verify_paths()
         try:
             return _run(self._helper, [str(self._path), *args], self.mib, self.seconds)
@@ -329,6 +375,7 @@ class Fsdb(Source):
             raise ReadFailure("unavailable") from None
         finally:
             self._verify_paths()
+            remaining()
 
     def info(self):
         if self._info is None:

@@ -103,6 +103,64 @@ class LogTrustTests(unittest.TestCase):
         vcd = self.capture("$enddefinitions $end\n#1", ".vcd")
         self.assertNotIn("confidence", vcd.query())
 
+    def test_jsonl_scientific_times_are_exact_through_cold_readback(self):
+        text = (
+            '{"event":"RESET","ns":0}\n'
+            '{"event":"ACCEPT","ns":1e-9,"id":4,"slot":2,"stream":0}\n'
+            '{"event":"RETURN","ns":"2E-09 ns","id":4,"data":3}\n'
+            '{"event":"REPLAY","ns":20.0e-10,"slot":2,"stream":0,"data":3}\n'
+            '{"event":"RETIRE","ns":1.25E+1,"slot":2,"stream":0}'
+        )
+        self.capture(text, ".jsonl")
+        for cold in (False, True):
+            self.open(store=True)
+            out = self.ask("transaction_trace")
+            self.assertTrue(out["scan"]["complete"])
+            self.assertEqual(out["scan"]["snapshot"]["restored"], cold)
+            self.assertFalse(out["partial"])
+            self.assertEqual(out["through"], "12.5")
+            self.assertEqual(out["counts"]["replay_same_edge"], 1)
+            rows = self.ask("trace_events", from_line=2, start="0.000000001", end="0.000000002")
+            self.assertEqual(rows["time_unit"], "ns")
+            self.assertEqual([r["time"] for r in rows["rows"]], ["0.000000001", "0.000000002", "0.000000002"])
+            self.assertIn("1e-9", rows["rows"][0]["text"])
+
+    def test_jsonl_time_boundaries_and_conflicting_labels(self):
+        for raw, expected in (
+            ("1e-18", "0." + "0" * 17 + "1"),
+            ("1E31", "1" + "0" * 31),
+            ("12345678901234567890123456789.123456789e1", "123456789012345678901234567891.23456789"),
+            ("1e32", ""), ("1e-19", ""), ("1e999999999", ""), ("-1e-9", ""),
+            ('"1e-9ps"', ""), ('1e-9,"time":2e-9', ""),
+        ):
+            with self.subTest(raw=raw):
+                src = self.capture('{"ns":' + raw + ',"event":"RESET"}', ".jsonl")
+                query = src.query()
+                self.assertEqual(query["rows"][0]["time"], expected)
+                self.assertEqual(query["partial"], not expected)
+                self.assertEqual(trace(src)["scan"]["complete"], bool(expected))
+
+    def test_jsonl_signal_floats_do_not_become_bits_or_ids(self):
+        for field in ("data", "last", "id"):
+            fields = dict(time=12.5, event="RETURN", id=1, data=1, last=1)
+            fields[field] = 1.0
+            text = (
+                '{"time":1,"event":"ACCEPT","id":1,"slot":0,"stream":0}\n'
+                + json.dumps(fields) + '\n{"time":13,"event":"RESET"}\n'
+            )
+            src = self.capture(text, ".jsonl")
+            self.assertEqual(src.query()["rows"][1]["time"], "12.5")
+            self.assertEqual(check(src, "RETURN", field + "==1")["status"], "inconclusive")
+            out = trace(src)
+            self.assertTrue(out["partial"])
+            if field == "data":
+                self.assertTrue(out["scan"]["complete"])
+                self.assertEqual(out["counts"]["reset"], 1)
+                self.assertEqual(out["unknown"]["data"], 1)
+            else:
+                self.assertFalse(out["scan"]["complete"])
+                self.assertIn("unknown " + field, str(out["warnings"]))
+
     def test_utf8_tail_and_true_eof_only(self):
         head = "消息\n" * 50
         src = self.capture(head + REPLAY)
@@ -240,6 +298,86 @@ class LogTrustTests(unittest.TestCase):
         focused = self.ask("transaction_at", time="3")
         self.assertTrue(focused["witness"]["provisional"])
         self.assertTrue(focused["candidates"][0]["provisional"])
+
+    def test_untimed_fragment_can_hide_a_simultaneous_retirement(self):
+        head = ACCEPT + "ns=2 PICK slot=2 busy=0\n"
+        for fragment in ("n", "ns", "ignored\nn", "ns=2 X"):
+            with self.subTest(fragment=fragment):
+                self.capture(head + fragment)
+                self.open(store=True)
+                for cold in (False, True):
+                    out = self.ask("transaction_chain", check=True)
+                    self.assertEqual(out["status"], "inconclusive")
+                    rule = out["assertions"]["rules"]["pick_free"]
+                    self.assertTrue(rule["provisional"])
+                    self.assertEqual(rule["provisional_violations"], 1)
+                    if cold:
+                        self.assertTrue(out["scan"]["snapshot"]["restored"])
+                    tail = out["scan"]["confidence"]["unterminated"]
+                    if fragment.startswith("ns=2"):
+                        self.assertEqual(tail["time"], "2")
+                        self.assertNotIn("possible_time", tail)
+                    else:
+                        self.assertNotIn("time", tail)
+                        self.assertEqual(tail["possible_time"], "2")
+                    self.open(store=True)
+        self.capture(head + "ns=2 RETIRE stream=0 slot=2\n")
+        self.open()
+        clean = self.ask("transaction_chain", check=True)
+        self.assertEqual(clean["assertions"]["rules"]["pick_free"]["violations"], 0)
+
+    def test_untimed_fragment_keeps_confirmed_earlier_edge_across_restart(self):
+        head = ACCEPT + "ns=2 PICK slot=2 busy=0\n"
+        for later in ("", "ns=3 X\n", "ns=3 ACCEPT id=1 slot=4 stream=3\n"):
+            with self.subTest(later=later), patch.object(evidence, "_MAX_LINES", 1):
+                self.capture(head + later + "n")
+                self.open(store=True)
+                for _ in range(2 + int(bool(later))):
+                    out = self.ask("transaction_trace")
+                    if out["scan"]["cache_hit"]:
+                        out = self.ask("transaction_trace", **out["next_call"]["arguments"])
+                    self.assertTrue(out["scan"]["resumable"])
+                    self.open(store=True)
+                prior = self.ask("transaction_trace")
+                resumed = self.ask("transaction_trace", **prior["next_call"]["arguments"])
+                self.assertTrue(resumed["scan"]["complete"])
+                self.open(store=True)
+                out = self.ask("transaction_chain", check=True)
+                self.assertTrue(out["scan"]["snapshot"]["restored"])
+                rule = out["assertions"]["rules"]["pick_free"]
+                self.assertEqual(out["status"], "violated" if later else "inconclusive")
+                self.assertEqual(bool(rule.get("provisional")), not later)
+
+    def test_untimed_fragment_limits_only_evidence_from_affected_timestamp(self):
+        self.capture(PREFIX + REPLAY + "\nn")
+        self.open()
+        result = self.ask(
+            "transaction_chain", claims={"replay_data": "0xdead", "return_data": "0xdeadbeef"}
+        )
+        claims = result["proof"]["claims"]
+        self.assertEqual(claims["replay_data"]["status"], "unknown")
+        self.assertEqual(claims["return_data"]["status"], "supported")
+        self.assertTrue(result["timeline"][-1]["provisional"])
+        focused = self.ask("transaction_at", time="3")
+        self.assertTrue(focused["candidates"][0]["provisional"])
+        self.capture(ACCEPT + REPLAY.replace("ns=3", "ns=2") + "\nns=3 RETURN id=4 data=0x0\nn")
+        self.open()
+        out = self.ask("transaction_chain", check=True)
+        self.assertEqual(out["status"], "inconclusive")
+        self.assertTrue(out["assertions"]["rules"]["replay_after_return"]["provisional"])
+        self.assertTrue(self.ask("transaction_trace")["witness"]["provisional"])
+
+    def test_missing_time_snapshot_cannot_drop_or_invent_uncertainty(self):
+        cap = self.capture(PREFIX + REPLAY + "\nn")
+        trace(cap)
+        rows = dumps(cap.transaction_scan).splitlines(keepends=True)
+        for edit in ({}, {"possible_time": "2"}, {"possible_time": "3", "time": "3"}):
+            header = json.loads(rows[0])
+            tail = header[3][-1]["unterminated"]
+            tail.pop("possible_time")
+            tail.update(edit)
+            with self.assertRaises(ValueError):
+                loads(json.dumps(header).encode() + b"\n" + b"".join(rows[1:]))
 
     def test_automatic_packets_keep_confidence_and_skip_provisional_links(self):
         demo = Path(__file__).resolve().parents[1] / "dev" / "ownership"

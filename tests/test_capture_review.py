@@ -126,3 +126,115 @@ class ReportReview(unittest.TestCase):
                 self.assertIn("verify", out["capture_review"])
                 self.assertIn("window", out["capture_review"])
                 self.assertTrue(out["capture_review"]["fatal_in_window"]["provisional"])
+
+    def test_byte_tail_preserves_candidate_when_only_quality_notes_are_added(self):
+        text = (samples._PUSH + "\n" + samples._POP + "\n").replace("ns=", "time=")
+        for extra in ("t=8 X\n", "time=8 X", "t=8 X"):
+            with self.subTest(extra=extra), patch("evidence._MAX_BYTES", 280):
+                self.log("ignore me\n" * 50 + text + extra)
+                result = self.trace()
+                self.assertTrue(result["tail_window_only"])
+                self.assertTrue(result["confidence"])
+                path = result["capture_review"]["sampled_cdc"]
+                self.assertEqual(path["status"], "partial")
+                self.assertNotIn("consume", path)
+                self.assertNotIn("line", path["write"])
+                self.assertEqual(path["write"]["byte"], len("ignore me\n") * 50)
+        self.log("ignore me\n" * 50 + text + "time=8 time=9 X\n")
+        with patch("evidence._MAX_BYTES", 280):
+            result = self.trace()
+        self.assertTrue(result["partial"])
+        self.assertNotIn("tail_window_only", result)
+        self.assertNotIn("sampled_cdc", result.get("capture_review", {}))
+
+    def test_extract_only_the_first_error_and_first_real_fatal_location(self):
+        self.log(
+            "UVM_ERROR tb.sv(7) @ 45ns: [CHECK] mismatch\n" * 1024
+            + "UVM_FATAL : 0\nFATAL: tb.sv:5: timeout\n"
+            + "Time: 46ns  Scope: tb.a\nFATAL: tb.sv:12: another\n"
+        )
+        with patch("capture_review.parse", wraps=capture_review.parse) as parse:
+            packet = self.trace(limit=1)["capture_review"]
+        self.assertEqual(parse.call_count, 2)
+        self.assertEqual(packet["first_report_in_window"]["line"], 1)
+        self.assertEqual(packet["first_report_in_window"]["reported"]["line"], 7)
+        fatal = packet["fatal_in_window"]
+        self.assertEqual((fatal["line"], fatal["time"], fatal["reported"]["line"]), (1026, "46", 5))
+
+    def test_line_tail_keeps_physical_positions_without_certifying_the_read(self):
+        self.log("earlier\n" * 17 + samples._PUSH + "\n" + samples._POP + "\nns=8 X")
+        with patch("evidence._MAX_LINES", 3):
+            result = self.trace()
+        self.assertTrue(result["partial"])
+        self.assertTrue(result["tail_window_only"])
+        path = result["capture_review"]["sampled_cdc"]
+        self.assertEqual(path["status"], "partial")
+        self.assertEqual(path["write"]["line"], 18)
+        self.assertEqual(path["read_candidate"]["line"], 19)
+        self.assertNotIn("consume", path)
+
+    def test_preview_does_not_override_static_source_freshness(self):
+        self.log("ns=1 ERROR\n")
+        stale = {"status": "stale", "verify": "Capture changed. Reopen the service."}
+        with patch("capture_review.preview", return_value=stale):
+            static = self.ask("写地址错误")
+            self.assertEqual(static["capture"]["status"], "stale")
+            self.assertNotIn("capture_review", static)
+            self.assertNotEqual(static["freshness"]["status"], "stale")
+            reviewed = invoke(self.reader, "transaction_chain", {"review": True})
+            self.assertEqual(reviewed["status"], "stale")
+            self.assertEqual(reviewed["freshness"]["status"], "stale")
+            self.assertNotIn("capture_review", reviewed)
+            self.assertNotIn("proof", reviewed)
+
+    def test_evicted_same_edge_cannot_certify_a_write(self):
+        suffix = "\n".join((samples._PUSH, samples._POP, *["ns=9 NOTE"] * 510)) + "\n"
+        for excluded in ("ns=4.0 RESET", "RESET", "ns=4 valid=0", "ns=4 RESET\n" + samples._PUSH):
+            with self.subTest(excluded=excluded):
+                self.log(excluded + "\n" + suffix)
+                packet = self.trace(limit=1)["capture_review"]
+                self.assertTrue(packet["window"]["partial"])
+                self.assertEqual(packet["window"]["clipped_ticks"], ["4"])
+                self.assertNotIn("consume", packet.get("sampled_cdc", {}))
+        for excluded in ("ns=3 RESET", samples._PUSH, samples._PUSH + "\n" + samples._PUSH):
+            with self.subTest(excluded=excluded):
+                self.log(excluded + "\n" + suffix)
+                packet = self.trace(limit=1)["capture_review"]
+                self.assertNotIn("clipped_ticks", packet["window"])
+                self.assertEqual(packet["sampled_cdc"]["status"], "observed")
+
+    def test_focused_window_excludes_only_the_incomplete_group(self):
+        def event(time, text):
+            return dict(time=time, text=text, line=1, byte=0)
+
+        for extra in ("ns=7.00 RESET", "nrst=0", '{"event":"RESET"}'):
+            w = capture_review.Window()
+            w.exclude(event("3", "ns=3 RESET"))
+            rows = [event("4", samples._PUSH), event("7", samples._POP), event("7.0", "ns=7.0 X")]
+            for i, row in enumerate(rows, 2):
+                row["line"] = i
+                w.visit(row)
+            w.exclude(event("7", samples._POP))
+            w.exclude(event("7.00" if extra.startswith("ns") else "", extra))
+            w.exclude(event("8", "ns=8 Y"))
+            self.assertEqual(w.boundary_ticks(), ["7.0"])
+            trusted = w.trusted_rows()
+            self.assertEqual([r["line"] for r in trusted if r.get("clipped")], [3, 4])
+            self.assertFalse(any(row.get("clipped") for row in rows))
+            packet = w.packet(dict(partial=False, time_unit="ns"))
+            self.assertNotIn("consume", packet.get("sampled_cdc", {}))
+        w = capture_review.Window()
+        w.visit(event("4", samples._PUSH))
+        w.exclude(event("5", "ns=5 X"))
+        w.exclude(event("", "RESET"))
+        self.assertFalse(w.boundary_ticks())
+
+    def test_duplicates_do_not_hide_a_different_same_time_record(self):
+        w = capture_review.Window()
+        for n in range(514):
+            text = "ns=7 RESET" if n == 0 else samples._POP
+            w.visit(dict(time="7", text=text, line=n + 1, byte=n * 99))
+        self.assertEqual(w.boundary_ticks(), ["7"])
+        self.assertEqual(sum(bool(r.get("clipped")) for r in w.trusted_rows()), 512)
+        w.visit(dict(time="8", text="ns=8 NEW", line=515, byte=51500))
+        self.assertNotIn("clipped", w.trusted_rows()[-1])

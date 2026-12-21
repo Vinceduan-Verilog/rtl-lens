@@ -1,6 +1,17 @@
-# RTL Lens 0.29.0 测试与复现
+# RTL Lens 0.30.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.30.0 时间证据、复位和读取上限
+
+2026-12-21 工作树全量回归共 939 项，934 项通过，5 项 Linux 专属测试跳过，耗时 128.228 秒。Python 3.8 仅检查语法。没有实跑目标 Linux、大型 SoC 或真实 Verdi SDK。
+
+在解压目录运行 `python3 -I -B -X utf8 selftest.py --all`。开发环境为 Windows、Python 3.12.10、SQLite 3.49.1，Icarus 的 `iverilog` 和 `vvp` 在 PATH 中。上一版 0.29.0 的归档回归为 886 项，881 通过、5 项 Linux 专属测试跳过。
+
+- [三行时钟样例](GUIDE.md#clock-review-030)与 `tests/test_clock30.py` 覆盖同拍矛盾、稀疏事件、计数倒退、相位混用、未知复位、波形截断及毛刺。时间推断假设时钟连续，不能替代实际的断言仿真。
+- `tests/test_reset_barrier30.py`、`tests/test_log_trust26.py`、`tests/test_capture_review.py` 和 `tests/test_transaction_edges.py` 覆盖异步控制、快照重载、截断的时间戳、只有字节偏移的尾窗及跨 512 行窗口的同拍复位。事务快照格式更新，首次需重扫。
+- `tests/test_fsdb_deadline.py` 在模拟助手上逐个耗尽最坏路径的八段预算，检查助手回收、请求间隔离、相同下标复用和 SQLite 中断。尚无真实 Verdi SDK 数据。系统调用阻塞和进程回收仍可能延迟返回。
+- 合成 120,000 行相同的 `UVM_ERROR tb.sv(42) @ 5 ns: uvm_test_top.dut [BAD] data mismatch` 加 LF，共 7,800,000 字节。无映射、无过滤，内存中执行 `Source.query(tail=True, visit=window.visit)` 并构建 `window.packet`。按两轮旧、新、新、旧顺序对照，核对摘要相同。两版各 4 次中位数 2.526 秒与 0.850 秒，降低约 66%。仅适用于这种重复错误日志，测试机另有并行任务，不能推断一般工程加速比例。
 
 ## 0.29.0 从指定事务反查并复核答复
 

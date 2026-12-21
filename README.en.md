@@ -8,6 +8,12 @@ RTL Lens is a local Model Context Protocol (MCP) server. It reads source files i
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.30.0
+
+Use `answer_review.assertion.period_check` to check a proposed period against the sampled edge times and cycle counters. A sparse log can disprove a period without establishing the actual clock frequency. Verify the implication operator against `property_text` and confirm the reset and enable in RTL. An incomplete final timestamp can leave the previous edge provisional.
+
+Sampled FIFO paths now respect reset boundaries. The optional FSDB reader shares a 60 second budget across planning, helper calls and array recovery within each `wave_read`. Configure it with `--fsdb-total-timeout`. The individual helper limit still applies.
+
 ## Version 0.29.0
 
 One sample can show a B transfer while AW is stalled. With a log attached, call `transaction_chain` with `answer_review` alone. Use `channels` to check each handshake separately. Set `anchor` to a FIFO read or post-state line to trace the selected transaction back through stalls to a candidate write.
@@ -150,7 +156,7 @@ The sampled grant at 35 ns is legal. The grant at 45 ns collides with a live sta
 
 - `debug_start` compares a symptom with sampled assignments and guards. It looks for counter updates, load and reset branches, masks, fragment assembly, state selection and explicit channel numbers. Inspect the reason against the source.
 - Pass `other_write_lines` or `other_binding_lines` to `snippet` as `also` to compare several sites in one file. Check `coverage.driver_scopes_sliced` before ruling out alternatives.
-- Existing 0.7.0 and 0.8.0 indexes work unchanged. Restart the MCP server with the updated code. Managed mode still offers 15 tools.
+- Existing 0.7.0 and 0.8.0 indexes work unchanged. Restart the MCP server with the updated code. That release offered 15 tools in managed mode.
 - On [12 new questions](VALIDATION.md#090-检索评测), top-three signal hits increased from 0 to 6, with 3 exact statements. The benchmark measures first-response retrieval only.
 
 ## Other workflows

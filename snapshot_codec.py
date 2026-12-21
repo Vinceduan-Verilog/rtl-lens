@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 MAX_BYTES = 64 << 20
 _ROW = 256 << 10
 _RECORDS = 512 << 10
-_VERSION = "rtl-lens-scan-3"
+_VERSION = "rtl-lens-scan-4"
 _ISSUES = {
     "busy_without_owner",
     "last_mismatch",
@@ -169,6 +169,7 @@ def dumps(scan: "Scan", light=False) -> bytes:
             s.unknown,
             s.channels,
             s.work,
+            s.last_timed,
         ),
         (
             ledger.counts,
@@ -325,7 +326,9 @@ def _header(row, light):
     version, mode, config, position, samples, totals, flags, checks = row
     is_json, rules, source, slot, window, view = _list(config, 6)
     unit, byte, line, complete, failed, warnings, confidence = _list(position, 7)
-    events, time, committed, groups, unmapped, errors, unknown, channels, work = _list(samples, 9)
+    events, time, committed, groups, unmapped, errors, unknown, channels, work, last = _list(
+        samples, 10
+    )
     counts, issues, examples, provisional = _list(totals, 4)
     stopped, halted, ambiguous, uncertain = _list(flags, 4)
     _check(version == _VERSION and mode is _bool(light))
@@ -341,17 +344,26 @@ def _header(row, light):
     scan.unit, scan.byte, scan.line = unit, _int(byte), _int(line, 1, byte + 1)
     scan.complete, scan.failed = _bool(complete), _bool(failed)
     _check(not (complete and failed))
+    if last is not None:
+        _time(last)
+    s.last_timed = last
     _check(confidence.keys() <= {"weak_time_fields", "unterminated"})
     if "weak_time_fields" in confidence:
         fields = _list(confidence["weak_time_fields"], len(_WEAK_TIME_RANK))
         _check(0 < len(fields) == len(set(fields)) and set(fields) <= _WEAK_TIME_RANK.keys())
     if "unterminated" in confidence:
         tail = confidence["unterminated"]
-        _check(tail.keys() <= {"line", "byte", "time"} and not is_json and (complete or failed))
+        _check(tail.keys() <= {"line", "byte", "time", "possible_time"})
+        _check(not is_json and (complete or failed))
         _check(_int(tail["line"], 1) == line - 1)
         _int(tail["byte"], max(line - 2, byte - _MAX_LINE), byte - 1)
         if "time" in tail:
             _time(tail["time"])
+            _check("possible_time" not in tail and tail["time"] == last)
+        elif last is not None:
+            _check(tail["possible_time"] == last)
+        else:
+            _check("possible_time" not in tail)
     scan.confidence = confidence
     for message in _list(warnings, 16) + _list(errors, 1):
         _check(type(message) is str and len(message) <= 512 and message.isascii())
@@ -392,7 +404,7 @@ def _header(row, light):
     ledger.checks.restore(checks, ledger.counts, line, _check, _int, _bool, _time)
     scan.provisional_failures = _counter(provisional, ledger.checks.failures)
     if provisional:
-        _check(_time(confidence["unterminated"]["time"]) == s.tick)
+        _check(on_final_edge(confidence.get("unterminated"), None, time))
         _check(all(n <= ledger.checks.failures[k] for k, n in provisional.items()))
     tail = confidence.get("unterminated")
     if tail:

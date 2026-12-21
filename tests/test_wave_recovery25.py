@@ -20,7 +20,7 @@ def reply(**signals):
 
 class Recovery(unittest.TestCase):
     def setUp(self):
-        self.wave = Mock(max_signals=5, max_ticks=20)
+        self.wave = Mock(max_signals=5, max_ticks=20, total_seconds=60)
         self.wave.info.return_value = dict(time_unit="1ps", first_tick="0", last_tick="200")
         self.plan = dict(
             signals=["slots", "clk", "ix", "valid", "ready"],

@@ -6,6 +6,7 @@ import json
 import re
 
 from evidence import confidence_notes, on_final_edge
+from reset_barrier import inhibited, mapped_label, plausible, text_barrier
 from sample_check import _number
 
 # Required columns and optional columns, independent of the source spelling.
@@ -166,7 +167,19 @@ def _event(kind, fields, columns, line, unknown):
 
 def _translate(text, line, is_json, rules, unknown):
     label, fields = _decode(text, is_json, rules)
+    # The same-clock ledger must not infer RESET semantics from a signal
+    # name or silently join live owners across an unmodelled reset. Tagged
+    # CDC probes have their own link-specific reset semantics.
+    suspect = False
+    if is_json:
+        if plausible(text) or "\\" in text:
+            suspect = inhibited(label, fields, mapped=mapped_label(label, rules))
+    elif plausible(text) and not any(w.startswith("CDC_") for w in text.split()[:2]):
+        suspect = text_barrier(text, mapped=mapped_label(label, rules))
+    error = "Unmapped reset or flush. Supply an explicit event or enable it in the event map."
     if not rules:
+        if suspect and label not in ("reset", "flush"):
+            raise ValueError(error)
         if label in _SCHEMA:
             yield _event(label, fields, None, line, unknown)
         return
@@ -179,7 +192,11 @@ def _translate(text, line, is_json, rules, unknown):
                 raise ValueError("Missing or unknown enable for " + kind)
             if not valid:
                 continue
+        if kind in ("reset", "flush"):
+            suspect = False
         yield _event(kind, fields, columns, line, unknown)
+    if suspect:
+        raise ValueError(error)
 
 
 class _Samples:
@@ -191,6 +208,8 @@ class _Samples:
         self.rules = rules
         self.events = []
         self.time = None
+        # Downstream monitors may be timed without mapping to ledger events.
+        self.last_timed = None
         self.tick = None
         self.committed = None
         self.groups = 0
@@ -231,6 +250,8 @@ class _Samples:
             if self.work + 1 + len(events) > _MAX_WORK:
                 raise ValueError("Translation budget reached")
             if not events:
+                if row["time"]:
+                    self.last_timed = row["time"]
                 self.work += 1
                 self.unmapped += 1
                 return
@@ -245,6 +266,7 @@ class _Samples:
                     self.unknown.update(self._pending_unknown)
                     self._pending_unknown.clear()
             self.work += 1 + len(events)
+            self.last_timed = row["time"]
             if self.first is None:
                 self.first = row["time"]
             self.rows += 1

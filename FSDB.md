@@ -4,9 +4,17 @@
 
 **实验性功能。** 适用于 Linux x86-64 上已完成仿真的单个物理数字 FSDB。需要站点提供的 Verdi FsdbReader、C++17 编译器和匹配的运行环境。Python 服务保持标准库依赖。发行包只带助手源码。当前开发环境验证了模拟的 Reader 接口和独立 RTL 仿真，真实 SDK 的兼容性、读盘量、内存和耗时有待目标环境验证。普通源码和日志查询不需要这些组件。
 
-## 0.25.0 的查询方式
+## 0.30.0 的整次读取时限
 
-从上一版升级时，使用同一版本的 `native/fsdb/reader.cpp` 重新编译助手。旧助手没有 `elements` 元数据请求。沿用格式 7 的索引即可。
+`wave_read` 默认给整次请求 60 秒，每个助手最多等待 30 秒。设置 `--fsdb-total-timeout` 调整总预算，设置 `--fsdb-timeout` 调整单次上限。两者独立，按剩余时间和单次上限中较短的时间等待。已有配置如果只提高了单次上限，整次仍受 60 秒默认预算约束。用 `wave_info` 检查 `total_timeout_s` 和 `timeout_s`。
+
+从首次核对源码计划起，冷启动的时间元数据查询、批量读、数组元素发现、下标探测、恢复重读、复核源码和生成结果都消耗同一份预算。两处数组引用共享同一个下标信号时，仅在这次读取内复用其下标探测。每个新请求都会重新取样。
+
+助手启动前和等待前都会检查剩余时间。整次耗尽返回 `FSDB total_timeout`，单次等待超时返回 `FSDB timeout`。服务停止自动重读，终止并回收尚在等待的助手进程组，舍弃未完成的结果。请先减少选中信号，显式指定已知数组元素或缩短时间窗。同步的进程创建、文件系统调用和进程回收可能推迟错误返回，客户端超时应留余量。单独的 `wave_info`、`wave_scopes` 仍按单次助手上限执行。
+
+## 查询方式
+
+从 0.25.0 之前的版本升级时，使用同一版本的 `native/fsdb/reader.cpp` 重新编译助手。旧助手没有 `elements` 元数据请求。沿用格式 7 的索引即可。
 
 以队列在背压后重复输出为例。先从 `debug_start` 和 `signal` 找到候选寄存器。通过 `wave_plan` 看写使能和下标。组合节点自身没有时钟时，计划可从唯一可辨认的本地时序消费者补出 `sampling`。候选只覆盖有限的本地写入和一层消费者。遇到多个时钟或扫描不完整时，先核对具体写入和 `stops`。不要默认使用某个域的时钟。
 
@@ -49,7 +57,8 @@ DB="/local_scratch/$USER/rtl-lens/wave.db"
 WAVE="/path/to/finished/run.fsdb"
 python3 -IB "$TOOL/register_claude.py" --name rtl-wave --db "$DB" \
   -f sim/design.f --fsdb "$WAVE" --fsdb-reader "$READER" \
-  --fsdb-mib 4096 --fsdb-max-signals 8 --fsdb-max-ticks 1000000 --dry-run
+  --fsdb-mib 4096 --fsdb-max-signals 8 --fsdb-max-ticks 1000000 \
+  --fsdb-timeout 30 --fsdb-total-timeout 60 --dry-run
 ```
 
 也可由客户端直接启动以下 stdio 命令。托管模式的 `--root`、文件清单和筛选参数应与建库时相同。只读预建库去掉 `--root` 以及输入清单参数。手动 full 索引与托管索引请分开使用。
@@ -100,6 +109,8 @@ python3 -IB "$TOOL/lens.py" query --db "$EXAMPLE_DB" \
 
 - 起止时间使用字符串，`"2500"` 是原始 tick，`"2.5ns"` 是物理时间。精确换算后必须落在整数 tick 上。`initial` 是起点的最后值，`timeline` 只含起点之后、终点及以前的数据。要看起点上的边沿，请向前留一个 tick。缺失初值为 `null`，与真实 `x`、`z` 区分。
 - 未指定时钟时，按 tick 列出跳变，同信号同刻多次变化保留先后。指定时钟时只采严格的二值边沿，默认为上升沿。`before` 是该时刻之前的值，`at` 是同刻最终记录值。时钟多次跳变或经过 X/Z 会单独标记 `ambiguous_clock`。FSDB 无法凭这些数据证明同一时间内的调度区、跨信号执行次序或真正消费，尤其要检查 NBA 和异步时钟。
+
+指定时钟后，`clock_period` 仅统计返回时间线中相邻同极性严格边沿的间隔。`uniform` 表示至少两段等长，`single_interval` 只有一段，`period_ticks` 单位见 `time_unit`。`variable` 给出最大和最小间隔，门控或变频均可能导致差异。`insufficient_edges` 和 `ambiguous` 不给出固定周期。不能跨 `through_tick` 外推。
 - `through_tick` 是全部选中网都未因截断丢失变化的最后 tick，仍需检查 `stops` 和未知值。若截断可能切开同一时刻，这一刻整组都省略。接续时从 `through_tick` 起读，适当增加 `changes` 或减少信号。如果 `initial_limit` 表示初值过大，请分组。空时间线只说明已覆盖窗口里没有符合条件的记录。
 - 只支持普通标识符、数字下标和叶名末尾的完整向量范围。`q[3]` 会按 `q` 查源码，向波形请求 `q[3]` 本身。若只 dump 了完整向量，应明确改用 `q`。不展开宏、别名、generate 或动态下标，不解析虚拟多文件 FSDB。层级前缀、编译版本和 dump 范围须另行核实。
 
@@ -111,6 +122,7 @@ python3 -IB "$TOOL/lens.py" query --db "$EXAMPLE_DB" \
 | `--fsdb-max-ticks` | 1000000 | 约束 `end - start`。时标 1 ps 时为 1 µs，1 fs 时为 1 ns |
 | `--fsdb-mib` | 4096 | 128 到 65536 MiB，单个 Linux 读取进程的虚拟地址空间上限 |
 | `--fsdb-timeout` | 30 | 每次启动助手 1 到 300 秒。冷查询可能先取一次元数据 |
+| `--fsdb-total-timeout` | 60 | 每次 `wave_read` 总预算 1 到 300 秒，所有助手和恢复步骤共用 |
 | `changes` | 32 | 每信号 1 到 256 条。每条网最多 4096 位，助手总输出小于 8 MiB，MCP 单份结果最多 14500 字节 |
 
 助手在独立进程内按 ID 选择信号，设置并检查视窗后才能加载值。超时、设窗失败、停录区间或输入变化都不会触发更大范围的重试。进程退出释放 SDK 状态，仅在会话中保留时间元数据。MCP 无法传入任意文件名、命令或动态库。仅绑定受信任、已关闭、不再被替换的波形与可执行文件。读取前后复核身份无法替代只读目录或不可变快照。

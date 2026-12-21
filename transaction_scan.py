@@ -117,7 +117,12 @@ class Scan:
                 fields = self.confidence.setdefault("weak_time_fields", [])
                 fields.extend(k for k in quality["weak_time_fields"] if k not in fields)
             if "unterminated" in quality and raw["eof"]:
-                self.confidence["unterminated"] = quality["unterminated"]
+                tail = quality["unterminated"]
+                # The unparseable fragment can be the only row in this segment.
+                # Retain uncertainty across a cold resume without inventing a time.
+                if "time" not in tail and stream.last_timed:
+                    tail["possible_time"] = stream.last_timed
+                self.confidence["unterminated"] = tail
             if raw["partial"] or stream.errors or stream.ledger.stopped:
                 self.failed = True
                 break

@@ -2,7 +2,9 @@
 
 import json
 
-from fsdb_reader import TIME, Fsdb, ReadFailure, valid_leaf, valid_scope
+from fsdb_reader import (
+    TIME, Fsdb, ReadFailure, read_budget, read_deadline, remaining, valid_leaf, valid_scope,
+)
 from wave_recovery import ReadHint, planned_call, read_window
 from wave_view import render
 
@@ -61,7 +63,8 @@ SPECS = {
         "Recheck the local source plan, then read just its selected nets for [start,end]. "
         "For a transfer, use clock and accept, e.g. [\"valid\",\"ready\"] or [\"fire\"]. "
         "Only all-high before an edge counts. Check through_tick, stops and recovery. "
-        "Unindexed array probes may return a bounded sample. Choose exact words to prove identity. "
+        "Metadata, retries and array probes can start multiple helpers under one time limit. "
+        "Unindexed arrays may return a sample. Choose exact words to prove identity. "
         "Raw values cannot establish simulator scheduling regions.",
         dict(
             PLAN,
@@ -97,6 +100,7 @@ SPECS = {
 LIMITS = {
     "fsdb_mib": "mib",
     "fsdb_timeout": "seconds",
+    "fsdb_total_timeout": "total_seconds",
     "fsdb_max_signals": "signals",
     "fsdb_max_ticks": "ticks",
 }
@@ -110,6 +114,9 @@ def add_options(parser):
         "--fsdb-mib", type=int, help="128..65536 MiB address space per reader (4096)"
     )
     group.add_argument("--fsdb-timeout", type=int, help="1..300 seconds per helper invocation (30)")
+    group.add_argument(
+        "--fsdb-total-timeout", type=int, help="1..300 seconds per wave_read including recovery (60)"
+    )
     group.add_argument("--fsdb-max-signals", type=int, help="1..16 selected signals per read (8)")
     group.add_argument("--fsdb-max-ticks", type=int, help="Largest end - start in ticks (1000000)")
 
@@ -210,8 +217,16 @@ def invoke(wave, name, args, source):
             observed=False,
             next="Confirm the instance against hierarchy before wave_plan.",
         )
+    if name == "wave_read":
+        with read_budget(wave.total_seconds):
+            return _planned(wave, name, args, source)
+    return _planned(wave, name, args, source)
+
+
+def _planned(wave, name, args, source):
     params = _params(wave, args)
     plan = source(params)
+    remaining()
     if plan.get("status") != "found" or plan.get("freshness", {}).get("status") != "verified":
         return plan
     if name == "wave_plan":
@@ -228,6 +243,7 @@ def invoke(wave, name, args, source):
     # A managed refresh or edit can happen while the SDK is active. Re-open the
     # short source snapshot, without keeping a SQL transaction across the read.
     current = source(params)
+    remaining()
     if current != plan:
         raise ValueError("RTL plan changed during the read. Refresh and retry wave_plan.")
     origin = dict(
