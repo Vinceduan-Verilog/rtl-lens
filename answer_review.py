@@ -13,6 +13,7 @@ import chain_followup
 import draft_bits
 import final_review
 import first_anomaly
+import register_review
 from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
 from sample_check import _number
@@ -31,6 +32,11 @@ SCHEMA = {
     "additionalProperties": False,
     "minProperties": 1,
     "properties": {
+        "previous_draft": {"type": "string", "minLength": 1, "maxLength": 4096,
+                           "description": "First submission, for comparing the revised draft on the same log."},
+        "register_module": {"type": "string", "pattern": "^" + _FIELD + "$",
+                            "description": "Exact RTL module declaring register addresses in the draft. "
+                                           "Use the address decoder even if the SVA targets a different module."},
         "draft": {"type": "string", "minLength": 1, "maxLength": 4096,
                   "description": "Actual draft. Cite physical L3 or Markdown 日志行 | 时刻(ps) | 事件 "
                                  "with channel, exact field=value and changes. Include the checker "
@@ -89,6 +95,14 @@ def validate(args):
         raise ValueError("Use a positive physical anchor line.")
     if "first" in args:
         first_anomaly.validate(args["first"], args.get("anchor"))
+    if "register_module" in args:
+        name = args["register_module"]
+        if not isinstance(name, str) or not re.fullmatch(_FIELD, name) or "draft" not in args:
+            raise ValueError("Use one exact register_module and a draft.")
+    if "previous_draft" in args:
+        prev = args["previous_draft"]
+        if "draft" not in args or not isinstance(prev, str) or not prev.strip() or len(prev) > 4096:
+            raise ValueError("Include a draft and 1..4096 characters of previous_draft.")
     if "assertion" in args:
         assertion_timing.validate(args["assertion"])
     if "scope" in args:
@@ -243,7 +257,7 @@ def _bounded(out, maximum):
         if fits():
             return out
     for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
-                "assertion_scope", "chain",
+                "assertion_scope", "chain", "registers", "revision",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
         if key not in out:
             continue
@@ -255,6 +269,7 @@ def _bounded(out, maximum):
             "omitted_issues", "omitted", "unit", "trigger_time",
             "conditional_healthy", "synthetic", "tried", "triggered", "total",
             "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
+            "scenario", "expansion", "introduced", "retained", "no_longer_reported", "lost_primary",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -327,6 +342,13 @@ def review(capture, args, maximum=14500, *, project=None):
                 out["chain"]["selection"] = "Latest window hints only. Use reverse for the selected transaction."
     if values:
         out["values"] = _values(live, values)
+    registers = register_review.for_drafts(
+        project=project, module=args.get("register_module", args.get("module", ""))
+    )
+    if "draft" in args:
+        mapping = registers(args["draft"])
+        if mapping:
+            out["registers"] = mapping
     final_review.check(args, out, samples, rows, page["time_unit"], project=project)
     out["partial"] = True
     out["window"] = {"rows": len(rows), "time_unit": page["time_unit"],
@@ -365,6 +387,12 @@ def review(capture, args, maximum=14500, *, project=None):
             followup = chain_followup.plan(samples, args, out, raw=rows)
             if followup:
                 out["followup"] = followup
+    if "previous_draft" in args:
+        from answer_audit import compare_drafts
+
+        out["revision"] = compare_drafts(
+            args["previous_draft"], args["draft"], samples, registers,
+        )
     final_review.summarize(args, out)
     out["scope"] = (
         "Draft and supplied claims only. Line references are not proof. Check identity, "

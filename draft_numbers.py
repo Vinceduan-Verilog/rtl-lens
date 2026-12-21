@@ -165,6 +165,13 @@ def _time(text, timing):
     return dict(kind="evaluation_time", expected=target + " " + unit)
 
 
+_READ_CONTEXT = re.compile(
+    r"轮询|寄存器|读回|读出|读取|读值|总线读|地址|\b(?:apb|mmio|csr|readback|reads?|polling)\b",
+    re.I | re.ASCII,
+)
+_ADDRESS_PAIR = re.compile(r"0x[0-9a-f_]{1,64}\s*=\s*(?:0x[0-9a-f_]{1,64}|[0-9_]{1,64})", re.I)
+
+
 def _claims(draft):
     fence = None
     for line_no, raw in enumerate(draft.splitlines(), 1):
@@ -189,15 +196,20 @@ def _claims(draft):
             line = "，".join(text for _, text in _cells(line))
         heading = re.match(r"\*\*([^*0-9]{1,32})\*\*\s*[:：]", line)
         if (heading and not _AMBIGUOUS.search(heading[1])
+                and not _READ_CONTEXT.search(heading[1])
                 and not _TIME_LABEL.fullmatch(heading[1])):
             line = line[heading.end():]
         line = re.sub(r"\*\*([^*]+)\*\*", r" \1 ", line).replace("`", " ")
         for sentence in re.split(r"[。;；]|\.(?=\s|$)", line):
             if _AMBIGUOUS.search(sentence):
                 continue
+            # Keep the context of a readback list across comma-separated columns.
+            readback = _READ_CONTEXT.search(sentence)
             for part in re.split(r"[，→]|,(?![0-9])", sentence):
                 text = " ".join(part.split())
                 if not re.search("[0-9]", text) or len(text) > 768:
+                    continue
+                if readback and _ADDRESS_PAIR.fullmatch(text):
                     continue
                 yield line_no, text
 

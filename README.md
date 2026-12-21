@@ -8,6 +8,12 @@ EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 0.35.0 复查异常起点、并发完成与寄存器地址
+
+反查范围过窄时，`answer_review.first` 会在当前采样窗口内查找同一任务更早的异常候选。针对要求完成者必须属于当前任务的断言，工具会尝试构造成员与非成员两组样本。用 `register_module` 核实寄存器地址，修订时同时提交 `previous_draft` 和 `draft`，查看新增冲突及删掉的证据。
+
+[调用示例和限制](GUIDE.md#review-035) · [复现与验证](VALIDATION.md#checks-035)
+
 ## 0.34.0 从异常采样回看事务
 
 用 `answer_review.first` 复查窗口内更早的不符值，使用 `segments.visibility` 分清读口显示、阻塞和实际接纳。打包字段会按日志中的完整数值核对。可选的 Claude Code Stop 钩子会针对未解决的问题要求一次修订，并检查修订后的全文。

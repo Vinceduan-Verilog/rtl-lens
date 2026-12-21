@@ -13,11 +13,27 @@ _LEVEL = {
     "<": 5, ">": 5, "<=": 5, ">=": 5, "+": 6, "-": 6,
 }
 _FUNCTIONS = {"$signed", "$unsigned", "$stable", "$past"}
+# A single diagnostic after an assertion cannot change its sampled expression.
+# Refuse arbitrary action blocks, calls inside arguments and trailing statements.
+_DIAGNOSTIC = re.compile(
+    r'\)\s*else\s+\$error\s*\(\s*"(?:[^"@\\\r\n]|\\[^@\r\n])*"'
+    r'(?:\s*,\s*[a-zA-Z_][a-zA-Z_0-9]{0,63})*\s*\)\s*;\s*\Z'
+)
+
+
+def expression(text):
+    """Remove an optional literal report, never another clock or implication."""
+    if re.match(r"\s*(?:[a-zA-Z_]\w*\s*:\s*)?assert\s+property\b", text):
+        return _DIAGNOSTIC.sub(");", text)
+    return text
 
 
 class _Parser:
     def __init__(self, text):
-        if not isinstance(text, str) or not 1 <= len(text) <= 1024 or not text.isascii():
+        if not isinstance(text, str) or not 1 <= len(text) <= 1024:
+            raise ValueError
+        text = expression(text)
+        if not text.isascii():
             raise ValueError
         self.tokens = [t for t in _TOKEN.findall(text) if not t.isspace()]
         if len(self.tokens) > 192:

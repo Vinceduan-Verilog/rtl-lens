@@ -1,10 +1,47 @@
-# EdgeWeave（沿迹）0.34.0 使用指南
+# EdgeWeave（沿迹）0.35.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-035"></a>
+
+### 0.35.0 反查起点与修订核对
+
+重启 MCP 服务即可使用原索引。以下为合成示例。为服务绑定文本采样日志，并索引包含 `module regs; localparam logic [15:0] RUN=16'h20, ALARM=16'h24; endmodule` 的小文件。
+
+```text
+ns=10 BUS scope=u clock=src phase=pre start=1 word=7
+ns=20 BUS scope=u clock=src phase=pre start=0 word=7
+```
+
+先调用 `transaction_chain` 核对首次异常。以下参数刻意把起点放到第二行。
+
+```json
+{"answer_review":{"anchor":2,"first":{"field":"word","expected":4,"start":2},"draft":"L2 首次异常 word=7"}}
+```
+
+当指定范围开头已经异常，查看 `first.expansion` 的停止原因和 `first.earlier`。标有 `outside_start` 的第一行只供核查。确认任务和期望值从启动沿就适用后，删去 `start` 或改为 1 再查。`expand:false` 可严格保留原边界。仅在可信窗口内回看，窗口最多 512 行。缺失采样、任务边界、复位、所属关系不明或同沿歧义会限制结论。
+
+再用同一份日志核对两稿。寄存器译码与断言不在同一模块时，使用 `register_module` 指定译码模块，保留 `module` 给断言。省略前者时会尝试后者。
+
+```json
+{"answer_review":{"register_module":"regs","previous_draft":"0x20=RUN","draft":"0x24=RUN"}}
+```
+
+- `registers.issues` 指出 RUN 的实际地址为 0x20。核实源行、地址单位和译码逻辑。模块必须唯一，源码文件不超过 256 KiB。仅核对支持的声明和简单常量表达式。可覆盖参数、宏、名称歧义和未知表达式不能作为确定映射。建议用单独的地址和寄存器名列，读值另列。
+- `revision.introduced` 为新增的可识别冲突数，本例为 1。`retained` 为仍在的冲突数，`no_longer_reported` 包括删除的说法。`lost_references` 和 `lost_primary` 提示原引用或主断言可能丢失。内容超限或检查结果被省略时可能无法比较。每稿上限 4096 字符。两稿必须针对同一份证据，工具不会记忆上次请求。
+- 检查类似 `(busy && complete) |-> owners[id]` 的断言时，用 `assertion.property_text` 提交主断言。若 `examples.scenario` 为 `concurrent_nonmember`，比较 `examples.examples[0].sample` 与仅替换成员位的 `counterfactual.replace_pre`。先确认是否允许其他事务独立完成。若允许，检查非成员完成后受保护的计数器是否保持，并单独处理复位、启动和同拍合法更新。合成样本不能证明硬件会进入该状态。
+
+命令行可核对每稿最多 32768 字符的完整文本。由操作者选择两个答卷文件和可选寄存器源码，MCP 调用不能指定本机路径。
+
+```bash
+python3 -I -B -X utf8 lens.py review-answer --capture run.log --previous first.md --register-source regs.sv --register-module regs revised.md
+```
+
+使用下节的 Stop 钩子时，首次调用照常使用 `--close-loop`。若外部运行器保存了本次会话的首稿，在修订稿的 Stop 调用中追加 `--previous` 和该首稿路径。第二次只提示，不再阻塞。不要跨会话共享首稿。默认不保存文本，不安装钩子，也不能从一次独立的 Stop 事件恢复上一稿。
 
 <a id="review-034"></a>
 

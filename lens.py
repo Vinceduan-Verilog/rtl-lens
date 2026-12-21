@@ -15,6 +15,9 @@ def _run():
     review = sub.add_parser("review-answer", help="Check a final answer or Claude Code Stop event")
     review.add_argument("answer", nargs="?", default="-", help="UTF-8 answer file, or - for stdin")
     review.add_argument("--capture", required=True, help="Completed operator-selected text or JSONL log")
+    review.add_argument("--previous", help="Compare a revision with this saved first draft on the same evidence")
+    review.add_argument("--register-source", help="Local RTL file for checking register addresses (up to 256 KiB)")
+    review.add_argument("--register-module", help="Select one module in --register-source")
     review.add_argument("--claude-stop", action="store_true", help="Read a Claude Code Stop event on stdin")
     review.add_argument("--retry", action="store_true", help="Ask once for correction on definite conflicts")
     review.add_argument("--close-loop", action="store_true",

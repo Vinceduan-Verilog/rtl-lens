@@ -74,6 +74,7 @@ def inspect(reader, args, text, *, samples=()):
     if info.get("unresolved_layout") or info["status"] == "unknown":
         examples = dict(status="unsupported", synthetic=True, tried=0, triggered=0, examples=[])
     else:
-        examples = assertion_examples.review(text, sample if not info["assumptions"] else None, scanned)
+        examples = assertion_examples.review(text, sample if not info["assumptions"] else None,
+                                             scanned, scope=args.get("scope"))
     scope = assertion_scope.review(text, args, samples=samples, scanned=scanned)
     return dict(inputs=info, semantics=result, examples=examples, assertion_scope=scope)

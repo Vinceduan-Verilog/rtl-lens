@@ -210,10 +210,11 @@ def derive(rows, spec, unit, *, context=None):
                      "disable. A pre-edge value mismatch is not an observed assertion report.")}
     declared_clock = None
     if "property_text" in spec:
-        if any(token in spec["property_text"] for token in ('"', "//", "/*", "*/", '`')):
+        text = assertion_syntax.expression(spec["property_text"])
+        if any(token in text for token in ('"', "//", "/*", "*/", '`')):
             out["reason"] = "Use a single plain implication without comments, strings or macros."
             return out
-        ops = re.findall(r"\|[-=]>", spec["property_text"])
+        ops = re.findall(r"\|[-=]>", text)
         if len(ops) != 1:
             out["reason"] = "Supply a single implication. No SVA parsing or simulation performed."
             return out
@@ -221,7 +222,6 @@ def derive(rows, spec, unit, *, context=None):
             out.update(status="contradicted", reason="Draft implication differs from operator.")
             return out
         out["operator_matches"] = True
-        text = spec["property_text"]
         if "##" in text:
             lhs, rhs = text.split(ops[0])
             delay = re.match(r"\s*##\s*([0-9]{1,4})\s+(?=\S)", rhs)

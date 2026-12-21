@@ -2,6 +2,7 @@
 
 from collections import ChainMap
 
+import assertion_concurrency
 import assertion_semantics as sem
 import assertion_syntax
 
@@ -237,8 +238,8 @@ def _apply(t, kind, args, at, checks):
     return _arithmetic(t, *args, at, checks, kind == "negative_offset")
 
 
-def review(property_text, healthy=None, declarations=None):
-    """Try independent boundary hypotheses. A supplied sample lends widths only."""
+def review(property_text, healthy=None, declarations=None, *, scope=None):
+    """Probe boundary hypotheses. Only membership probes reuse sampled gates."""
     out = dict(status="unsupported", synthetic=True, tried=0, triggered=0, examples=[],
                scope="Hypothetical only. Confirm widths, reachability and assumptions "
                      "against the spec before treating a failure as a false alarm.")
@@ -258,6 +259,15 @@ def review(property_text, healthy=None, declarations=None):
         return out
     at = 1 if op == "|->" else 2
     checks = list(_terms(check))
+    if at == 1 and (healthy is None or out["supplied_result"] in ("violated", "satisfied")):
+        pair = assertion_concurrency.probe(
+            property_text, list(_terms(trigger)), checks, disable, _Trial(shapes, arrays),
+            healthy, scope or {}, declarations,
+        )
+        if pair:
+            out.update(status="candidate", scenario=pair["kind"], tried=2, triggered=2,
+                       examples=[pair])
+            return out
     for kind, args in _plans(trigger, checks, at):
         if out["tried"] >= 12:
             break

@@ -17,25 +17,31 @@ SCHEMA = {
     "type": "object", "required": ["field", "expected"], "additionalProperties": False,
     "description": (
         "Check anchor as the first sampled mismatch against one constant expected value. "
-        "Use start for the inclusive first line of the same transaction. Requires explicit "
-        "scope, clock/domain and pre/post sample. Does not check intervening unsampled edges."
+        "Omit start to look back in the same task or set it to the first line where the "
+        "expectation applies. Requires scope, clock/domain and pre/post sample. "
+        "Earlier candidates outside start cannot prove a mismatch."
     ),
     "properties": {
         "field": {"type": "string", "pattern": "^" + table._NAME + "$"},
         "expected": {"type": ["integer", "string"], "minimum": 0, "maximum": _MAX_INTEGER,
                      "minLength": 1, "maxLength": 258, "description": "Unsigned decimal, 0x or 0b."},
         "start": {"type": "integer", "minimum": 1, "maximum": _MAX_INTEGER},
+        "expand": {"type": "boolean", "default": True,
+                   "description": "If the range opens with a mismatch, inspect older samples "
+                                  "as leads. False keeps start as a hard lower bound."},
     },
 }
 _FIRST = re.compile(
-    r"(?:首[次个处拍笔]|第一[次个处拍笔]|最早)\s*(?:可见的?|出现的?|观察到的?|的)?\s*"
+    r"(?:首[次个处拍笔]|第一[次个处拍笔]|最早)\s{0,8}(?:(?:已(?:经)?|可)?"
+    r"(?:(?:采样|观测|观察|捕获|记录|检测)到?|看到|出现|发生|见))?的?\s{0,8}"
     r"(?:异常|错误|出错|不符|不一致|偏离|错值|偏差)|"
-    r"\b(?:first|earliest)\s+(?:(?:visible|observed)\s+)?"
+    r"\b(?:first|earliest)\s+(?:(?:visible|observed|sampled|recorded)\s+)?"
     r"(?:bad|incorrect|wrong|error|anomal(?:y|ous)|mismatch|divergence|fault)\b", re.I | re.ASCII,
 )
 _DOUBT = re.compile(
     r"不是|并非|不算|并不|未必|不能|无法|不确定|假设|如果|可能|示例|反例|例如|是否|[?？]|"
-    r"非\s*(?:首|第一|最早)|(?:尚未|没有|未曾|并无|未)(?:出现|观察到|发生|发现|见到)?\s*(?:首|第一|最早)|"
+    r"疑似|假定|假如|非\s*(?:首|第一|最早)|(?:无|没有|未曾|未)"
+    r"(?:出现|发生|发现|见到|(?:采样|观测|观察|捕获|记录|检测)到?)?\s*(?:首|第一|最早)|"
     r"\b(?:not|never|if|example|assume|maybe|might|could)\b", re.I | re.ASCII,
 )
 _ASSIGN = re.compile(
@@ -51,7 +57,12 @@ _IDENTITY = re.compile(
     r"test|desc|descriptor|run)(?:_id)?|(?:cmd|request|req)_id|(?:ar|aw|r|b|w)_?id|cfg_?\d+",
     re.I | re.ASCII,
 )
-_START = {"start", "task_start", "txn_start", "job_start", "cmd_start", "new_task"}
+_START = {"start", "task_start", "txn_start", "job_start", "cmd_start", "new_task",
+          "transaction_start", "start_i", "start_o"}
+_END = {"task_end", "txn_end", "job_end", "transaction_end", "task_done",
+        "job_done", "txn_done", "abort", "aborted", "cancel", "cancelled", "done",
+        "abort_i", "cancel_i", "done_o"}
+_TASK = _START | _END
 _CONTROL = re.compile(
     r"(?:(?:ar|aw|r|b|w)id|(?:\w+_)?(?:load|init|idle|busy|active|full|push|en|enable))",
     re.I | re.ASCII,
@@ -73,6 +84,8 @@ def validate(spec, anchor=None):
         raise ValueError("Use a known unsigned expected value. Quote wide values.")
     if "start" in spec and (not rev._line(spec["start"]) or spec["start"] > anchor):
         raise ValueError("Use an inclusive first.start line at or before anchor.")
+    if "expand" in spec and type(spec["expand"]) is not bool:
+        raise ValueError("Use a boolean first.expand to enable or disable lookback before start.")
 
 
 def _claims(draft):
@@ -82,7 +95,7 @@ def _claims(draft):
     lines = [line if len(line) <= 4096 else "" for line in draft.splitlines()]
     text = "\n".join(lines)
     refs = defaultdict(set)
-    for n, mentions in chain_coverage._mentions(text).items():
+    for n, mentions in chain_coverage._mentions(text, annotate=False).items():
         for line in set(mentions):
             refs[line].add(n)
     columns = {}
@@ -113,7 +126,7 @@ def _claims(draft):
         for k, token in pairs:
             value = table._unsigned(token)
             # A repeated idle level, gate or ID is common even in unrelated transfers.
-            if (value in (None, 0, 1) or counts[k] != 1 or k.lower() in _TIME | _START
+            if (value in (None, 0, 1) or counts[k] != 1 or k.lower() in _TIME | _TASK
                     or _IDENTITY.fullmatch(k) or _CONTROL.fullmatch(k)
                     or channel_review.groups({k: token})):
                 continue
@@ -146,35 +159,73 @@ def _polarity(probe):
     return edge if edge in _POLARITY else ""
 
 
-def _history(base, group, field, start):
+def _task_marker(probe):
+    return (probe.label.lower() in _TASK
+            or any(k.lower() in _TASK and probe.get(k) != 0 for k in probe.fields))
+
+
+def _context(probe, field, cache):
+    """Owner and task controls are shared by all automatic claims in one review."""
+    if probe.line in cache:
+        return cache[probe.line]
+    starts, active = set(), []
+    label = probe.label.lower()
+    ended = label in _END
+    known = True
+    if label in _START:
+        starts.add(1)
+    for key in probe.fields:
+        tag = key.lower()
+        if tag in _START:
+            starts.add(probe.get(key))
+        elif tag in _END:
+            level = probe.get(key)
+            known &= level in (0, 1)
+            ended |= level == 1
+        elif tag == "active":
+            active.append(probe.get(key))
+    if (not known or len(starts) > 1 or not starts <= {0, 1} or len(active) > 1
+            or (active and active[0] not in (0, 1)) or (0 in active and 1 not in starts)):
+        owner = None
+    else:
+        # Automatic claims exclude identity fields. Explicit reviews have a single field.
+        owner = _identity(probe, field)
+    cache[probe.line] = (owner, 1 in starts, ended)
+    return cache[probe.line]
+
+
+def _history(base, group, field, start, cache):
     """Keep a contiguous suffix. Stop before an uncertain or different owner."""
-    barrier = max((p.tick for p in group if p.tick <= base.tick and p.phase == "@barrier"
-                   and affects(p.scope, base.scope)), default=None)
+    barrier = next((p for p in reversed(group) if p.tick <= base.tick
+                    and ((p.phase == "@barrier" and affects(p.scope, base.scope))
+                         or (not p.scope and _task_marker(p)))), None)
+    polarity = _polarity(base)
     probes = [p for p in group if p.scope == base.scope and p.clock == base.clock
-              and p.phase and _polarity(p) == _polarity(base) and p.tick <= base.tick]
-    ticks = Counter(p.tick for p in probes if p.phase == base.phase and field in p.fields)
-    owner = _identity(base, field)
+              and p.phase and p.tick <= base.tick]
+    ticks = Counter(p.tick for p in probes if p.phase == base.phase and _polarity(p) == polarity
+                    and field in p.fields)
+    owner = _context(base, field, cache)[0]
     found, reached = [], False
     boundary = "window" if group[0].line == 1 else "gap_or_window"
     last_cycle = last_tick = None
     for p in reversed(probes):
-        if barrier is not None and p.tick <= barrier:
-            boundary = "reset_or_flush"
+        if barrier is not None and p.tick <= barrier.tick:
+            boundary = "reset_or_flush" if barrier.phase == "@barrier" else "task_or_unknown"
             break
         if start and p.line < start:
             break
-        if p.line > base.line:
-            continue
-        starts = [p.get(k) for k in _START & p.fields.keys()]
-        other = _identity(p, field)
-        comparable = p.phase == base.phase
-        active = p.get("active") if "active" in p.fields else 1
+        other, started, ended = _context(p, field, cache)
+        comparable = p.phase == base.phase and _polarity(p) == polarity
         if (owner is None or other is None or (comparable and field in p.fields and owner != other)
-                or any(key in owner and owner[key] != value for key, value in other.items())
-                or any(v not in (0, 1) for v in starts)
-                or active not in (0, 1) or (active == 0 and 1 not in starts)):
+                or any(owner.get(key) != value for key, value in other.items())
+                or (ended and p is not base)):
             boundary = "task_or_unknown"
             break
+        if p.line > base.line:
+            if started:
+                boundary = "ambiguous_task_edge"
+                break
+            continue
         if comparable and "cycle" in p.fields:
             cycle = p.get("cycle")
             if cycle is None or (last_cycle is not None and cycle != last_cycle - (p.tick < last_tick)):
@@ -191,7 +242,7 @@ def _history(base, group, field, start):
             reached = True
             boundary = "requested_start"
             break
-        if 1 in starts:
+        if started:
             boundary = "sampled_start"
             break
     if start and not reached:
@@ -199,7 +250,27 @@ def _history(base, group, field, start):
     return found, boundary
 
 
-def _inspect(selected, fields, spec, limited):
+def _expand(out, base, group, spec, expected, cache):
+    """Inspect older evidence without moving the boundary of a caller's expectation."""
+    field, start = spec["field"], spec.get("start")
+    if not start or not spec.get("expand", True):
+        return
+    # Only the explicit, single-field path needs a second walk. Reuse every trust
+    # check, including same-tick ambiguity, across the join at the supplied start.
+    history, boundary = _history(base, group, field, None, cache)
+    older = [(p, v) for p, v in history if p.line < start]
+    out["expansion"] = dict(requested_start=start, checked=len(older), boundary=boundary,
+                            left=older[-1][0].line if older else out["left"])
+    for p, value in reversed(older):
+        if value != expected:
+            out["earlier"].append(dict(p.at(), field=field, value=hex(value), outside_start=True))
+            if out["status"] != "contradicted":
+                out["reason"] = ("Candidate outside first.start. Verify ownership and whether "
+                                 "the expectation applies there before moving start earlier.")
+            break
+
+
+def _inspect(selected, fields, spec, limited, cache):
     base, group = selected
     out = dict(status="unknown", anchor=base.line, partial=True, limited=bool(limited),
                scope=_SCOPE, earlier=[], checked=0)
@@ -210,7 +281,7 @@ def _inspect(selected, fields, spec, limited):
         observed = _number_of(base.fields.get(field))
         if observed is None or (not spec and observed != value):
             continue
-        history, boundary = _history(base, group, field, spec.get("start"))
+        history, boundary = _history(base, group, field, spec.get("start"), cache)
         if spec:
             out["boundary"] = boundary
         if not history or history[0][0] is not base:
@@ -237,6 +308,9 @@ def _inspect(selected, fields, spec, limited):
         out.update(status="inspect", reason="No earlier hit in the inspected samples.")
     else:
         out["reason"] = "Cannot verify the value, transaction or requested start."
+    mismatch = out.get("earliest_observed_mismatch")
+    if mismatch and mismatch["line"] == out["left"]:
+        _expand(out, base, group, spec, expected, cache)
     return out
 
 
@@ -253,12 +327,13 @@ def review(rows, samples, args, *, draft=None, limited=False):
             return {}
     live = {r["line"]: r for r in samples}
     groups = rev._window([r if live.get(r["line"]) == r else dict(r, clipped=True) for r in rows])
+    cache = {}
     for line, fields, phase in claims:
         selected = groups.get(line)
         if (not selected or not selected[0].scope or not selected[0].phase
                 or phase and selected[0].phase != phase):
             continue
-        result = _inspect(selected, fields, spec or {}, limited)
+        result = _inspect(selected, fields, spec or {}, limited, cache)
         if spec or result["earlier"]:
             return result
     if spec:

@@ -67,8 +67,8 @@ _GATES = ("valid", "ready", "rvalid", "rready", "r_valid", "r_ready", "empty", "
 _BUS_COLUMNS = frozenset(_GATES + ("data", "rdata", "r_data", "payload"))
 
 
-def _mentions(draft):
-    """Return each cited row with its surrounding prose or table row, never SVA code."""
+def _mentions(draft, *, annotate=True):
+    """Use annotate=False to keep original table text for other column-aware readers."""
     text = []
     fence = None
     for line in draft.splitlines():
@@ -104,7 +104,7 @@ def _mentions(draft):
             columns = [f"{label}={cell}" for label, (_, cell) in zip(labels, cells)
                        if not source and label in _BUS_COLUMNS and counts[label] == 1
                        and table_review._unsigned(cell) is not None]
-            context = " ".join([text[index - 1], *columns])
+            context = " ".join([text[index - 1], *columns]) if annotate else text[index - 1]
             for n in groups[0]:
                 if n <= _LIMIT:
                     result[n].append(context)

@@ -119,6 +119,13 @@ def summarize(args, out):
         issues.append("Try a legal trigger in healthy.pre and, for |=>, healthy.next.")
     if sem.get("warnings"):
         issues.extend(sem["warnings"][:2])
+    if out.get("examples", {}).get("scenario") == "concurrent_nonmember":
+        issues.append("Check whether another owner may legally complete concurrently. "
+                      "Test the protected state update, not unconditional membership.")
+    if out.get("revision", {}).get("status") == "inspect":
+        issues.append("Review revised claims and any missing primary property or log references.")
+    if out.get("registers", {}).get("status") == "inconclusive":
+        issues.append("Inspect register source, module and address units. The mapping is unverified.")
     if out.get("examples", {}).get("status") == "candidate":
         issues.append("Replay the synthetic candidate only if its assumptions are legal. "
                       "It is not a measured false alarm.")
@@ -142,7 +149,8 @@ def summarize(args, out):
         issues.append("Check first.earlier before claiming first use or first observable mismatch.")
     if out.get("assertion_scope", {}).get("status") == "risk":
         issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
-    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits", "consistency", "first")
+    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits",
+                              "consistency", "first", "registers", "revision")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")

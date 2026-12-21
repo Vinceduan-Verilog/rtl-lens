@@ -4,17 +4,20 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter
 
 import answer_consistency
 import answer_numbers
 import answer_review
 import assertion_scope
+import assertion_examples
 import causal_segments
 import chain_coverage
 import draft_bits
 import draft_numbers
 import evidence
 import first_anomaly
+import register_review
 import table_review
 
 _MAX = 32768
@@ -71,6 +74,14 @@ def _separate(text):
         else:
             example = False
             lines.append(line)
+    if not properties and not mark:
+        # A single plain assertion is also accepted by the MCP draft checker.
+        body = "\n".join(lines).strip()
+        if (len(body) <= 1024 and re.match(r"(?:\w+\s*:\s*)?assert\s+property\b", body)
+                and len(re.findall(r"\|[-=]>", body)) == 1):
+            primary = _primary(body)
+            if primary:
+                properties.append((next(i for i, line in enumerate(lines, 1) if line.strip()), primary))
     return lines, properties, bool(mark)
 
 
@@ -122,17 +133,13 @@ def _checks(part, samples):
     }
 
 
-def audit(text, capture):
+def _check_text(text):
     if not isinstance(text, str) or not text.strip() or len(text) > _MAX:
         raise ValueError("Expected 1..32768 characters of final answer text.")
-    if capture.summary()["format"] not in ("log", "jsonl"):
-        raise ValueError("Choose a text or JSONL capture.")
-    data = answer_review._read(capture)
-    if data is None:
-        raise ValueError("The capture changed during review.")
-    live = answer_review.trusted(data)
-    _, rows, page = data
-    samples = list(live.values())
+
+
+def _inspect(text, samples, check_registers):
+    _check_text(text)
     lines, properties, unclosed = _separate(text)
     claims, skipped, seen, table_refs = [], [], {}, set()
     totals = {}
@@ -161,20 +168,99 @@ def audit(text, capture):
                 n = issue.get("line")
                 index = positions[n-1] if type(n) is int and 0 < n <= len(positions) else None
                 claims.append(dict(issue, check=kind, line=index))
+    registers = check_registers("\n".join(lines))
+    if registers:
+        found = len(registers["issues"]) + registers.get("omitted_issues", 0)
+        totals["registers"] = dict(checked=registers["checked"], unchecked=registers["unchecked"],
+                                   conflicts=found)
+        conflicts += found
+        for issue in registers["issues"][:16-len(claims)]:
+            claims.append(dict(issue, check="registers"))
     result = dict(status="contradicted" if conflicts else "review_required",
                   draft_sha256=hashlib.sha256(text.encode("utf8")).hexdigest(),
                   checks=totals, conflicts=conflicts, issues=claims, omitted_issues=conflicts-len(claims),
                   partial=True, skipped_lines=skipped[:16], unclosed_fence=unclosed,
-                  unverified_lines=sorted(seen.keys() - live.keys())[:32],
-                  window=dict(trusted=len(live), unit=page["time_unit"],
-                              limited=bool(page.get("partial") or page["matched"] > len(live))),
                   scope="Explicit numeric claims and candidate stages only. No proof of correctness. "
                         "Counts may overlap. Check the exact final text again after edits.")
+    if registers:
+        result["registers"] = registers
     if properties:
         start, primary = properties[0]
         result["primary"] = dict(line=start, blocks=len(properties),
                                  assertion_scope=assertion_scope.review(primary, {}) if 0 < len(primary) <= 1024
                                  else {"status": "unknown"})
+        if 0 < len(primary) <= 1024:
+            probe = assertion_examples.review(primary)
+            if probe.get("scenario") == "concurrent_nonmember":
+                result["primary"]["concurrency"] = probe
+    return result, lines, seen, table_refs
+
+
+def _identity(issue):
+    """Ignore Markdown layout, but never merge distinct observed rows or bad values."""
+    body = {k: v for k, v in issue.items() if k not in ("line", "column")}
+    if body.get("kind") == "register_address":
+        return ("register", body["name"], register_review._address(body["claimed"]), body["actual"])
+    if "quote" in body:
+        body["quote"] = " ".join(body["quote"].split())
+    return json.dumps(body, sort_keys=True)
+
+
+def _difference(old, new):
+    before, _, prior, _ = old
+    after, _, current, _ = new
+    remaining = Counter(_identity(issue) for issue in before["issues"])
+    additions = []
+    for issue in after["issues"]:
+        key = _identity(issue)
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            additions.append(issue)
+    lost = sorted(prior.keys() - current.keys())
+    lost_primary = "primary" in before and "primary" not in after
+    limited = any(v.get("omitted_issues") or v["unclosed_fence"] or v["skipped_lines"]
+                  for v in (before, after))
+    # Truncation can hide prior occurrences of an issue. Never promote such
+    # differences to confirmed additions or silently treat deletion as repair.
+    status = "inconclusive" if limited else (
+        "contradicted" if additions else "inspect" if lost_primary or lost else "compared"
+    )
+    return dict(status=status, partial=True, previous_sha256=before["draft_sha256"],
+                current_sha256=after["draft_sha256"],
+                introduced=None if limited else len(additions),
+                retained=None if limited else len(after["issues"]) - len(additions),
+                no_longer_reported=None if limited else sum(remaining.values()),
+                new_issues=[] if limited else additions[:4],
+                lost_primary=lost_primary, lost_references=lost[:12],
+                omitted_references=max(0, len(lost)-12),
+                scope="Reported findings only. A changed claim can look new. "
+                      "Removed findings do not prove a correction. Check omissions manually.")
+
+
+def compare_drafts(previous, current, samples, check_registers):
+    return _difference(_inspect(previous, samples, check_registers),
+                       _inspect(current, samples, check_registers))
+
+
+def audit(text, capture, *, previous=None, **options):
+    _check_text(text)
+    if capture.summary()["format"] not in ("log", "jsonl"):
+        raise ValueError("Choose a text or JSONL capture.")
+    data = answer_review._read(capture)
+    if data is None:
+        raise ValueError("The capture changed during review.")
+    live = answer_review.trusted(data)
+    _, rows, page = data
+    samples = list(live.values())
+    registers = register_review.for_drafts(**options)
+    current = _inspect(text, samples, registers)
+    result, lines, seen, table_refs = current
+    result["unverified_lines"] = sorted(seen.keys() - live.keys())[:32]
+    result["window"] = dict(trusted=len(live), unit=page["time_unit"],
+                            limited=bool(page.get("partial") or page["matched"] > len(live)))
+    if previous is not None:
+        result["revision"] = _difference(_inspect(previous, samples, registers), current)
     if live and seen:
         first = first_anomaly.review(rows, samples, {}, draft="\n".join(lines),
                                      limited=result["window"]["limited"])
@@ -199,6 +285,10 @@ def _locations(values):
 def _feedback(result):
     """Use fixed instructions and validated coordinates. Do not interpolate capture text."""
     parts = []
+    if result.get("registers", {}).get("status") == "contradicted":
+        parts.append("核对寄存器名和地址，查解码常量，区分读值与地址。")
+    if result.get("primary", {}).get("concurrency"):
+        parts.append("验证并发非成员合法完成的可能性。检查受保护状态是否保持，避免要求所有完成者都属于当前任务。")
     if result["conflicts"]:
         where = _locations(i.get("line") for i in result["issues"])
         parts.append("答卷中存在待核对的数值矛盾" + ("，答卷行 " + where if where else "") + "。")
@@ -229,9 +319,15 @@ def _hook(result, retry, close_loop=False):
     # Never feed an untrusted quote, signal name, or model-authored string back
     # into Claude as a hook instruction. Evidence gaps require explicit opt-in.
     if close_loop:
+        change = result.get("revision", {})
+        if not retry and change.get("introduced"):
+            where = _locations(item.get("line") for item in change["new_issues"])
+            return {"systemMessage": "EdgeWeave: 修订后出现新增冲突，请复核答卷行 " + where + "。"}
         feedback = _feedback(result)
         if feedback and retry:
             return dict(decision="block", reason=feedback)
+        if change.get("status") in ("inconclusive", "inspect"):
+            return {"systemMessage": "EdgeWeave: 两稿比对不完整或缺少原有引用或断言，请核对修订稿。"}
         if feedback:
             return {"systemMessage": "EdgeWeave: 复核后仍有待查证据，请检查最终答卷。"}
     if not result["conflicts"]:
@@ -254,6 +350,15 @@ def _hook(result, retry, close_loop=False):
                f"({', '.join(kinds)}) at answer lines {lines}. Verify these statements "
                "against the original evidence. Correct only supported errors.")
     return dict(decision="block", reason=message) if retry else dict(systemMessage=message)
+
+
+def _bound_file(path, limit):
+    source = evidence.Source(path)
+    with source._open() as f:
+        data = f.read(limit + 1)
+    if len(data) > limit or not source.fresh():
+        raise ValueError("Review input is too large or changed.")
+    return data.decode("utf-8-sig")
 
 
 def main(args):
@@ -282,7 +387,15 @@ def main(args):
             text = event.get("last_assistant_message")
         if str(args.capture).lower().endswith(".fsdb"):
             raise ValueError("Expected a text or JSONL capture.")
-        result = audit(text, evidence.Source(args.capture))
+        options = {}
+        if args.register_module and not args.register_source:
+            raise ValueError("--register-module requires --register-source.")
+        if args.register_source:
+            options.update(source=_bound_file(args.register_source, 262144),
+                           module=args.register_module or "")
+        if args.previous:
+            options["previous"] = _bound_file(args.previous, 4 * _MAX + 4)
+        result = audit(text, evidence.Source(args.capture), **options)
         if args.claude_stop:
             retry = (args.retry or args.close_loop) and event.get("stop_hook_active") is False
             result = _hook(result, retry, args.close_loop)
