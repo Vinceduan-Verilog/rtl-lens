@@ -2,8 +2,11 @@
 import json
 import re
 
+import assertion_semantics
 import assertion_timing
 import capture_review
+import chain_coverage
+import final_review
 from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
 from sample_check import _number
@@ -15,7 +18,7 @@ _FIELD = r"[A-Za-z_][A-Za-z0-9_]{0,63}"
 SCHEMA = {
     "type": "object",
     "description": (
-        "Use alone before submitting. Paste short factual sentences from the draft. "
+        "Use alone before submitting. Paste the real evidence table, arithmetic and failure time. "
         "Pass cited physical log lines and actual consume_lines separately. "
         "Bind claimed unsigned values to raw fields with values. This cannot read your final reply."
     ),
@@ -23,8 +26,9 @@ SCHEMA = {
     "minProperties": 1,
     "properties": {
         "draft": {"type": "string", "minLength": 1, "maxLength": 4096,
-                  "description": "Paste the proposed Markdown evidence table with physical log line, "
-                                 "time (unit) and exact field=value columns, or short numeric claims."},
+                  "description": "Actual draft. Cite physical L3 or Markdown 日志行 | 时刻(ps) | 事件 "
+                                 "with channel, exact field=value and changes. Include the checker "
+                                 "and claimed evaluation time. Do not just pass a list of lines."},
         "anchor": dict(_LINE, description="Earliest abnormal FIFO acceptance or post-state line. "
                        "Trace back from this sample, not the latest transaction."),
         "channels": {
@@ -40,6 +44,7 @@ SCHEMA = {
             },
         },
         "assertion": assertion_timing.SCHEMA,
+        "healthy": assertion_semantics.HEALTHY_SCHEMA,
         "lines": dict(_LINES, description="Physical log lines cited in the explanation."),
         "consume_lines": dict(_LINES, description="Proposed acceptance edges, not post-state rows."),
         "values": {
@@ -70,6 +75,10 @@ def validate(args):
         raise ValueError("Use a positive physical anchor line.")
     if "assertion" in args:
         assertion_timing.validate(args["assertion"])
+    if "healthy" in args:
+        assertion_semantics.validate(args["healthy"])
+        if not args.get("assertion", {}).get("property_text") and "draft" not in args:
+            raise ValueError("Supply assertion.property_text or a draft with one SVA.")
     if "channels" in args:
         channels = args["channels"]
         if not isinstance(channels, list) or not 1 <= len(channels) <= 16:
@@ -193,14 +202,16 @@ def _bounded(out, maximum):
     if fits():
         return out
     out["reduced"] = []
-    for key in ("chain", "numbers", "table", "reverse", "consumption", "assertion"):
+    for key in ("coverage", "prose", "chain", "numbers", "table", "reverse", "consumption",
+                "semantics", "assertion"):
         if key not in out:
             continue
         part = out[key]
         out[key] = {name: part[name] for name in (
             "status", "checked", "unchecked", "matched", "partial", "counts", "comparison",
             "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
-            "period_check", "reason", "operator_matches",
+            "period_check", "reason", "operator_matches", "unresolved", "healthy",
+            "omitted_issues", "omitted", "unit", "trigger_time",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -246,13 +257,12 @@ def review(capture, args, maximum=14500):
             table = review_table(args["draft"], samples)
             if table["tables"]:
                 out["table"] = table
-    if timing:
-        out["assertion"] = assertion_timing.derive(samples, timing, page["time_unit"], context=rows)
-    if anchor or (cited and data[0].get("sampled_cdc")):
+    selected = cited or chain_coverage.references(args.get("draft", ""))
+    if anchor or (selected and data[0].get("sampled_cdc")):
         from reverse_transaction import trace
 
         unmapped = not (hasattr(capture, "chain_rules") or hasattr(capture, "event_rules"))
-        reverse = trace(rows, cited, anchor=anchor) if reliable and unmapped else {}
+        reverse = trace(rows, selected, anchor=anchor) if reliable and unmapped else {}
         if anchor or reverse:
             out["reverse"] = reverse or {
                 "status": "partial", "partial": True,
@@ -263,12 +273,7 @@ def review(capture, args, maximum=14500):
                 out["chain"]["selection"] = "Latest window hints only. Use reverse for the selected transaction."
     if values:
         out["values"] = _values(live, values)
-    conflicts = (out.get("numbers", {}).get("status") == "contradicted"
-                 or out.get("table", {}).get("status") == "contradicted"
-                 or out.get("assertion", {}).get("status") == "contradicted"
-                 or out.get("consumption", {}).get("status") == "contradicted"
-                 or any(x["status"] == "contradicted" for x in out.get("values", [])))
-    out["status"] = "contradicted" if conflicts else "review_required"
+    final_review.check(args, out, samples, rows, page["time_unit"])
     out["partial"] = True
     out["window"] = {"rows": len(rows), "time_unit": page["time_unit"],
                      "limited": bool(not reliable or page["matched"] > len(rows) or tail),
@@ -289,6 +294,11 @@ def review(capture, args, maximum=14500):
             out["reverse"]["gaps"] = [reason]
     elif set(cited).difference(r["line"] for r in rows):
         out["window"]["reason"] = "Some citations are outside the last 512 rows or missing."
+    if reliable and "draft" in args:
+        coverage = chain_coverage.review(rows, args, out)
+        if coverage:
+            out["coverage"] = coverage
+    final_review.summarize(args, out)
     out["scope"] = (
         "Draft and supplied claims only. Line references are not proof. Check identity, "
         "time, pre-edge acceptance, next state and the first enabled checker. "

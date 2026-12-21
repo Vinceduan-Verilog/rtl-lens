@@ -1,12 +1,18 @@
-# RTL Lens
+# EdgeWeave
 
 **Trace signals across Verilog and SystemVerilog instances, inspect UVM connections, and navigate generated RTL from Claude Code.**
 
 [中文](README.md) · [Example design](example/) · [Detailed guide in Chinese](GUIDE.md) · [Benchmark methodology in Chinese](VALIDATION.md)
 
-RTL Lens is a local Model Context Protocol (MCP) server. It reads source files into a SQLite index and returns bounded results with file names and line numbers. Start with module locations, then add hierarchy or connectivity for individual files as the investigation progresses.
+EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files into a SQLite index and returns bounded results with file names and line numbers. Start with module locations, then add hierarchy or connectivity for individual files as the investigation progresses.
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
+
+## Version 0.31.0
+
+RTL Lens is now EdgeWeave. The wheel installs both `edgeweave` and `rtl-lens`. Distribution names, server ID, skill, existing indexes and client settings are compatible.
+
+With a text or JSONL capture, submit the proposed argument to `transaction_chain(answer_review=...)`. Put the primary implication in `assertion.property_text`, one legal triggering example in `healthy`, and the evidence table and conclusion in `draft`. Review `submission`, `coverage`, `prose` and `semantics`. The bounded two-state evaluator checks selected expressions and samples only. Verify legality, clocks and reset, then run the actual SVA. See [examples](GUIDE.md#submission-031).
 
 ## Version 0.30.0
 
@@ -24,7 +30,7 @@ Paste the Markdown table into `draft` to check times and field values against ph
 
 Does seeing `0x1c` on a read port mean the consumer accepted it? With a text or JSONL capture attached, call `transaction_chain(answer_review={...})` on its own before answering. Check bit positions, base conversions and time units in the draft. Supply physical line numbers to check handshakes, sampled values and gaps in the cited evidence. Try the [three-row example](GUIDE.md#answer-review).
 
-RTL Lens cannot intercept the final API response. The model must submit its draft. Even when no conflict surfaces, `review_required` flags the need to check the raw samples and revisit claims after editing.
+EdgeWeave cannot intercept the final API response. The model must submit its draft. Even when no conflict surfaces, `review_required` flags the need to check the raw samples and revisit claims after editing.
 
 ## Version 0.27.0
 

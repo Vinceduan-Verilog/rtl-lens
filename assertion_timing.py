@@ -6,6 +6,7 @@ period supplied by the caller is an assumption, never inferred from sparse logs.
 import re
 from decimal import Decimal, Inexact, localcontext
 
+import assertion_syntax
 import reset_barrier
 from sample_check import _number
 from sampled_cdc import _DECIMAL, _NAME, _UNKNOWN_TAG
@@ -23,8 +24,8 @@ SCHEMA = {
         "units. Use enable_after=1 if the new enable is first sampled on the next edge. "
         "Without period, a unique same-clock cycle counter can identify the evaluation sample. "
         "delay is an extra fixed ##N. Optional field and expected test equality at evaluation. "
-        "Check period_check. A sparse sample gap cannot prove a period. Supply property_text "
-        "to cross-check the implication operator with the actual draft."
+        "Check period_check. A sparse gap cannot prove a period. Copy the actual primary "
+        "SVA implication into property_text for operator, width and healthy example checks."
     ),
     "properties": {
         "line": {"type": "integer", "minimum": 1, "maximum": _LIMIT},
@@ -207,6 +208,7 @@ def derive(rows, spec, unit, *, context=None):
            "unit": unit, "comparison": "unknown",
            "scope": ("Conditional on antecedent, continuous clock, stated enable timing and no "
                      "disable. A pre-edge value mismatch is not an observed assertion report.")}
+    declared_clock = None
     if "property_text" in spec:
         if any(token in spec["property_text"] for token in ('"', "//", "/*", "*/", '`')):
             out["reason"] = "Use a single plain implication without comments, strings or macros."
@@ -219,12 +221,37 @@ def derive(rows, spec, unit, *, context=None):
             out.update(status="contradicted", reason="Draft implication differs from operator.")
             return out
         out["operator_matches"] = True
+        text = spec["property_text"]
+        if "##" in text:
+            lhs, rhs = text.split(ops[0])
+            delay = re.match(r"\s*##\s*([0-9]{1,4})\s+(?=\S)", rhs)
+            if "##" in lhs or not delay or text.count("##") != 1:
+                out["reason"] = "Cannot bind a unique constant consequent delay."
+                return out
+            if int(delay[1]) != spec.get("delay", 0):
+                out.update(status="contradicted", reason="Draft ## delay differs from delay.")
+                return out
+            text = lhs + ops[0] + " " + rhs[delay.end():]
+        elif spec.get("delay"):
+            out.update(status="contradicted", reason="Extra delay is absent from property_text.")
+            return out
+        try:
+            assertion_syntax.parse(text)
+        except ValueError:
+            out["reason"] = "Unsupported SVA. Check temporal constructs and clocking in a simulator."
+            return out
+        declared_clock = re.search(r"@\s*\(\s*(posedge|negedge)\s+(\w+)\s*\)", text)
     anchors = [row for row in rows if row.get("line") == spec["line"]]
     ref = _sample(anchors[0]) if len(anchors) == 1 else None
     if not ref or not _pre(ref[2]) or ref[3]:
         out["reason"] = "Need one reliable pre-edge sample with scope, clock and no inhibition."
         return out
     start, identity, _, _ = ref
+    if declared_clock:
+        edge = "rise" if declared_clock[1] == "posedge" else "fall"
+        if declared_clock[2] != identity[1] or edge != identity[2]:
+            out["reason"] = "Confirm the declared clock name and polarity on the sampled row."
+            return out
     out.update(clock=identity[1], start_time=format(start, "f"))
     samples = [(r, item) for r in rows if (item := _sample(r)) and item[1][:2] == identity[:2]]
     period = Decimal(spec.get("period", 0))

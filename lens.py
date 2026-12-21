@@ -1,4 +1,4 @@
-"""Offline RTL navigation for MCP and shell clients."""
+"""EdgeWeave (RTL Lens) for offline RTL navigation in MCP and shell clients."""
 
 import argparse
 import sys
@@ -168,14 +168,14 @@ def _run():
 
             protocol.start(args)
     except sqlite3.Error as err:
-        sys.exit("RTL Lens: " + str(err))
+        sys.exit("EdgeWeave: " + str(err))
 
 
 def main():
     try:
         return _run()
     except (ValueError, OSError, KeyError) as err:
-        sys.exit("RTL Lens: " + str(err))
+        sys.exit("EdgeWeave: " + str(err))
 
 
 if __name__ == "__main__":

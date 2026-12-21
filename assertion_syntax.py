@@ -1,0 +1,162 @@
+"""Strict expression grammar for one simple |-> or |=> property, never executed."""
+
+import re
+
+_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}")
+_TOKEN = re.compile(
+    r"\s+|[0-9]*'[sS]?[bBoOdDhH][0-9a-fA-F][0-9a-fA-F_]*|'0|[0-9][0-9_]*"
+    r"|\$?[a-zA-Z_][a-zA-Z0-9_]*|\|->|\|=>|&&|\|\||===|!==|==|!=|<=|>=|\+\+|--|."
+)
+_LEVEL = {
+    "||": 1, "&&": 2, "^": 3,
+    "==": 4, "!=": 4, "===": 4, "!==": 4,
+    "<": 5, ">": 5, "<=": 5, ">=": 5, "+": 6, "-": 6,
+}
+_FUNCTIONS = {"$signed", "$unsigned", "$stable", "$past"}
+
+
+class _Parser:
+    def __init__(self, text):
+        if not isinstance(text, str) or not 1 <= len(text) <= 1024 or not text.isascii():
+            raise ValueError
+        self.tokens = [t for t in _TOKEN.findall(text) if not t.isspace()]
+        if len(self.tokens) > 192:
+            raise ValueError
+        self.pos = 0
+
+    def peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else ""
+
+    def pop(self):
+        token = self.peek()
+        if not token:
+            raise ValueError
+        self.pos += 1
+        return token
+
+    def accept(self, token):
+        if self.peek() != token:
+            return False
+        self.pos += 1
+        return True
+
+    def need(self, token):
+        if not self.accept(token):
+            raise ValueError
+
+    def assertion(self):
+        if self.tokens[self.pos + 1:self.pos + 2] == [":"]:
+            if not _NAME.fullmatch(self.pop()):
+                raise ValueError
+            self.need(":")
+            self.need("assert")
+        elif not self.accept("assert"):
+            return False
+        self.need("property")
+        self.need("(")
+        return True
+
+    def group(self, depth):
+        self.need("(")
+        expr = self.expression(depth + 1)
+        self.need(")")
+        return expr
+
+    def atom(self, depth):
+        if depth > 18:
+            raise ValueError
+        if self.peek() == "(":
+            return self.group(depth)
+        t = self.pop()
+        if t in {"!", "-"}:
+            return ("not" if t == "!" else "neg", self.atom(depth + 1))
+        if t in _FUNCTIONS:
+            return (t, self.group(depth))
+        if t == "{":
+            parts = [self.expression(depth + 1)]
+            if self.peek() == "{" and parts[0][0] == "literal" and parts[0][1].isdigit():
+                parts = [("repeat", int(parts[0][1]), self.expression(depth + 1))]
+            else:
+                while self.accept(","):
+                    parts.append(self.expression(depth + 1))
+            self.need("}")
+            return ("concat", *parts)
+        if t[0].isdigit() or t.startswith("'"):
+            if t.isdigit() and self.accept("'"):
+                return ("cast", int(t), self.group(depth))
+            return ("literal", t)
+        if not _NAME.fullmatch(t):
+            raise ValueError
+        node = ("name", t)
+        for _ in range(2):
+            if not self.accept("["):
+                break
+            index = self.expression(depth + 1)
+            if self.accept(":"):
+                low = self.pop()
+                if index[0] != "literal" or not index[1].isdigit() or not low.isdigit():
+                    raise ValueError
+                node = ("slice", node, int(index[1]), int(low))
+            else:
+                node = ("bit", node, index)
+            self.need("]")
+        return node
+
+    def expression(self, depth=0, level=1):
+        if depth > 18:
+            raise ValueError
+        left = self.atom(depth)
+        while _LEVEL.get(self.peek(), 0) >= level:
+            op = self.pop()
+            left = (op, left, self.expression(depth + 1, _LEVEL[op] + 1))
+        return left
+
+
+def parse(text):
+    """Return (disable, trigger, implication, check) as immutable syntax trees."""
+    p = _Parser(text)
+    wrapped = p.assertion()
+    declaration = not wrapped and p.accept("property")
+    if declaration:
+        name = p.pop()
+        if not _NAME.fullmatch(name):
+            raise ValueError
+        p.need(";")
+    if p.accept("@"):
+        p.need("(")
+        if p.pop() not in ("posedge", "negedge") or not _NAME.fullmatch(p.pop()):
+            raise ValueError
+        p.need(")")
+    disable = None
+    if p.accept("disable"):
+        p.need("iff")
+        disable = p.group(0)
+    # Parentheses enclosing both sides belong to the property, not the gate.
+    depth = 0
+    for token in p.tokens[p.pos:]:
+        if token in ("|->", "|=>"):
+            break
+        depth += (token == "(") - (token == ")")
+    if not 0 <= depth <= 18:
+        raise ValueError
+    for _ in range(depth):
+        p.need("(")
+    trigger = p.expression()
+    op = p.pop()
+    if op not in ("|->", "|=>"):
+        raise ValueError
+    check = p.expression()
+    for _ in range(depth):
+        p.need(")")
+    if wrapped:
+        p.need(")")
+    p.accept(";")
+    if declaration:
+        p.need("endproperty")
+        if p.assertion():
+            p.need(name)
+            p.need(")")
+            p.accept(";")
+    if p.peek():
+        raise ValueError
+    return disable, trigger, op, check

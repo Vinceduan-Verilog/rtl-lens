@@ -1,6 +1,16 @@
-# RTL Lens 0.30.0 测试与复现
+# EdgeWeave 0.31.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.31.0 断言与草稿检查
+
+按[两个反例](GUIDE.md#submission-031)验证 MCP。Windows 下使用 Python 3.12.10、SQLite 3.49.1 和 Icarus，执行 `python -I -B -X utf8 selftest.py --all`。Python 3.8 仅检查语法。本次未实测真实 Verdi SDK、Linux、商业仿真器或大型 SoC。
+
+- `tests/test_assertion_semantics31.py` 和 `tests/test_submission31.py` 检查二态表达式、健康触发、声明与草稿不一致、多时刻检查和返回上限。开发时与 Icarus 对照 43,500 组常量表达式，修正扩宽转换后比较结果一致。这只覆盖所测算术与比较，不能替代完整 SVA 仿真。
+- 独立复核发现嵌套负号在扩宽的上下文中误判。补充回归后再用 Icarus 对照 9,300 个一元负号、加减、异或及混合符号比较，结果一致。显式时钟名或极性无法与日志绑定时保留未知。
+- `tests/test_chain_coverage31.py` 检查引用缺失、跨复位、延迟后态和同一行多个通道。一次 512 行合成实验含 509 行等待，已完成反向追踪后，草稿覆盖检查 7 次的中位耗时为 16.31 ms。省略的等待仍会提示。
+- `tests/test_draft_numbers31.py` 检查数学比较、时间单位、条件句和引文。重复矛盾的 4096 字符输入，11 次中位耗时为 6.61 ms。这两组耗时只针对新增局部操作。
+- `tests/test_zh26.py` 等覆盖中英文失败描述、读零及续句，含 units 和 full 下的计数器检索。开发工具、版本构建方式及旧版本数据见下文。
 
 ## 0.30.0 时间证据、复位和读取上限
 

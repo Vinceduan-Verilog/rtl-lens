@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rtl-lens"
-version = "0.30.0"
-description = "Offline RTL and UVM navigation via stdio MCP and SQLite"
+version = "0.31.0"
+description = "EdgeWeave (RTL Lens) for offline RTL and UVM analysis via MCP"
 readme = "README.en.md"
 requires-python = ">=3.8"
 license = {file = "LICENSE"}
@@ -15,6 +15,7 @@ dependencies = []
 Homepage = "https://github.com/Vinceduan-Verilog/rtl-lens"
 
 [project.scripts]
+edgeweave = "rtl_lens.lens:main"
 rtl-lens = "rtl_lens.lens:main"
 
 [tool.setuptools]

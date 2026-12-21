@@ -1,10 +1,47 @@
-# RTL Lens 0.30.0 使用指南
+# EdgeWeave（沿迹）0.31.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="submission-031"></a>
+
+### 0.31.0 用健康反例检查主断言
+
+先按[三行日志](#clock-review-030)附加测试记录。以下是两个虚构样例。把 JSON 传给 `transaction_chain`。样例值由调用者给出，日志只用于核对引用、时间和实际记录的字段。服务不会自动取得健康工程或模型的最终回复。
+
+第一例假设允许一个未被选中的请求正常完成。下面的断言错误地要求所有忙请求都必须在选中集合内。
+
+```json
+{"answer_review":{
+  "draft":"日志第 1 行触发，故障时在 ps=100 求值。",
+  "assertion":{"line":1,"operator":"|->",
+    "property_text":"fire && busy[i] |-> selected[i]"},
+  "healthy":{"pre":{"fire":1,"busy":"4'b0010","i":1,"selected":"4'b0100"}}
+}}
+```
+
+预期 `semantics.healthy=violated`。先确定此样例在设计中确实合法，再检查哪些状态应该保持。若规范要求非选中完成时计数不变，可测试 `fire && !selected[i] |=> $stable(count)`。此时补上 `period=10`，健康样例改为 `{"pre":{"fire":1,"selected":4,"i":1,"count":3},"next":{"count":3}}`，并把草稿求值时刻改成 110 ps。
+
+第二例中的有符号负偏移与更宽的无符号数一起计算，结果会被零扩展。另有一句错误的数值结论。
+
+```json
+{"answer_review":{
+  "draft":"0x12 ≥ 0x31。",
+  "assertion":{"line":1,"operator":"|->",
+    "property_text":"en |-> sum == {8'd0, n} + $signed(off[7:0])"},
+  "healthy":{"pre":{"en":1,"n":"8'd12","off":"8'hfc","sum":"16'd8"}}
+}}
+```
+
+检查 `submission.conflicts` 中的 `semantics` 和 `prose`。把加数改为 `{{8{off[7]}}, off[7:0]}`，再核对同一组值。表达式的健康样例可通过，错误的不等式仍需单独修改。
+
+- `healthy` 提供相邻采样沿的 `pre`、可选的 `past` 和 `next`，沿间不得另有复位。每拍最多 32 个字段，按名称给出一致的位宽。算术使用带宽度的 SV 字面量，数组元素可写成 `mem[2]`。检查器按降序、从 0 编号的向量处理，最多 256 位。它不能自动推断真实声明。
+- 只检查单一蕴含的二态子集，包括部分算术、位选、拼接、符号转换、`$past` 和 `$stable`。不完整输入、未知值、宏、复杂序列和异步时序请回到仿真器核对。禁用、空触发、未知和非空满足分别报告。一个满足样例无法证明没有误报。
+- `draft` 最多 4096 字符。用 `L3`、`日志第 2–4 行` 或明确的日志行列引用原始记录。检查 `coverage.stages` 和 `coverage.unresolved`，只有工具参数里写了行号仍会提示正文缺口。较晚打印和附近读回只是线索。明确说明读侧何时可见、为何被阻塞、哪一沿接纳、后态变化及最终检查点。
+- `prose` 针对明确的整数常式和带单位的断言求值时刻。把符号、位宽、时钟和原始表格一起复核。请主动提交最终版本，修改后重查。若返回 `reduced`，拆分证据再查。
 
 <a id="clock-review-030"></a>
 
@@ -28,7 +65,7 @@ ps=110 BUS scope=top.port clock=aclk sample=pre cycle=31 fire=0 q=0
 第 1 行到第 3 行计数增加 1，实测间隔 10 ps。第 2 行是沿后打印。此时 `period_check.status=counter_supported`，`conditional_failure_time=110`。这是假设前件成立、检查未被禁用时的预期失败点。实际报错还需检查仿真器记录。把周期改成 20，出现 `conflict`，不再给出失败时刻。在第 2、3 行之间插入 `ps=105 nrst=0` 也会停止推导。
 
 - `cycle` 必须是同一作用域、时钟和边沿的自由运行计数器。未填周期时须有可唯一对应的目标计数。只有稀疏事件时，`compatible` 仅表示记录与所填周期相容，`unverified` 表示区间内缺少其他可核对的沿。二者都需要查看仿真参数或波形。不能用相邻打印的差值代替周期。
-- 可选 `property_text` 只核对单一 `|->` 或 `|=>` 运算符。提交不带注释、宏或字符串的表达式，另行核对时钟、极性、`disable iff`、使能、`##N` 和后件。工具不执行 SVA。
+- 可选 `property_text` 在 0.30.0 只核对单一 `|->` 或 `|=>` 运算符。提交不带注释、宏或字符串的表达式，另行核对时钟、极性、`disable iff`、使能、`##N` 和后件。工具不执行 SVA。
 - 对 `rst_n`、`nrst`、`rst_async_n`、`reset_sync_n`、`rst_b`、`por_n` 等低有效字段，激活或不确定位会阻断相关样本的关联。无作用域的复位应保守处理。自定义复位或门控规则仍需明确映射或增加监视器观测。未观察到复位不能证明它没有发生。
 - 尾行中断且无法读出时间时，前一时间组可能仍未结束。查看 `confidence.unterminated.possible_time`、`window.warnings`、`unverified_lines` 和 `provisional`。日志过大、缺行或混用单位时，导出保留上下文的连续小窗，按新文件行号重试。单次 `answer_review` 仍限最后 512 条记录，`self_check` 在小日志上的补充核对会围绕引用行取连续记录。
 - JSONL 时间允许有限范围的十进制科学计数法。ID、数据、槽号和门控仍按无符号整数处理，`1.0` 不能自动当成位值 1。
@@ -120,7 +157,7 @@ ps=7 READ scope=node.rx domain=d sample=pre rp=1 valid=1 ready=1 data=5
 
 只有未配置 `--event-map` 和 `--chain-map` 的普通文本日志才自动提取跨时钟域样本和报错。窗口内的错误或致命报告需另查是否相关、仿真是否终止。此类小日志的 `self_check` 在有相关证据且返回空间足够时，也会附带 `review_evidence`。
 
-RTL Lens 无法截获 API 的最终输出。模型需主动提交草稿，再对照原始日志和 RTL 审阅结果。修改了位号、引用或消费沿后，重新核对相应内容。
+EdgeWeave 无法截获 API 的最终输出。模型需主动提交草稿，再对照原始日志和 RTL 审阅结果。修改了位号、引用或消费沿后，重新核对相应内容。
 
 <a id="sampled-cdc"></a>
 
@@ -971,4 +1008,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.30.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.31.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
