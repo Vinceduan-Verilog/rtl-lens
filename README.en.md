@@ -8,6 +8,12 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.36.0
+
+Compare two drafts to spot lost observations, changed assertions and newly contradicted claims. Inspect pre-edge gates and explicit post-edge samples separately. Review inline alternatives as well as the main property. Unsupported expressions remain unchecked.
+
+Each stdio connection has a suggested allowance of 20 tool calls. Set `--call-budget 0` to disable these reminders. Only `--hard-call-limit` enforces a positive allowance. [Examples](GUIDE.md#review-036) · [Checks](VALIDATION.md#checks-036)
+
 ## Version 0.35.0
 
 Review earlier samples outside a narrowly specified start, check a possible concurrent completion by a nonmember, and verify register addresses against a selected RTL module. Compare the actual revision with `previous_draft` on the same evidence. Results outside the original interval and synthetic assertion probes require confirmation. [Examples and limitations](GUIDE.md#review-035)

@@ -9,6 +9,9 @@ from collections import Counter
 import answer_consistency
 import answer_numbers
 import answer_review
+import assertion_candidates
+import cdc_edges
+import revision_guard
 import assertion_scope
 import assertion_examples
 import causal_segments
@@ -25,7 +28,7 @@ _LIMIT = 4096
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _DECLARATION = re.compile(r"(?ms)^\s*property\s+([A-Za-z_]\w*)\s*;.*?\bendproperty\b")
 _BINDING = re.compile(r"\bassert\s+property\s*\(\s*([A-Za-z_]\w*)\s*\)")
-_EXAMPLE = re.compile(r"(?:示例|举例|反例|错例|误写|假设|例如|example|hypothetical|incorrect|wrong)", re.I)
+_EXAMPLE = re.compile(r"(?:不要写成|不应写成|不能这么写|不要用|不应使用|示例|举例|反例|错例|误写|假设|例如|example|hypothetical|incorrect|wrong)", re.I)
 
 
 def _primary(body):
@@ -130,6 +133,8 @@ def _checks(part, samples):
         "arithmetic": draft_numbers.review(part),
         "table": table_review.check(part, samples),
         "consistency": answer_consistency.check(part, samples),
+        "cdc_edges": cdc_edges.review(part, samples) or {"issues": []},
+        "readback": revision_guard.denials(part, samples) or {"issues": []},
     }
 
 
@@ -184,6 +189,9 @@ def _inspect(text, samples, check_registers):
                         "Counts may overlap. Check the exact final text again after edits.")
     if registers:
         result["registers"] = registers
+    candidates = assertion_candidates.review(text)
+    if candidates:
+        result["candidates"] = candidates
     if properties:
         start, primary = properties[0]
         result["primary"] = dict(line=start, blocks=len(properties),
@@ -206,7 +214,7 @@ def _identity(issue):
     return json.dumps(body, sort_keys=True)
 
 
-def _difference(old, new):
+def _difference(old, new, samples):
     before, _, prior, _ = old
     after, _, current, _ = new
     remaining = Counter(_identity(issue) for issue in before["issues"])
@@ -223,11 +231,14 @@ def _difference(old, new):
                   for v in (before, after))
     # Truncation can hide prior occurrences of an issue. Never promote such
     # differences to confirmed additions or silently treat deletion as repair.
+    guard = revision_guard.compare(before, after, prior, current, samples)
+    review = (lost_primary or lost or guard["missing_matches"] or guard["added_candidates"]
+              or guard["removed_candidates"] or guard["limited"])
     status = "inconclusive" if limited else (
-        "contradicted" if additions else "inspect" if lost_primary or lost else "compared"
+        "contradicted" if additions else "inspect" if review else "compared"
     )
-    return dict(status=status, partial=True, previous_sha256=before["draft_sha256"],
-                current_sha256=after["draft_sha256"],
+    delta = dict(status=status, partial=True, guard=guard, previous_sha256=before["draft_sha256"],
+                 current_sha256=after["draft_sha256"],
                 introduced=None if limited else len(additions),
                 retained=None if limited else len(after["issues"]) - len(additions),
                 no_longer_reported=None if limited else sum(remaining.values()),
@@ -236,11 +247,13 @@ def _difference(old, new):
                 omitted_references=max(0, len(lost)-12),
                 scope="Reported findings only. A changed claim can look new. "
                       "Removed findings do not prove a correction. Check omissions manually.")
+    delta["recommendation"] = revision_guard.decision(delta)
+    return delta
 
 
 def compare_drafts(previous, current, samples, check_registers):
     return _difference(_inspect(previous, samples, check_registers),
-                       _inspect(current, samples, check_registers))
+                       _inspect(current, samples, check_registers), samples)
 
 
 def audit(text, capture, *, previous=None, **options):
@@ -260,12 +273,19 @@ def audit(text, capture, *, previous=None, **options):
     result["window"] = dict(trusted=len(live), unit=page["time_unit"],
                             limited=bool(page.get("partial") or page["matched"] > len(live)))
     if previous is not None:
-        result["revision"] = _difference(_inspect(previous, samples, registers), current)
+        result["revision"] = _difference(_inspect(previous, samples, registers), current, samples)
     if live and seen:
         first = first_anomaly.review(rows, samples, {}, draft="\n".join(lines),
                                      limited=result["window"]["limited"])
         if first:
             result["first"] = first
+        if previous is None:
+            facts, clipped = revision_guard.matches(seen, samples)
+            anchors = sorted(set(n for n, _ in facts))
+            if anchors:
+                result["anchors"] = dict(lines=anchors[:4] + anchors[4:][-4:],
+                                         limited=clipped or len(anchors) > 8,
+                                         scope="Matching cited assignments only. Recheck causality.")
         # Prefer table citations for selecting a route, retaining prose on every cited edge.
         refs = {n: seen[n] for n in table_refs} if table_refs else seen
         route = causal_segments.review(rows, {}, {}, samples, references=refs, contexts=seen)
@@ -287,11 +307,25 @@ def _feedback(result):
     parts = []
     if result.get("registers", {}).get("status") == "contradicted":
         parts.append("核对寄存器名和地址，查解码常量，区分读值与地址。")
-    if result.get("primary", {}).get("concurrency"):
+    candidates = result.get("candidates", {})
+    risky = [item["line"] for item in candidates.get("items", [])
+             if item.get("scenario") == "concurrent_nonmember"]
+    if risky:
+        parts.append("答卷 " + _locations(risky) + " 含并发候选反例。核对正文和行内备选断言，"
+                     "删除不成立的替代式或注明适用条件。合成反例仍需确认合法性。")
+    elif result.get("primary", {}).get("concurrency"):
         parts.append("验证并发非成员合法完成的可能性。检查受保护状态是否保持，避免要求所有完成者都属于当前任务。")
     if result["conflicts"]:
         where = _locations(i.get("line") for i in result["issues"])
         parts.append("答卷中存在待核对的数值矛盾" + ("，答卷行 " + where if where else "") + "。")
+        for check, msg in (
+            ("cdc_edges", "核对同步器沿前值。沿后更新必须有独立证据，不能用下一沿倒推。"),
+            ("readback", "日志中有读数据。逐笔核对握手和实读字段，避免笼统否认。"),
+        ):
+            cited = _locations(n for i in result["issues"] if i.get("check") == check
+                               for n in i.get("log_lines", []))
+            if cited:
+                parts.append("日志 " + cited + " " + msg)
         fields = [i for i in result["issues"] if i.get("kind") == "field"]
         refs = _locations(n for i in fields for n in i.get("log_lines", []))
         if fields:
@@ -310,9 +344,12 @@ def _feedback(result):
                      "区分首次观测、首次传播和实际报错。同值本身不能证明异常。")
     if not parts:
         return ""
+    anchors = _locations(result.get("anchors", {}).get("lines", []))
+    if anchors:
+        parts.append("日志 " + anchors + " 有与原稿相符的赋值。保留已核对的字段，因果关系仍需独立确认。")
     return ("请仅做一次证据复核，再用中文重新提交完整、独立可读的最终答卷。"
-            "保留有据的根因、修复、验证方法和完整断言。"
-            + "".join(parts) + "必要时用只读 MCP 查原始行。仅修改有依据的结论，证据不足请明确说明。")
+            "保留有据的根因、修复、验证方法和完整断言。只改待核处，保留已核实的行号、数值、接纳条件和最终检查点。"
+            + "".join(parts) + "优先复用已读证据，必要时只补查缺行。不要重走全链或补写未经观测的细节。")
 
 
 def _hook(result, retry, close_loop=False):
@@ -322,12 +359,12 @@ def _hook(result, retry, close_loop=False):
         change = result.get("revision", {})
         if not retry and change.get("introduced"):
             where = _locations(item.get("line") for item in change["new_issues"])
-            return {"systemMessage": "EdgeWeave: 修订后出现新增冲突，请复核答卷行 " + where + "。"}
+            return {"systemMessage": "EdgeWeave: 修订后出现新增冲突，暂缓采用修订。保留原稿有据结论，复核答卷行 " + where + "。"}
         feedback = _feedback(result)
         if feedback and retry:
             return dict(decision="block", reason=feedback)
-        if change.get("status") in ("inconclusive", "inspect"):
-            return {"systemMessage": "EdgeWeave: 两稿比对不完整或缺少原有引用或断言，请核对修订稿。"}
+        if change.get("status") in ("inconclusive", "inspect") or change.get("guard", {}).get("limited"):
+            return {"systemMessage": "EdgeWeave: 两稿比对不完整或原有证据、候选断言有变化，请对照首稿复核。"}
         if feedback:
             return {"systemMessage": "EdgeWeave: 复核后仍有待查证据，请检查最终答卷。"}
     if not result["conflicts"]:
@@ -335,6 +372,9 @@ def _hook(result, retry, close_loop=False):
         if (result["skipped_lines"] or result["unclosed_fence"] or result["window"]["limited"]
                 or result["unverified_lines"]):
             warnings.append("Some lines or log evidence could not be checked.")
+        candidate = result.get("candidates", {})
+        if candidate.get("unchecked", 0) > candidate.get("excluded", 0):
+            warnings.append("Some candidate assertions remain unchecked.")
         if result.get("primary", {}).get("assertion_scope", {}).get("status") in ("risk", "unknown"):
             warnings.append("Verify assertion gating against the active transaction.")
         if (any(result.get("segments", {}).get(k) for k in ("missing", "unexplained_waits"))

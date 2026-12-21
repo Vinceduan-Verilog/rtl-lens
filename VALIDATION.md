@@ -1,6 +1,17 @@
-# EdgeWeave 0.35.0 测试与复现
+# EdgeWeave 0.36.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="checks-036"></a>
+
+## 0.36.0 两稿、采样相位、候选断言和预算
+
+运行 `python -I -B -X utf8 selftest.py --all`。使用 [两行合成日志](GUIDE.md#review-036) 交叉核对 MCP 和 CLI 的当前稿摘要与新增问题。把修订稿中的同步值改回 3，确认沿前冲突消失。再删掉赋值但保留行号，核对匹配丢失是否仍可见。
+
+- `tests/test_guard36.py` 覆盖改写、证据删除、断言替换、APB 实读、同刻复位、有限窗口及单次反馈。
+- `tests/test_cdc36.py` 区分有效、接纳、沿前、同刻沿后和下一拍，覆盖相邻行歧义、中文表头与长窗口。
+- `tests/test_candidates36.py` 检查同块及行内备选、外层禁用条件、错钟、否定示例、未知语法和超限。静查与外部仿真结果分开记录。
+- `tests/test_call_budget36.py` 覆盖 Claude Code 握手、批量、重复、错误、缓存、重置、硬限和字节上限。联调时对合成模块设置 `--call-budget 1 --debug-budget 0`，首次 overview 应能读到 `call_budget.used=1`，第二次调用在软限下仍可执行。
 
 <a id="checks-035"></a>
 

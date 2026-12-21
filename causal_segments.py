@@ -5,6 +5,7 @@ A route is an inspection list. Adjacency is never an ownership relation.
 import re
 from collections import Counter
 
+import cdc_edges
 import chain_coverage
 import channel_review
 import reverse_transaction as rev
@@ -157,6 +158,9 @@ def review(rows, args, out, samples, *, references=None, contexts=None):
         evidence = chain_coverage._visibility(probes, pair, mentions, contexts=contexts)
         if evidence:
             result["visibility"] = evidence
+            edges = cdc_edges.timeline(probes, w, r)
+            if edges:
+                result["cdc_edges"] = edges
             waits = [s.get("cited", s["line"]) for s in evidence["waits"]]
             stage("visible_blocked", waits, omitted=evidence.get("omitted_waits", 0),
                   verify="Show sampled data bits and the blocking gate separately from acceptance.")

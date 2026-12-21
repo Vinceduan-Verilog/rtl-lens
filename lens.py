@@ -93,6 +93,14 @@ def _run():
                     help="Advisory query count after debug_start. Set 0 to disable checkpoints",
                 )
                 p.add_argument(
+                    "--call-budget", type=int, default=20,
+                    help="Advisory tool calls per connection. Set 0 to disable.",
+                )
+                p.add_argument(
+                    "--hard-call-limit", action="store_true",
+                    help="Refuse further tool calls once the connection reaches --call-budget.",
+                )
+                p.add_argument(
                     "--auto-refresh",
                     action="store_true",
                     help="Check for changes on queries and refresh automatically (needs --root)",
@@ -159,6 +167,10 @@ def _run():
         cli.error("--chain-map requires --capture")
     if args.action == "serve" and not 0 <= args.debug_budget <= 10000:
         cli.error("--debug-budget must be between 0 and 10000")
+    if args.action == "serve" and not 0 <= args.call_budget <= 10000:
+        cli.error("--call-budget must be between 0 and 10000")
+    if args.action == "serve" and args.hard_call_limit and not args.call_budget:
+        cli.error("--hard-call-limit requires a positive --call-budget")
     if args.action == "serve" and args.auto_refresh and not args.root:
         cli.error("--auto-refresh requires --root")
 

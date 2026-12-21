@@ -27,7 +27,7 @@ _REPEAT = (
     ("--structure",),
     ("--detail",),
 )
-_NUMERIC = ("--checkpoint", "--max-mib", "--focus-mib", "--debug-budget")
+_NUMERIC = ("--checkpoint", "--max-mib", "--focus-mib", "--debug-budget", "--call-budget")
 
 
 def _argument(value):
@@ -148,12 +148,16 @@ def _build(args):
     for option in _NUMERIC:
         value = getattr(args, option[2:].replace("-", "_"))
         if value is not None:
-            minimum = 0 if option in ("--checkpoint", "--debug-budget") else 1
-            if option == "--debug-budget" and value > 10000:
-                raise ValueError("--debug-budget must be between 0 and 10000")
+            minimum = 0 if option in ("--checkpoint", "--debug-budget", "--call-budget") else 1
+            if option in ("--debug-budget", "--call-budget") and value > 10000:
+                raise ValueError(f"{option} must be between 0 and 10000")
             if value < minimum:
                 raise ValueError("{} must be at least {}".format(option, minimum))
             command.extend([option, str(value)])
+    if args.hard_call_limit:
+        if args.call_budget == 0:
+            raise ValueError("--hard-call-limit requires a positive --call-budget")
+        command.append("--hard-call-limit")
     return root, command
 
 
@@ -197,7 +201,15 @@ def main(argv=None):
         help="Check for changes on queries and refresh the local index automatically",
     )
     for option in _NUMERIC:
-        group.add_argument(option, type=int)
+        help_text = None
+        if option == "--call-budget":
+            help_text = "Advisory tool calls per connection (default 20). Set 0 to disable."
+        group.add_argument(option, type=int, help=help_text)
+    group.add_argument(
+        "--hard-call-limit",
+        action="store_true",
+        help="Stop executing tools after --call-budget requests per connection (default budget 20)",
+    )
     args = parser.parse_args(argv)
     try:
         root, command = _build(args)

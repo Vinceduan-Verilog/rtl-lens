@@ -1,10 +1,44 @@
-# EdgeWeave（沿迹）0.35.0 使用指南
+# EdgeWeave（沿迹）0.36.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-036"></a>
+
+### 0.36.0 对照首稿、沿前状态和备选断言
+
+沿用原索引，升级后重启服务。下面两行是假设的采样，第一行的沿前同步值已经为 3，第二行才接纳。把它们保存到 sample.log。
+
+```text
+ns=5 READ scope=u.q clock=per sample=pre rp=2 valid=0 ready=1 empty=1 wg_r2=3 data=0x1c
+ns=7 READ scope=u.q clock=per sample=pre rp=2 valid=1 ready=1 empty=0 wg_r2=3 data=0x1c
+```
+
+调用 `transaction_chain`，传入如下参数。
+
+```json
+{"answer_review":{"previous_draft":"L1 沿前 wg_r2=3，empty=1。L2 接纳","draft":"L1 沿前 wg_r2=1，empty=1。L2 接纳"}}
+```
+
+也可以把两段文字分别存成 first.md 和 final.md，直接运行以下命令。
+
+```bash
+python3 -I -B -X utf8 lens.py review-answer --capture sample.log --previous first.md final.md
+```
+
+- 看 `cdc_edges.issues` 的草稿行号、原始日志行号、相位、字段和实测值。确认已关联的 FIFO 路径时，`segments.cdc_edges` 最多列出六行，省略数量另计。只有同一时刻、时钟和端口的唯一显式 post 可放到同行。下一拍 pre 不能证明上一拍 NBA。未记录、复位和歧义保持未知。
+- 看 `revision.recommendation`。本例为 `hold_revision`，建议暂缓采用改稿，按新冲突逐项修正。`compare_evidence` 提醒人工对比缺失或变化，`inconclusive` 表示检查受限，`manual_review` 仍需人工复核。`guard` 比较有明确引用且匹配观测的赋值及候选断言，最多追踪 64 个字段，改写、简写也可能导致匹配消失。删除冲突句不代表已修正。未自动替换或存储模型答卷。
+- `readback` 只检查部分中文全称否认。需要有明确接纳、读方向和数值可用的 APB 监控样本。仅有通用 data 而方向不明时保持未知。Stop 钩子只返回固定指令与位置，`--close-loop` 最多要求一次修订，二次 Stop 可由调用者用 `--previous` 传入本场已保存的首稿。
+- `candidates.items` 给出每条候选的草稿行、状态和独立健康检查结果。保留时钟、禁用条件、采样关系。每次最多详细检查 8 条，超限看 `omitted`，排除的反例看 `excluded`，未核项须拆开提交。不要把 `checked` 当作仿真通过条数。只有提供合法、非空且时钟一致的 `healthy` 样本才能核对该样本。合成的反例仅提示需要确认的设计假设，涉及复杂时序或外层绑定时仍须仿真。主断言的求值时刻不能套给备选。
+
+#### 工具调用预算
+
+`serve` 和 `register_claude.py` 可用 `--call-budget N`，范围 0 至 10000。默认每条 stdio 连接在第 14、18、20 次提醒，结果剩余空间不足会延后。成功、错误、重复查询及索引操作都计数。近期相同查询最多提醒两次，保留最近 32 个请求的摘要。Claude Code 的结果内含 `call_budget`，其他客户端需读取额外文本块。不要假定每次都有提示。建议先复用已读证据，把剩余次数留给缺口和最终核对。
+
+软预算不拒绝调用。若有固定上限，用 `--call-budget 30 --hard-call-limit`。此时第 31 次及之后的工具调用都会被拒绝，包括索引状态和取消。长索引建议使用软预算。新建连接重新计数，同一连接重新握手不会清零。`--debug-budget` 只控制 debug_start 后的检查点，两者均设为 0 可关闭这两类计数提醒。
 
 <a id="review-035"></a>
 

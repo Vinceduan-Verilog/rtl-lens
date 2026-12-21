@@ -2,6 +2,7 @@
 
 import re
 
+import assertion_candidates
 import assertion_context
 import answer_consistency
 import assertion_syntax
@@ -9,36 +10,11 @@ import assertion_timing
 import draft_bits
 import draft_numbers
 
-_FENCE = re.compile(r"^```(?:systemverilog|verilog|sv|sva)?[ \t]*$", re.I)
 _OPERATOR = re.compile(r"\|[-=]>")
 
 
 def _candidate(draft):
-    """Accept exactly one plain expression or one complete fenced property."""
-    blocks = []
-    pending = None
-    for line in draft.splitlines():
-        if pending is not None:
-            if line.strip() == "```":
-                text = "\n".join(pending).strip()
-                if _OPERATOR.search(text):
-                    blocks.append(text)
-                pending = None
-            else:
-                pending.append(line)
-        elif _FENCE.fullmatch(line.strip()):
-            pending = []
-    if pending is not None or len(blocks) > 1:
-        return None
-    text = blocks[0] if blocks else draft.strip()
-    if len(text) > 1024 or len(_OPERATOR.findall(text)) != 1:
-        return None
-    if not blocks:
-        try:
-            assertion_syntax.parse(text)
-        except ValueError:
-            return None
-    return text
+    return assertion_candidates.primary(draft)
 
 
 def _binding(explicit, candidate):
@@ -64,8 +40,15 @@ def check(args, out, samples, rows, unit, *, project=None):
     explicit = (timing or {}).get("property_text")
     candidate = _candidate(draft)
     text = explicit or candidate
+    prepared = assertion_context.prepare(project, args) if text else None
+    candidates = assertion_candidates.review(
+        draft, args, project=project, samples=samples, prepared=prepared,
+    )
+    if candidates:
+        out["candidates"] = candidates
     binding = _binding(explicit, candidate)
-    if not candidate and _OPERATOR.search(draft):
+    alternatives = candidates.get("total", 0) - candidates.get("excluded", 0)
+    if (not candidate and _OPERATOR.search(draft)) or alternatives > 1:
         binding = "unverified"
     if timing:
         if candidate and not explicit:
@@ -81,7 +64,9 @@ def check(args, out, samples, rows, unit, *, project=None):
             if check and check["status"] == "conflict":
                 report["period_check"] = dict(check, scope="Monitor clock only. SVA clock unverified.")
     if text:
-        out.update(assertion_context.inspect(project, args, text, samples=samples))
+        out.update(assertion_context.inspect(
+            project, args, text, samples=samples, prepared=prepared,
+        ))
         out["semantics"]["binding"] = binding
     elif "healthy" in args or "scope" in args or _OPERATOR.search(draft):
         out["semantics"] = {
@@ -109,6 +94,17 @@ def summarize(args, out):
     sem = out.get("semantics", {})
     if sem.get("binding") in ("different_text", "unverified"):
         issues.append("Draft differs from or cannot be linked to property_text. Recheck the actual SVA.")
+    candidates = out.get("candidates", {})
+    if candidates.get("unchecked"):
+        issues.append("Review unsupported or omitted candidates separately. Submit one simple SVA at a time.")
+    if candidates.get("conflicts"):
+        issues.append("Check each failing candidate against the caller's legal sample.")
+    if candidates.get("total", 0) > 1 and candidates.get("risks"):
+        issues.append("Check all alternatives, including inline assertions. Verify synthetic assumptions.")
+    if out.get("cdc_edges", {}).get("conflicts"):
+        issues.append("Check cdc_edges against sampled values before and after each clock edge.")
+    if out.get("readback", {}).get("status") == "contradicted":
+        issues.append("Inspect the accepted APB read. Distinguish observed read data from write data.")
     if sem.get("healthy") == "violated":
         issues.append("The proposed assertion rejects the supplied legal sample. Verify legality and revise.")
     elif sem.get("healthy") in ("disabled", "vacuous"):
@@ -119,7 +115,8 @@ def summarize(args, out):
         issues.append("Try a legal trigger in healthy.pre and, for |=>, healthy.next.")
     if sem.get("warnings"):
         issues.extend(sem["warnings"][:2])
-    if out.get("examples", {}).get("scenario") == "concurrent_nonmember":
+    if out.get("examples", {}).get("scenario") == "concurrent_nonmember" or any(
+            item.get("scenario") == "concurrent_nonmember" for item in candidates.get("items", [])):
         issues.append("Check whether another owner may legally complete concurrently. "
                       "Test the protected state update, not unconditional membership.")
     if out.get("revision", {}).get("status") == "inspect":
@@ -150,12 +147,16 @@ def summarize(args, out):
     if out.get("assertion_scope", {}).get("status") == "risk":
         issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
     conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits",
-                              "consistency", "first", "registers", "revision")
+                              "consistency", "first", "registers", "revision", "readback")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")
     if sem.get("status") == "counterexample":
         conflicts.append("semantics")
+    if candidates.get("conflicts"):
+        conflicts.append("candidates")
+    if out.get("cdc_edges", {}).get("conflicts"):
+        conflicts.append("cdc_edges")
     out["status"] = "contradicted" if conflicts else "review_required"
     if not args.get("draft") and args.get("assertion"):
         issues.append("Only parameters checked. Submit the table and conclusion in draft.")

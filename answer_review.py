@@ -257,7 +257,7 @@ def _bounded(out, maximum):
         if fits():
             return out
     for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
-                "assertion_scope", "chain", "registers", "revision",
+                "assertion_scope", "chain", "registers", "revision", "candidates", "cdc_edges", "readback",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
         if key not in out:
             continue
@@ -266,7 +266,7 @@ def _bounded(out, maximum):
             "status", "checked", "unchecked", "matched", "partial", "counts", "comparison",
             "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
             "period_check", "reason", "operator_matches", "unresolved", "healthy",
-            "omitted_issues", "omitted", "unit", "trigger_time",
+            "omitted_issues", "omitted", "unit", "trigger_time", "risks", "conflicts", "recommendation", "excluded",
             "conditional_healthy", "synthetic", "tried", "triggered", "total",
             "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
             "scenario", "expansion", "introduced", "retained", "no_longer_reported", "lost_primary",
@@ -321,7 +321,14 @@ def review(capture, args, maximum=14500, *, project=None):
         from table_review import check as review_table
 
         out["draft_sha256"] = hashlib.sha256(args["draft"].encode("utf8")).hexdigest()
+        import cdc_edges
+        import revision_guard
+
         out["numbers"] = check(args["draft"])
+        for name, inspect in (("cdc_edges", cdc_edges.review), ("readback", revision_guard.denials)):
+            proof = inspect(args["draft"], samples)
+            if proof:
+                out[name] = proof
         if "|" in args["draft"]:
             table = review_table(args["draft"], samples)
             if table["tables"]:

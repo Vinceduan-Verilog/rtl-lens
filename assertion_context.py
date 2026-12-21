@@ -48,12 +48,28 @@ def _resolve(reader, module):
         return {"reason": "Source unreadable or changed. Refresh the index."}
 
 
-def inspect(reader, args, text, *, samples=()):
+def prepare(reader, args):
+    """Resolve once per review. Never carry declarations to a different request."""
     module = args.get("module", "")
     source = _resolve(reader, module) if module else {}
     code = source.get("text", "")
     scanned = assertion_declarations.scan(code, module) if code else ({}, {})
+    return source, scanned
+
+
+def inspect(reader, args, text, *, samples=(), prepared=None):
+    module = args.get("module", "")
+    source, scanned = prepare(reader, args) if prepared is None else prepared
+    code = source.get("text", "")
     healthy = args.get("healthy")
+    # Do not replay, complete inputs from, or seed idle probes with a trace
+    # sampled on a different clock or edge.
+    mismatch = healthy is not None and assertion_scope._clock(
+        text, args.get("scope", {}), args.get("assertion", {}).get("line"), samples,
+    ) == "mismatch"
+    if mismatch:
+        healthy = None
+        args = {k: v for k, v in args.items() if k != "healthy"}
     sample, info = assertion_inputs.complete(
         text, healthy, code, module, assume_enabled=args.get("assume_enabled", False),
         scanned=scanned,
@@ -65,6 +81,9 @@ def inspect(reader, args, text, *, samples=()):
         else:
             info["warnings"].append(source.get("reason", "Index unavailable. Retry when ready."))
     result = assertion_semantics.review(text, sample)
+    if mismatch:
+        result.update(status="unknown", healthy="unknown",
+                      reason="The supplied trace does not match the assertion clock or edge.")
     if healthy is not None and sample is None:
         result["healthy"] = "unknown"
     if info["assumptions"] and sample:

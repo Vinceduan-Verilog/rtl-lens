@@ -9,6 +9,7 @@ import answer_review
 import capture_review
 import wave_tools
 import workflows
+from call_budget import CallBudget
 from navigate import Reader
 from source_search import IndexedDirectory
 from transaction_monitor import MONITOR_SCHEMA
@@ -515,7 +516,7 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.35.0"}
+INFO = {"name": "rtl-lens", "version": "0.36.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "EdgeWeave (rtl-lens). Check freshness and coverage. Start with debug_start using the original symptom, "
@@ -534,10 +535,13 @@ DEBUG_INSTRUCTIONS = (
     "Test first={field,expected} for a constant expectation. Omit start or include task launch, "
     "not just the anchor. Verify first.earlier candidates. Check register names and addresses "
     "using register_module for the RTL decoder. Test a legal concurrent non-owner completion "
-    "against the protected update. On revision send previous_draft and draft together. "
+    "against the protected update. Review all candidates including inline alternatives. "
+    "Use call_budget to reserve a final verification. Reuse verified facts and only query gaps. "
+    "Compare segments.cdc_edges pre/post by log line. Never infer an NBA from the next sample. "
+    "On revision send previous_draft and draft together. Check revision.guard and recommendation. "
     "Distinguish earliest observation from first propagation. In segments.visibility report the "
     "pre-edge bus data even during a stall, its blocking gate, and the later acceptance. "
-    "Read segments and resolve followup.items one by one. Trace the payload beyond the local fault "
+    "Read segments and prioritize unresolved followup.items. Trace the payload beyond the local fault "
     "through every sampled destination. State what legally changed and what should have held. "
     "Check scope.active in RTL, distinguish idle from task failures and inspect missing edges. "
     "Check the first enabled comparison in source, then revise and recheck the draft. "
@@ -1050,6 +1054,28 @@ def invoke(reader, name, args):
     return out
 
 
+def _budget(reader):
+    state = getattr(reader, "call_budget", None)
+    return state if isinstance(state, CallBudget) and state.limit else None
+
+
+def _error_notice(budget, name, args, error):
+    """Leave the optional machine-readable retry block intact."""
+    budget.errors += 1
+    hint = budget.notice(name, args, error)
+    if hint:
+        first, *tail = error["content"]
+        suffix = (
+            f"\nMCP calls {hint['used']}/{hint['limit']} ({hint['mode']}). "
+            + hint["advice"]
+        )
+        updated = dict(error, content=[dict(first, text=first["text"] + suffix), *tail])
+        if len(encode(updated).encode("utf8", "backslashreplace")) <= MAX_BYTES:
+            budget.sent()
+            return updated
+    return error
+
+
 def handle(req, reader, version=None):
     modern = version in (None, "2025-06-18", "2025-11-25")
     method = req.get("method")
@@ -1057,6 +1083,9 @@ def handle(req, reader, version=None):
     if method == "initialize":
         if getattr(reader, "diagnosis", None):
             reader.diagnosis.reset()
+        budget = _budget(reader)
+        if budget:
+            budget.configure_client(p.get("clientInfo"))
         requested = p.get("protocolVersion")
         return {
             "protocolVersion": requested if requested in VERSIONS else VERSIONS[0],
@@ -1123,6 +1152,14 @@ def handle(req, reader, version=None):
             tools.append(entry)
         return {"tools": tools}
     if method == "tools/call":
+        budget = _budget(reader)
+        if budget and not budget.take():
+            budget.errors += 1
+            reason = (
+                f"Hard limit of {budget.limit} MCP calls reached. Tool not run. "
+                "Use existing evidence and report unresolved claims."
+            )
+            return _tool_error(ValueError(reason), p, hasattr(reader, "call"))
         try:
             name, args = p.get("name"), p.get("arguments", {})
             capture = getattr(reader, "capture", None)
@@ -1144,17 +1181,47 @@ def handle(req, reader, version=None):
                     encoded = encode(proposed)
                     if len(encoded.encode("utf-8")) <= MAX_BYTES:
                         out, text = proposed, encoded
+            hint = budget.notice(name, args, out) if budget else None
+            if hint and budget.inline:
+                # Claude Code can omit subsequent text blocks. Decorate a copy
+                # only after the tool has finished its cache and cursor work.
+                proposed = dict(out, call_budget=hint)
+                encoded = encode(proposed)
+                if len(encoded.encode("utf8", "backslashreplace")) <= MAX_BYTES:
+                    out, text = proposed, encoded
+                    budget.sent()
             result = {"content": [{"type": "text", "text": text}]}
             if modern:
                 result["structuredContent"] = out
+            if hint and not budget.inline:
+                # Keep both representations of the evidence stable across cache hits.
+                message = encode({"call_budget": hint})
+                size = len(text.encode("utf8", "backslashreplace")) + len(message.encode("utf8"))
+                if size <= MAX_BYTES:
+                    result["content"].append({"type": "text", "text": message})
+                    budget.sent()
             return result
         except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
-            return _tool_error(exc, p, hasattr(reader, "call"))
+            error = _tool_error(exc, p, hasattr(reader, "call"))
+            return _error_notice(budget, name, args, error) if budget else error
+        except Exception:
+            if budget:
+                budget.errors += 1
+            raise
     return None
 
 
 def _error(code, message, request_id=None):
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def _invalid_params(reader, method, request_id, message):
+    # Count malformed calls without converting their JSON-RPC errors into tool results.
+    budget = _budget(reader) if method == "tools/call" else None
+    if budget:
+        budget.take()
+        budget.errors += 1
+    return _error(-32602, message, request_id)
 
 
 def _reply(req, reader, batch=False, version=None):
@@ -1181,19 +1248,21 @@ def _reply(req, reader, batch=False, version=None):
         return _error(-32600, "Invalid Request", request_id)
     # JSON-RPC permits positional arguments, but MCP uses named parameters.
     if not isinstance(params, dict):
-        return _error(-32602, "Invalid params", request_id)
+        return _invalid_params(reader, method, request_id, "Invalid params")
     if method == "initialize" and not isinstance(params.get("protocolVersion"), str):
         return _error(-32602, "Expected protocolVersion", request_id)
     if method == "tools/call":
         name = params.get("name")
         if not isinstance(name, str) or not isinstance(params.get("arguments", {}), dict):
-            return _error(-32602, "Expected tool name and optional arguments object", request_id)
+            return _invalid_params(
+                reader, method, request_id, "Expected tool name and optional arguments object"
+            )
         if (
             name not in TOOLS
             and not (hasattr(reader, "call") and name in EXTRA)
             and not _enabled(reader, name)
         ):
-            return _error(-32602, "Unknown tool", request_id)
+            return _invalid_params(reader, method, request_id, "Unknown tool")
     try:
         result = handle(req, reader, version)
     except KeyError:
@@ -1228,8 +1297,9 @@ def _write_batch(items, reader, sink):
         sink.flush()
 
 
-def serve(reader, debug_budget=20):
+def serve(reader, debug_budget=20, call_budget=20, hard_call_limit=False):
     reader.diagnosis = workflows.Diagnosis(debug_budget)
+    reader.call_budget = CallBudget(call_budget, hard_call_limit)
     maximum = 1024 * 1024
     source = sys.stdin.buffer
     sink = sys.stdout.buffer
@@ -1277,19 +1347,24 @@ def _enabled(reader, name):
 
 
 def start(args):
+    limits = (
+        args.debug_budget,
+        getattr(args, "call_budget", 20),
+        getattr(args, "hard_call_limit", False),
+    )
     if args.action == "serve" and args.root:
         from managed import Project
 
         project = Project(args)
         try:
             attach_options(project, args)
-            serve(project, args.debug_budget)
+            serve(project, *limits)
         finally:
             project.close()
         return
     reader = Reader(args.db)
     try:
         attach_options(reader, args)
-        serve(reader, args.debug_budget)
+        serve(reader, *limits)
     finally:
         reader.db.close()
