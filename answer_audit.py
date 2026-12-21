@@ -14,6 +14,7 @@ import chain_coverage
 import draft_bits
 import draft_numbers
 import evidence
+import first_anomaly
 import table_review
 
 _MAX = 32768
@@ -140,7 +141,8 @@ def audit(text, capture):
         if not part.strip():
             continue
         mentions = chain_coverage._mentions(part)
-        seen.update(mentions)
+        for n, contexts in mentions.items():
+            seen.setdefault(n, []).extend(contexts)
         for _, labels, cells in table_review._tables(part):
             if cells and len(labels) == len(cells):
                 for title, (_, cell) in zip(labels, cells):
@@ -163,7 +165,7 @@ def audit(text, capture):
                   draft_sha256=hashlib.sha256(text.encode("utf8")).hexdigest(),
                   checks=totals, conflicts=conflicts, issues=claims, omitted_issues=conflicts-len(claims),
                   partial=True, skipped_lines=skipped[:16], unclosed_fence=unclosed,
-                  unverified_lines=sorted(seen - live.keys())[:32],
+                  unverified_lines=sorted(seen.keys() - live.keys())[:32],
                   window=dict(trusted=len(live), unit=page["time_unit"],
                               limited=bool(page.get("partial") or page["matched"] > len(live))),
                   scope="Explicit numeric claims and candidate stages only. No proof of correctness. "
@@ -174,8 +176,13 @@ def audit(text, capture):
                                  assertion_scope=assertion_scope.review(primary, {}) if 0 < len(primary) <= 1024
                                  else {"status": "unknown"})
     if live and seen:
+        first = first_anomaly.review(rows, samples, {}, draft="\n".join(lines),
+                                     limited=result["window"]["limited"])
+        if first:
+            result["first"] = first
+        # Prefer table citations for selecting a route, retaining prose on every cited edge.
         refs = {n: seen[n] for n in table_refs} if table_refs else seen
-        route = causal_segments.review(rows, {}, {}, samples, references=refs)
+        route = causal_segments.review(rows, {}, {}, samples, references=refs, contexts=seen)
         if route:
             result["segments"] = route
     if not capture.fresh():
@@ -183,9 +190,50 @@ def audit(text, capture):
     return result
 
 
-def _hook(result, retry):
+def _locations(values):
+    return ", ".join("L" + str(n) for n in sorted({
+        i for i in values if type(i) is int and 0 < i <= 9007199254740991
+    })[:8])
+
+
+def _feedback(result):
+    """Use fixed instructions and validated coordinates. Do not interpolate capture text."""
+    parts = []
+    if result["conflicts"]:
+        where = _locations(i.get("line") for i in result["issues"])
+        parts.append("答卷中存在待核对的数值矛盾" + ("，答卷行 " + where if where else "") + "。")
+        fields = [i for i in result["issues"] if i.get("kind") == "field"]
+        refs = _locations(n for i in fields for n in i.get("log_lines", []))
+        if fields:
+            parts.append("回看日志 " + refs + "。按完整位宽逐字段抄核，十六进制分隔符不会补零。")
+    visible = result.get("segments", {}).get("visibility", {})
+    if visible.get("gaps"):
+        waits = _locations(n for w in visible.get("waits", []) for n in (w["line"], w.get("through")))
+        accept = _locations([visible.get("accept", {}).get("line")])
+        if waits and accept:
+            parts.append("核实候选跨域路径。日志 " + waits + " 的读口数据值、阻塞条件和日志 "
+                         + accept + " 的接纳条件应分别交代。区分可见、有效和真正消费，核实归属。")
+    first = result.get("first", {})
+    earlier = _locations(p.get("line") for p in first.get("earlier", []))
+    if earlier:
+        parts.append("日志 " + earlier + " 已有同值候选。核对是否同一任务、哪个字段确实异常，"
+                     "区分首次观测、首次传播和实际报错。同值本身不能证明异常。")
+    if not parts:
+        return ""
+    return ("请仅做一次证据复核，再用中文重新提交完整、独立可读的最终答卷。"
+            "保留有据的根因、修复、验证方法和完整断言。"
+            + "".join(parts) + "必要时用只读 MCP 查原始行。仅修改有依据的结论，证据不足请明确说明。")
+
+
+def _hook(result, retry, close_loop=False):
     # Never feed an untrusted quote, signal name, or model-authored string back
-    # into Claude as a hook instruction. Retry only on explicit contradictions.
+    # into Claude as a hook instruction. Evidence gaps require explicit opt-in.
+    if close_loop:
+        feedback = _feedback(result)
+        if feedback and retry:
+            return dict(decision="block", reason=feedback)
+        if feedback:
+            return {"systemMessage": "EdgeWeave: 复核后仍有待查证据，请检查最终答卷。"}
     if not result["conflicts"]:
         warnings = []
         if (result["skipped_lines"] or result["unclosed_fence"] or result["window"]["limited"]
@@ -193,7 +241,9 @@ def _hook(result, retry):
             warnings.append("Some lines or log evidence could not be checked.")
         if result.get("primary", {}).get("assertion_scope", {}).get("status") in ("risk", "unknown"):
             warnings.append("Verify assertion gating against the active transaction.")
-        if any(result.get("segments", {}).get(k) for k in ("missing", "unexplained_waits")):
+        if (any(result.get("segments", {}).get(k) for k in ("missing", "unexplained_waits"))
+                or result.get("segments", {}).get("visibility", {}).get("gaps")
+                or result.get("first", {}).get("earlier")):
             warnings.append("Inspect possible omitted stages with review-answer.")
         if warnings:
             return {"systemMessage": "EdgeWeave: " + " ".join(warnings)}
@@ -207,6 +257,8 @@ def _hook(result, retry):
 
 
 def main(args):
+    if args.close_loop and (not args.claude_stop or args.retry):
+        raise ValueError("Use --close-loop with --claude-stop alone.")
     if args.retry and not args.claude_stop:
         raise ValueError("--retry requires --claude-stop.")
     if args.claude_stop and args.answer != "-":
@@ -232,7 +284,8 @@ def main(args):
             raise ValueError("Expected a text or JSONL capture.")
         result = audit(text, evidence.Source(args.capture))
         if args.claude_stop:
-            result = _hook(result, args.retry and event.get("stop_hook_active") is False)
+            retry = (args.retry or args.close_loop) and event.get("stop_hook_active") is False
+            result = _hook(result, retry, args.close_loop)
     except (ValueError, OSError, RecursionError) as exc:
         if not args.claude_stop:
             raise ValueError(str(exc)) from exc

@@ -41,6 +41,9 @@ _FIELD_NAME = {"信号", "字段", "字段名", "信号名", "field", "signal"}
 _PHASE = {"pre": "pre", "post": "post", "沿前": "pre", "沿后": "post"}
 _PHASE_KEYS = {"phase", "sample", "stage"}
 _PHASE_LABELS = _PHASE_KEYS | _SCENARIO | {"阶段", "相位", "采样阶段"}
+_PHASE_WORD = re.compile(r"沿前|沿后|\b(?:pre|post)\b(?!\s*=)", re.I | re.ASCII)
+_EVENT_TAG = re.compile(rf"({_NAME})(?:\s+(?:pre|post|沿前|沿后))?[:：]?", re.I | re.ASCII)
+_NEGATED = re.compile(r"不是|并非|反例|示例|误写|写错|不成立|\b(?:no|not|never|example|wrong)\b", re.I)
 _Record = namedtuple("_Record", "line stamp unit event fields")
 
 
@@ -121,6 +124,25 @@ def _unsigned(text):
     return None
 
 
+def _field_issue(lines, name, raw, claimed):
+    """Preserve display precision. Never infer HDL width or pad a claimed subgroup."""
+    issue = dict(kind="field", log_lines=lines, field=name, claimed=claimed, actual=raw,
+                 xor_hex=hex(_unsigned(raw) ^ _unsigned(claimed)))
+    if raw.lower().startswith("0x") and claimed.lower().startswith("0x"):
+        digits = raw[2:].replace("_", "").lower()
+        written = claimed[2:].replace("_", "").lower()
+        groups = [digits[max(0, i - 8):i] for i in range(len(digits), 0, -8)]
+        issue.update(actual_hex_digits=len(digits), claimed_hex_digits=len(written),
+                     actual_display_bits=4 * len(digits), suggested="0x" + "_".join(reversed(groups)))
+        # A shorter display alone says nothing. Only flag a demonstrable shift.
+        high = written.lstrip("0")
+        observed = digits.lstrip("0")
+        shift = len(observed) - len(high)
+        if high and shift > 0 and observed == high + "0" * shift:
+            issue["trailing_hex_zeros_to_append"] = shift
+    return issue
+
+
 def _values(label, cell, field, event):
     """Only accept whole numeric cells or complete lists of literal assignments."""
     if _IGNORE.search(label) or label.lower() in _PHASE:
@@ -191,6 +213,20 @@ def _phase_records(records, phases):
     return selected
 
 
+def _context_records(records, parts):
+    """Apply explicit event and sampling tags to other cells on the same row."""
+    phases, events = set(), set()
+    for label, cell in parts:
+        if label.lower() in _PHASE_LABELS:
+            phases.update(_PHASE[p.lower()] for p in _PHASE_WORD.findall(cell))
+        if label.lower() in ("事件", "event"):
+            tag = _EVENT_TAG.fullmatch(cell)
+            if tag and tag[1].lower() not in _PHASE:
+                events.add(tag[1])
+    selected = _phase_records(records, phases)
+    return [r for r in selected if not events or events == {r.event}]
+
+
 def _review(header, cells, lookup, counts):
     counts["rows"] += 1
     if len(cells) != len(header):
@@ -199,7 +235,6 @@ def _review(header, cells, lookup, counts):
     columns = [(label, col, cell) for label, (col, cell) in zip(header, cells)]
     refs = []
     names = []
-    phases = set()
     timestamps = []
     others = []
     speculative = False
@@ -213,10 +248,9 @@ def _review(header, cells, lookup, counts):
             unit = next((u for u in match.groups() if u), "")
             timestamps.append((unit, col, cell))
         else:
-            if label.lower() in _SCENARIO and _IGNORE.search(cell) and not _ASSIGN.match(cell):
+            if (label.lower() in _SCENARIO and (_IGNORE.search(cell) or _NEGATED.search(cell))
+                    and not _ASSIGN.match(cell)):
                 speculative = True
-            if label.lower() in _PHASE_LABELS and cell.lower() in _PHASE:
-                phases.add(_PHASE[cell.lower()])
             others.append((label, col, cell))
 
     records = [lookup(n) for n in refs[0]] if len(refs) == 1 else []
@@ -231,7 +265,7 @@ def _review(header, cells, lookup, counts):
         if issue:
             yield issue
 
-    records = _phase_records(records, phases)
+    records = _context_records(records, ((label, cell) for label, _, cell in others))
     event = records[0].event if len(records) == 1 else None
     field = names[0] if len(names) == 1 else None
     claims = []
@@ -248,9 +282,8 @@ def _review(header, cells, lookup, counts):
         elif observed[0] == _unsigned(claimed):
             counts["matched"] += 1
         else:
-            yield dict(kind="field", column=col, log_lines=[r.line for r in records],
-                       field=key, claimed=claimed, actual=records[0].fields[key],
-                       xor_hex=hex(observed[0] ^ _unsigned(claimed)))
+            yield dict(_field_issue([r.line for r in records], key, records[0].fields[key], claimed),
+                       column=col)
 
 
 def check(draft, rows):

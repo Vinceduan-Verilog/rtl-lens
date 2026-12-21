@@ -8,7 +8,7 @@ from collections import Counter
 import chain_coverage
 import channel_review
 import reverse_transaction as rev
-from consumption_review import _SUPPORTED, _gates, _phases, _REPORT, _assertion
+from consumption_review import _CONFLICT, _SUPPORTED, _gates, _phases, _REPORT, _assertion
 
 _ACTION = re.compile(r"(?:^|_)(?:load|init|start|enable|commit|capture|publish|append|"
                      r"fence|accept|launch|grant|issue|enqueue|retire|push)(?:_|$)", re.I)
@@ -47,15 +47,30 @@ def _epochs(groups, anchor):
 def _crossing(probes, anchor, path, seen):
     """Validate both ends, even if the anchor is an upstream change or later state."""
     lookup = {p.line: p for p in probes}
+    # Drafts may cite only the destination. Let reverse validate the unique
+    # endpoint even if an earlier write is far outside the cited lines.
+    if not path:
+        reads = [p for p in probes if p.line in seen and p.port == "r"]
+        accepts = [p for p in reads if p.gate == _SUPPORTED]
+        if (reads and len(accepts) <= 1 and len({p.scope for p in reads}) == 1
+                and (accepts or all(p.gate == _CONFLICT for p in reads))):
+            end = (accepts or reads)[0].line
+            path = rev.trace([p.row for p in probes], [end], anchor=end)
+            if path.get("write"):
+                return path, []
     end = path.get("consume", {}).get("line")
     if not end:
         candidates = path.get("consume_candidates", [])
         if len(candidates) == 1 and not path.get("consume_candidates_omitted"):
             end = candidates[0]["line"]
-    if end in lookup:
+    if end:
+        if end not in lookup:
+            return {}, []
         pair = rev.trace([p.row for p in probes], [end], anchor=end)
         if pair.get("write"):
             return pair, []
+        # Never silently substitute a different transaction for the selected edge.
+        return {}, []
     # A downstream FIFO must have an accepted write near the anchor or
     # explicit citations. Inspect only a small number of plausible endpoints.
     writes = [p for p in probes if p.port == "w" and p.gate == _SUPPORTED
@@ -101,7 +116,7 @@ def _delta(probes, read, post):
     return dict(pre=before.line, post=post.line, fields=fields) if fields else {}
 
 
-def review(rows, args, out, samples, *, references=None):
+def review(rows, args, out, samples, *, references=None, contexts=None):
     draft = args.get("draft", "")
     mentions = chain_coverage._mentions(draft) if references is None else references
     seen = set(mentions)
@@ -139,15 +154,19 @@ def review(rows, args, out, samples, *, references=None):
     if pair:
         w, r = pair["write"]["line"], pair["consume"]["line"]
         stage("enqueue", [w])
-        waits = [p["line"] for p in pair.get("not_consumed", ())]
-        if waits:
-            stage("visible_blocked", waits, omitted=pair.get("not_consumed_omitted", 0),
-                  verify="Show data already visible and the gate that still blocks consumption.")
-            unexplained = [line for line in waits if line in seen and not any(
-                chain_coverage._VISIBLE.search(t) and chain_coverage._BLOCKED.search(t)
-                for t in mentions[line])]
+        evidence = chain_coverage._visibility(probes, pair, mentions, contexts=contexts)
+        if evidence:
+            result["visibility"] = evidence
+            waits = [s.get("cited", s["line"]) for s in evidence["waits"]]
+            stage("visible_blocked", waits, omitted=evidence.get("omitted_waits", 0),
+                  verify="Show sampled data bits and the blocking gate separately from acceptance.")
+            unexplained = [g["line"] for g in evidence["gaps"]
+                           if g["code"] in ("unexplained_wait", "conflicting_wait")]
             if unexplained:
                 result["unexplained_waits"] = unexplained
+        elif pair.get("not_consumed"):
+            stage("blocked", [p["line"] for p in pair["not_consumed"]],
+                  verify="Check control consistency, identity and history before attributing data.")
         stage("accept", [r])
         read = by_line[r]
         same = [p for p in probes if p.phase == "post" and p.tick == read.tick and rev._near(read, p)]

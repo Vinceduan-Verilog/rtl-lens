@@ -1,6 +1,14 @@
-# EdgeWeave 0.33.0 测试与复现
+# EdgeWeave 0.34.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="checks-034"></a>
+
+## 0.34.0 交卷复查
+
+使用 `python -I -B -X utf8 selftest.py --all`。专项测试在 `tests/test_visibility34.py`、`test_first_anomaly34.py`、`test_packed34.py` 和 `test_feedback34.py`。覆盖空与背压切换、长等待、不同作用域、同值复用、时钟或复位屏障、先错后恢复、打包低位漏零、相位不符、重复引用、跨页表格，以及 Stop 首次拦截和再次放行。使用[示例](GUIDE.md#review-034)时保留同一日志，用相同输入核对草稿和交卷文本。
+
+模型回归应预先固定同一问题、故障副本、工具和总轮数。分别报告首答和修订结果，所有反馈耗时和查询计入总成本。区分检出与目标任务首报，空触发不能计作无误报。项目使用合成测试，不打包评测用的外部工程。
 
 <a id="checks-033"></a>
 

@@ -1,10 +1,46 @@
-# EdgeWeave（沿迹）0.33.0 使用指南
+# EdgeWeave（沿迹）0.34.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-034"></a>
+
+### 0.34.0 区分首次观测、首次使用和实际消费
+
+沿用原数据库和工具名，重启 Claude Code 中的服务。以下为自造的文本采样日志。假设同一任务期间期望 `word` 始终为 4。
+
+```text
+ns=10 BUS scope=u clock=src phase=pre start=1 word=4
+ns=20 BUS scope=u clock=src phase=pre start=0 word=7
+ns=30 BUS scope=u clock=src phase=pre start=0 word=7
+```
+
+为 `transaction_chain` 提交以下参数。
+
+```json
+{"answer_review":{"anchor":3,"first":{"field":"word","expected":4,"start":1},"draft":"L3 首次异常 word=7"}}
+```
+
+第 3 行确有异常，第 2 行已与期望不符。`first.earliest_observed_mismatch` 指向第 2 行，`first.status` 为 `contradicted`。只有恒定的期望值才适合这种检查。若没有期望值，可仅提交带日志行和字段赋值的草稿。自动识别的 `first.earlier` 只是同值候选，会跳过常见控制值 0 和 1。检查单比特时请显式指定 `first`。
+
+- `anchor` 和可选的 `first.start` 都是从 1 开始的物理日志行。后者指定本次比较的最早适用采样。检查同一作用域、时钟和采样阶段，遇到复位、任务切换、歧义和记录缺口时收缩范围。不可达的起点按未知处理。即使字段不符也只能说明当前可信窗口中的观测，不能证明未采样的沿。
+- `segments.visibility.waits` 展示阻塞段的起止行、总线值和实际门控，`accept` 单列接纳沿。例如空标志仍为 1 时已可读到数据位，须等有效与就绪成立后才能声称接纳。核对 `gaps`、省略计数与复位历史。数据相同不能证明事务归属，缺少采样时明确留空。
+- 复核 `field=0x...` 时，`0x12_0` 数值为 `0x120`，与 `0x12_00000000` 不同。检查 `actual_display_bits`、`suggested` 及可能的低位漏零数。显示位数来自完整日志的十六进制位数。声明位宽仍要查源码。多行时间范围或混合预期、否定句、未知数值可能无法判断。
+
+#### 在交卷时请求一次修订
+
+按下一节的 Stop 配置，在命令行末尾加 `--close-loop`。下例只给当前可信项目启用。先将绝对路径改为本机的入口和同一份只读日志，不能与 `--retry` 同时使用。
+
+```json
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 -I -B -X utf8 /opt/edgeweave/lens.py review-answer --capture /data/run.log --claude-stop --close-loop","timeout":40}]}]}}
+```
+
+检测到明确数值矛盾、读侧可见与消费说明缺失、或更早同值候选时，钩子给出待复查的答卷或日志行号，要求模型核实后重交全文。反馈使用固定文字和行号，避免把日志内容作为指令。仅在客户端声明 `stop_hook_active=false` 时请求修订。接到活动中的 Stop 事件仍会检查全文，残留问题只提示。该保护依赖客户端事件状态，钩子不保存会话。仍建议限制客户端总轮数。修订会增加模型用量。首次部署可先使用下一节的只提示模式。
+
+如需离线复核保留的两稿，对两份文件分别运行 `review-answer --capture LOG FILE`。结合全文摘要、检查覆盖和原始行复核。未发现问题不代表证据齐全。
 
 <a id="review-033"></a>
 

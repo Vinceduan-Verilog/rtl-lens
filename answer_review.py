@@ -12,6 +12,7 @@ import chain_coverage
 import chain_followup
 import draft_bits
 import final_review
+import first_anomaly
 from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
 from sample_check import _number
@@ -36,6 +37,7 @@ SCHEMA = {
                                  "and claimed evaluation time. Do not just pass a list of lines."},
         "anchor": dict(_LINE, description="First abnormal physical sample or confirmed FIFO acceptance. "
                        "Inspect segments for omitted downstream events. Use reverse for the selected crossing."),
+        "first": first_anomaly.SCHEMA,
         "channels": {
             "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": True,
             "description": "Verify named acceptances independently, including multiple on one line. "
@@ -85,6 +87,8 @@ def validate(args):
         raise ValueError("Provide one or more answer_review properties.")
     if "anchor" in args and not _line(args["anchor"]):
         raise ValueError("Use a positive physical anchor line.")
+    if "first" in args:
+        first_anomaly.validate(args["first"], args.get("anchor"))
     if "assertion" in args:
         assertion_timing.validate(args["assertion"])
     if "scope" in args:
@@ -240,7 +244,7 @@ def _bounded(out, maximum):
             return out
     for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
                 "assertion_scope", "chain",
-                "numbers", "table", "reverse", "consumption", "semantics", "assertion"):
+                "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
         if key not in out:
             continue
         part = out[key]
@@ -250,7 +254,7 @@ def _bounded(out, maximum):
             "period_check", "reason", "operator_matches", "unresolved", "healthy",
             "omitted_issues", "omitted", "unit", "trigger_time",
             "conditional_healthy", "synthetic", "tried", "triggered", "total",
-            "missing", "anchor", "gate", "clock", "reset",
+            "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -345,9 +349,15 @@ def review(capture, args, maximum=14500, *, project=None):
     elif set(cited).difference(r["line"] for r in rows):
         out["window"]["reason"] = "Some citations are outside the last 512 rows or missing."
     if reliable and not (hasattr(capture, "chain_rules") or hasattr(capture, "event_rules")):
+        first = first_anomaly.review(rows, samples, args, limited=out["window"]["limited"])
+        if first:
+            out["first"] = first
         route = causal_segments.review(rows, args, out, samples)
         if route:
             out["segments"] = route
+    elif "first" in args:
+        out["first"] = dict(status="unknown", partial=True, earlier=[],
+                            reason="Use a reliable unmapped single-unit capture.")
     if reliable and "draft" in args:
         coverage = chain_coverage.review(rows, args, out)
         if coverage:

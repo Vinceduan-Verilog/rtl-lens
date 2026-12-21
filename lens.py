@@ -17,6 +17,8 @@ def _run():
     review.add_argument("--capture", required=True, help="Completed operator-selected text or JSONL log")
     review.add_argument("--claude-stop", action="store_true", help="Read a Claude Code Stop event on stdin")
     review.add_argument("--retry", action="store_true", help="Ask once for correction on definite conflicts")
+    review.add_argument("--close-loop", action="store_true",
+                        help="Request one full recheck of numeric, CDC and earliest-sample evidence at Stop")
     doctor = sub.add_parser("doctor", help="Inspect the environment and print stdio settings")
     doctor.add_argument("--db", default="rtl-lens.db", help="Index path (default: rtl-lens.db)")
     doctor.add_argument("--root", help="Include this project root for a managed server")

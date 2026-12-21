@@ -135,9 +135,14 @@ def summarize(args, out):
         issues.append("Use coverage to restore missing stages or explicitly mark them unobserved.")
     if out.get("segments", {}).get("missing"):
         issues.append("Read segments.missing and verify downstream handoffs even after finding the bug.")
+    if out.get("segments", {}).get("visibility", {}).get("gaps"):
+        issues.append("Inspect segments.visibility. Cite the visible bus word, blocking gate "
+                      "and separate accepted read. Check the transaction identity.")
+    if out.get("first", {}).get("earlier"):
+        issues.append("Check first.earlier before claiming first use or first observable mismatch.")
     if out.get("assertion_scope", {}).get("status") == "risk":
         issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
-    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits", "consistency")
+    conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits", "consistency", "first")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")

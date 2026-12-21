@@ -208,10 +208,13 @@ register(
 )
 register(
     "transaction_chain",
-    "Before answering, call answer_review alone with anchor (first abnormal FIFO or post-state "
+    "Before answering, call answer_review alone with anchor (first abnormal physical sample "
     "line), channels, draft (actual table and conclusion), assertion (line, operator, period, "
     "property_text copied from the primary SVA), module (exact RTL name for widths/constants) "
     "and healthy (one legal triggering example including resets and indexed elements). "
+    "For a constant expectation add first={field,expected,start}. Look back before calling "
+    "a sample the first anomaly. Inspect segments.visibility: show bus data, actual blocking "
+    "gate and later accepted read separately. Retain all packed digits, including trailing zeros. "
     "Add scope.active for a sampled task gate. Inspect segments, followup.items, inputs.missing, "
     "assertion_scope, consistency and submission. Recheck gaps, including the final checker. "
     "For rigorous path checks use self_check alone. "
@@ -512,7 +515,7 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.33.0"}
+INFO = {"name": "rtl-lens", "version": "0.34.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "EdgeWeave (rtl-lens). Check freshness and coverage. Start with debug_start using the original symptom, "
@@ -528,6 +531,9 @@ DEBUG_INSTRUCTIONS = (
     "Give the RTL module, healthy.pre/next including disable iff inputs, exact names like "
     "array[2] and typed values for unknown widths. Inspect inputs.missing and test whether "
     "synthetic examples are legal. Check bit formulas and register slices with fields. "
+    "Test first={field,expected,start} with the selected anchor for a constant expectation. "
+    "Distinguish earliest observation from first propagation. In segments.visibility report the "
+    "pre-edge bus data even during a stall, its blocking gate, and the later acceptance. "
     "Read segments and resolve followup.items one by one. Trace the payload beyond the local fault "
     "through every sampled destination. State what legally changed and what should have held. "
     "Check scope.active in RTL, distinguish idle from task failures and inspect missing edges. "

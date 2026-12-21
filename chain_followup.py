@@ -10,6 +10,8 @@ from reset_barrier import inhibited
 from consumption_review import _columns, _SUPPORTED
 
 _ACTION = {
+    "earlier": "Check ownership and compare first observation with the first downstream use.",
+    "visibility": "Show read-data bits, the blocking gate and the separate accepted sample.",
     "write": "Check accepted producer, pointer and payload.",
     "wait": "Show visible data and why the read did not transfer on each cited edge.",
     "consume": "Identify the actual pre-edge transfer and matching owner.",
@@ -87,6 +89,7 @@ def plan(samples, args, out, *, raw=None):
                         item.setdefault("controls", {})[str(n)] = dict(list(gates.items())[:5])
             items.append(item)
 
+    add("earlier", [p["line"] for p in out.get("first", {}).get("earlier", [])])
     stages = coverage.get("stages", {})
     for stage in ("wait", "write", "consume", "post"):
         missed = stages.get(stage, {}).get("missing", [])
@@ -108,6 +111,9 @@ def plan(samples, args, out, *, raw=None):
         if probe.get("write") and probe.get("consume", {}).get("line") == tick:
             add("candidate_wait", [p["line"] for p in probe.get("not_consumed", [])],
                 candidate=tick)
+    vis = out.get("segments", {}).get("visibility", {})
+    if vis.get("gaps"):
+        add("visibility", [p["line"] for p in vis["gaps"]])
     for n, names in hints.get("select_channels", []):
         add("select", [n], choices=names)
     missing_names = hints.get("channel_not_named", [])

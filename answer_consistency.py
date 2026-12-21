@@ -45,8 +45,30 @@ _REF = r"(?:L *([1-9][0-9]{0,15})|第 *([1-9][0-9]{0,15}) *行)"
 _LOG = re.compile(rf"(?:日志(?:行)? *)?{_REF}(?: *[:：，,] *| +|(?=[\u4e00-\u9fff]))(.*)", _FLAGS)
 _OTHER_REF = re.compile(rf"(?<![a-z_0-9]){_REF}", _FLAGS)
 _STAMP = re.compile(rf"{table._STAMP.pattern} *(?:->|[-~～–—至→…]|\.\.\.) *{table._STAMP.pattern}")
-_DESCRIPTION = re.compile(r"^[\u4e00-\u9fff ]{1,32}[:：]? *")
-_PHASE = re.compile(r"沿前|沿后|\b(?:pre|post)\b", _FLAGS)
+_CITED = re.compile(
+    rf"(?:日志(?:行)? *)?(?P<refs>{_REF}(?: *[-~～–—至/、，,→] *{table._REF}){{0,31}})"
+    rf"(?: *[:：，,] *| +|(?=[\u4e00-\u9fff]))(?P<body>.*)", _FLAGS,
+)
+_FIELD_NAME = re.compile(rf"(?<![\w.])({table._NAME}) *[=:：为]", _FLAGS)
+_FIELD_END = re.compile(
+    rf" +{table._NAME} *[=:：为]|[)）]? *(?:$|[,，、](?! *[0-9])|[；;。]|[（(][\u4e00-\u9fff]|"
+    rf"[—–]{{1,2}} *[\u4e00-\u9fff]|(?!加|减|乘|除|[左右]移|到|至|等于|变为)[\u4e00-\u9fff])",
+    _FLAGS,
+)
+_EVENT = re.compile(
+    rf"(?<![\w.])({table._NAME})(?: *[:：] *| +)"
+    rf"(?=pre\b|post\b|沿[前后]|{table._NAME} *[=:：为])", _FLAGS,
+)
+_FIELD_DOUBT = re.compile(
+    r"…|\.\.|→|->|=>|≠|!=|[?？]|反证|避免|禁止|排除|勿|别写|对比|改为|应[是当该]|"
+    r"没有|目标值|调整为|修正|本该|改成|更新为|替换为|改写|从未|尚无|原本|预设|简写|缩写|"
+    r"\b(?:no|neither|nor|instead|invalid|exclude|ignore|avoid|without|would|could|may)\b|n['’]t\b",
+    _FLAGS,
+)
+_EXPECTATION = re.compile(
+    r"[(（] *应为 *0x[0-9a-f](?:_?[0-9a-f])*(?: */ *0x[0-9a-f](?:_?[0-9a-f])*)* *[)）]",
+    _FLAGS,
+)
 
 
 def _doubt(text):
@@ -117,32 +139,55 @@ def _bitmap(text, embedded):
     yield {} if actual == claimed else issue
 
 
-def _fields(text, record):
-    """Only compare literal assignments with one exact cited record, never pad groups."""
-    if ("0x" not in text.lower() or _OTHER_REF.search(text)
-            or re.search(r"…|\.\.|→|->|[?？]", text)):
+def _embedded(text):
+    """Extract whole literals in prose without mistaking an expression prefix for a value."""
+    for match in table._ASSIGN.finditer(text):
+        start = match.start()
+        if start and not re.fullmatch(r"[\s:：,，；;、（(\u4e00-\u9fff]", text[start-1]):
+            continue
+        if _FIELD_END.match(text, match.end()):
+            yield match.groups()
+
+
+def _fields(parts, records, structured=False):
+    """Resolve each field on one physical record. Never prefer a row by its value."""
+    text = "；".join(cell for _, cell in parts)
+    if ("0x" not in text.lower() or _OTHER_REF.search(text) or _FIELD_DOUBT.search(text)
+            or _doubt(text)):
         return
-    phases = {table._PHASE[p.lower()] for p in _PHASE.findall(text)}
-    if record and not table._phase_records([record], phases):
-        record = None
+    # Missing or malformed rows cannot be used as evidence that a field occurs only once.
+    if not all(r and r.fields for r in records):
+        records = []
+    if structured:
+        records = table._context_records(records, parts)
+    phases = {table._PHASE[p.lower()] for p in table._PHASE_WORD.findall(text)}
+    phases.update(table._PHASE[k.lower()] for k, _ in parts if k.lower() in table._PHASE)
+    candidates = table._phase_records(records, phases)
+    events = {e for e in _EVENT.findall(text) if e.lower() not in table._PHASE}
+    if events:
+        candidates = [r for r in candidates if events == {r.event}]
+    event = records[0].event if len(records) == 1 else None
+    names = Counter(_FIELD_NAME.findall(text))
     claims = []
-    for part in re.split(r"[,，、]", text):
-        body = _DESCRIPTION.sub("", part.strip())
-        if record and record.event and body.startswith(record.event + " "):
-            body = body[len(record.event):].strip()
-        assignments = table._values("事件", body, None, None)
-        claims.extend((name, token) for name, token in assignments if token.lower().startswith("0x"))
+    for label, cell in parts:
+        direct = table._values(label, cell, None, event) if structured else []
+        if direct and table._unsigned(cell) is not None:
+            names[direct[0][0]] += 1
+        for name, token in direct or _embedded(cell):
+            if not token.lower().startswith("0x"):
+                continue
+            # Complete cells belong to table_review unless it could not select one source.
+            if direct and (len(records) <= 1 or all(name in r.fields for r in records)):
+                continue
+            claims.append((name, token))
     for name, token in claims:
-        raw = record.fields.get(name) if record else None
+        found = [r for r in candidates if name in r.fields]
+        raw = found[0].fields[name] if len(found) == 1 else None
         actual, claimed = table._unsigned(raw), table._unsigned(token)
-        if actual is None or claimed is None or len(re.findall(
-                rf"(?<![A-Za-z_0-9]){re.escape(name)} *[=:：为]", text)) != 1:
+        if names[name] != 1 or actual is None or claimed is None:
             yield None
         else:
-            yield {} if actual == claimed else dict(
-                kind="field", log_lines=[record.line], field=name,
-                claimed=token, actual=raw, xor_hex=hex(actual ^ claimed),
-            )
+            yield {} if actual == claimed else table._field_issue([found[0].line], name, raw, token)
 
 
 def _range(stamps, refs, records):
@@ -176,7 +221,7 @@ def _range(stamps, refs, records):
     )
 
 
-def _table(header, cells, lookup):
+def _table(header, cells, lookup, structured=True):
     citations, stamps, others = [], [], []
     for label, (col, cell) in zip(header, cells):
         key = label.replace(" ", "")
@@ -185,21 +230,26 @@ def _table(header, cells, lookup):
         elif (match := table._TIME.fullmatch(key)):
             stamps.append((next((u for u in match.groups() if u), ""), col, cell))
         else:
-            others.append((label, cell))
+            others.append((label, _EXPECTATION.sub(" ", " ".join(cell.split())).strip()))
     if len(citations) != 1 or not citations[0]:
         return
     refs = citations[0]
     records = [lookup(r) for r in refs]
     yield from _range(stamps, refs, records)
-    if len(records) != 1 or any(_doubt(cell) for _, cell in others):
+    if len(set(refs)) != len(refs):
         return
-    record = records[0]
-    phases = {table._PHASE[p.lower()] for _, cell in others for p in _PHASE.findall(cell)}
-    if record and not table._phase_records(records, phases):
-        record = None
-    for label, cell in others:
-        if not table._values(label, cell, None, record.event if record else None):
-            yield from _fields(cell, record)
+    if stamps and all(records) and len(records) > 1:
+        # A single precise time can select one record. Never zip parallel lists.
+        if len(stamps) != 1:
+            return
+        if table._STAMP.fullmatch(stamps[0][2]):
+            counts = Counter()
+            records, _ = table._times(stamps, records, counts)
+            if not counts["matched"]:
+                records = []
+        elif not _STAMP.fullmatch(stamps[0][2]):
+            return
+    yield from _fields(others, records, structured)
 
 
 def _claims(draft, rows):
@@ -233,7 +283,7 @@ def _claims(draft, rows):
             continue
         context = _context(cells)
         # A local hex correction does not qualify the physical timestamp.
-        if any(_doubt(_HEX_CORRECTION.sub("", t)) for t in context):
+        if any(_doubt(_HEX_CORRECTION.sub("", _EXPECTATION.sub(" ", t))) for t in context):
             continue
         for issue in _table(header, cells, lookup):
             yield n, issue
@@ -241,8 +291,14 @@ def _claims(draft, rows):
             lines[n - 1] = "；".join(context)
     for n, line in enumerate(lines, 1):
         if n not in tabular and line.startswith("|") and line.endswith("|"):
-            # A copied row without its header can still contain literal arithmetic.
-            line = lines[n - 1] = "；".join(_context(table._cells(line)))
+            # A copied row must explicitly mark its first cell as a log reference.
+            cells = table._cells(line)
+            if cells and re.match(r"[Ll第]", cells[0][1]) and not _doubt(_EXPECTATION.sub(" ", line)):
+                tabular.add(n)
+                header = ["日志行"] + ["事件"] * (len(cells) - 1)
+                for issue in _table(header, cells, lookup, structured=False):
+                    yield n, issue
+            line = lines[n - 1] = "；".join(_context(cells))
         if _doubt(line):
             lines[n - 1] = ""
     yield from _formulas("\n".join(lines))
@@ -256,10 +312,12 @@ def _claims(draft, rows):
             if re.search(r"bit|位图|掩码", text, _FLAGS):
                 for issue in _bitmap(log[3] if log else text, log is not None or n in tabular):
                     yield n, issue
-            if log and n not in tabular:
-                record = lookup(int(log[1] or log[2]))
-                for issue in _fields(log[3], record):
-                    yield n, issue
+            cited = _CITED.fullmatch(text) if n not in tabular else None
+            if cited:
+                refs = table._references(cited["refs"])
+                if refs and len(set(refs)) == len(refs):
+                    for issue in _fields([("事件", cited["body"])], [lookup(r) for r in refs]):
+                        yield n, issue
 
 
 def check(draft, rows=()):
