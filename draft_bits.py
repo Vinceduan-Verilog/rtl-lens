@@ -4,6 +4,7 @@ import json
 import operator
 import re
 
+import packed_recompute
 from answer_numbers import _WORD
 from draft_numbers import _AMBIGUOUS, _DECORATION
 from sample_check import _number
@@ -15,11 +16,27 @@ _VALUE = {"type": ["integer", "string"], "minimum": 0, "maximum": _LIMIT, "maxLe
           "description": "Unsigned decimal, 0x or 0b. Use strings above 2^53-1, up to 256 bits."}
 FIELDS_SCHEMA = {
     "type": "array", "minItems": 1, "maxItems": 8,
-    "description": "Check value[hi:lo] vs expected. Inclusive, bit 0 is the LSB. No log binding.",
+    "description": "Check value[hi:lo] vs expected, or recompute a whole value from parts "
+                   "in MSB-first order. Maximum 256 bits. No log binding.",
     "items": {
         "type": "object", "additionalProperties": False,
-        "required": ["value", "hi", "lo", "expected"],
-        "properties": {"value": _VALUE, "hi": _INDEX, "lo": _INDEX, "expected": _VALUE},
+        "required": ["value"],
+        "anyOf": [{"required": ["hi", "lo", "expected"], "maxProperties": 4},
+                  {"required": ["parts"], "maxProperties": 2}],
+        "properties": {
+            "value": _VALUE, "hi": _INDEX, "lo": _INDEX, "expected": _VALUE,
+            "parts": {
+                "type": "array", "minItems": 2, "maxItems": 16,
+                "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["width", "value"],
+                    "properties": {
+                        "width": {"type": "integer", "minimum": 1, "maximum": 256},
+                        "value": _VALUE,
+                    },
+                },
+            },
+        },
     },
 }
 
@@ -29,6 +46,9 @@ def validate(fields):
     if not isinstance(fields, list) or not 1 <= len(fields) <= 8:
         raise ValueError("Supply 1..8 register field checks.")
     for item in fields:
+        if isinstance(item, dict) and "parts" in item:
+            packed_recompute.structured(item)
+            continue
         if (not isinstance(item, dict) or item.keys() != {"value", "hi", "lo", "expected"}
                 or type(item["hi"]) is not int or type(item["lo"]) is not int
                 or not 0 <= item["lo"] <= item["hi"] <= 255):
@@ -161,7 +181,7 @@ def _lines(draft):
 
 def _claims(draft):
     for n, line in _lines(draft):
-        if line.count("`") % 2 or not _CANDIDATE.search(line):
+        if line.count("`") % 2 or not (_CANDIDATE.search(line) or "{" in line or line.count("_") >= 2):
             continue
         if line.startswith("|") and line.endswith("|"):
             if _AMBIGUOUS.search(line.replace("错误位图", "位图")) or _DOUBT.search(line):
@@ -172,8 +192,21 @@ def _claims(draft):
         line = re.sub(r"^[-*+]\s+", "", line)
         line = re.sub(r"\*\*([^*]+)\*\*", r" \1 ", line).replace("`", " ")
         for sentence in re.split(r"[。;；]|\.(?=\s|$)", line):
-            if _AMBIGUOUS.search(sentence.replace("错误位图", "位图")) or _DOUBT.search(sentence):
+            body = sentence.replace("错误位图", "位图")
+            if _DOUBT.search(body):
                 continue
+            if _AMBIGUOUS.search(body):
+                # Preserve only an uncertainty marker for conditional repair prose.
+                if ("若根因正确" in body and not _AMBIGUOUS.search(body.replace("若根因正确", ""))
+                        and packed_recompute.statement(body) is packed_recompute.UNRESOLVED):
+                    yield n, packed_recompute.UNRESOLVED, None
+                continue
+            if "{" in sentence or "[" in sentence or sentence.count("_") >= 2:
+                packed = packed_recompute.statement(sentence)
+                if packed is not None:
+                    yield n, packed, None
+                    if packed is not packed_recompute.UNRESOLVED:
+                        continue
             parts = re.split(r"[，→]|,(?![0-9])", sentence)
             for i, part in enumerate(parts):
                 text = " ".join(part.split())
@@ -196,6 +229,7 @@ def review(draft="", fields=None):
         validate(fields)
     checked = matched = unchecked = 0
     issues = []
+    unresolved = []
 
     def compare(kind, actual, claimed, **where):
         nonlocal checked, matched
@@ -208,10 +242,22 @@ def review(draft="", fields=None):
             del issues[6:]
 
     for i, item in enumerate(fields or [], 1):
+        if "parts" in item:
+            pack = packed_recompute.structured(item)
+            compare("packed_value", pack.actual, pack.claimed, field_index=i, **pack.metadata)
+            continue
         actual = _extract(_number(item["value"]), item["hi"], item["lo"])
         compare("register_field", actual, _number(item["expected"]), field_index=i,
                 hi=item["hi"], lo=item["lo"])
     for n, text, binding in _claims(draft):
+        if text is packed_recompute.UNRESOLVED:
+            unchecked += 1
+            if n not in unresolved and len(unresolved) < 4:
+                unresolved.append(n)
+            continue
+        if isinstance(text, packed_recompute.Check):
+            compare("packed_value", text.actual, text.claimed, line=n, **text.metadata)
+            continue
         try:
             kind, actual, claimed = _check(text, binding)
         except ValueError:
@@ -225,9 +271,11 @@ def review(draft="", fields=None):
     result = dict(
         status="contradicted" if issues else status, checked=checked, matched=matched,
         unchecked=unchecked, issues=issues, omitted_issues=checked - matched - len(issues),
-        scope="Unsigned math, shifts, masks, ^ as XOR, inclusive [hi:lo]. field_index is 1-based. "
-              "No HDL width, register identity or log verification.",
+        scope="Unsigned math, shifts, masks, ^ as XOR, inclusive [hi:lo], explicit packed widths. "
+              "field_index is 1-based. No RTL layout, register identity or log verification.",
     )
+    if unresolved:
+        result["packed_unresolved"] = unresolved
     while issues and len(json.dumps(result)) > 1800:
         issues.pop()
         result["omitted_issues"] += 1

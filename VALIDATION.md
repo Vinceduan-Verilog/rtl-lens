@@ -1,8 +1,17 @@
-# EdgeWeave 0.38.0 测试与复现
+# EdgeWeave 0.39.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
 
 <a id="checks-038"></a>
+
+## 0.39.0 复核与证据边界
+
+执行 `python3 -I -B -X utf8 selftest.py --all`。随包测试使用合成工程和临时日志，不需要远端模型。
+
+- `tests/test_preserve39.py` 覆盖检查器消失、同名文件、简单数组比较、嵌套条件变化和追加矛盾。
+- `tests/test_mapping39.py` 对照真实 MCP 调用与本地复核，检查同名时钟、实连、常量、错误行号及过期索引。
+- `tests/test_packed39.py` 覆盖多段非整字节布局、宽度缺失和预测与观测混写。
+- `tests/test_time39.py` 覆盖额度、明确风险、低价值补查、第二次交卷及多种提示同时出现。软额度只影响请求策略，不保证模型用时。
 
 ## 0.38.0 并发断言、最终检查器与调用预算
 

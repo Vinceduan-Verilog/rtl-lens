@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 import sys
+import time
+import review_time
 from collections import Counter
 
 import answer_consistency
@@ -13,6 +15,7 @@ import assertion_candidates
 import assertion_witness
 import edge_handoffs
 import cdc_edges
+import review_preserve
 import revision_guard
 import assertion_scope
 import assertion_examples
@@ -22,6 +25,8 @@ import draft_bits
 import draft_numbers
 import evidence
 import final_review
+import packed_recompute
+import signal_mapping
 import first_anomaly
 import register_review
 import table_review
@@ -157,6 +162,8 @@ def _inspect(text, samples, check_registers, unit=None, rows=None, args=None):
     lines, properties, unclosed = _separate(text)
     claims, skipped, seen, table_refs = [], [], {}, set()
     totals = {}
+    unresolved = []
+    packed_hint = ""
     conflicts = 0
     for part, positions in _chunks(lines, skipped):
         if not part.strip():
@@ -170,6 +177,11 @@ def _inspect(text, samples, check_registers, unit=None, rows=None, args=None):
                     if table_review._LINE.fullmatch(title.replace(" ", "")):
                         table_refs.update(n for n in table_review._references(cell) or () if n in mentions)
         for kind, report in _checks(part, samples).items():
+            if kind == "bits":
+                unresolved.extend(positions[n-1] for n in report.get("packed_unresolved", [])
+                                  if type(n) is int and 1 <= n <= len(positions))
+                for item in report["issues"]:
+                    packed_hint = packed_hint or packed_recompute.hint(item)
             counts = totals.setdefault(kind, dict(checked=0, unchecked=0, conflicts=0))
             for key in ("checked", "unchecked"):
                 counts[key] += report.get(key, 0)
@@ -220,6 +232,13 @@ def _inspect(text, samples, check_registers, unit=None, rows=None, args=None):
             probe = assertion_examples.review(primary)
             if probe.get("scenario") == "concurrent_nonmember":
                 result["primary"]["concurrency"] = probe
+    if unresolved:
+        result["packed_unresolved"] = unresolved[:8]
+        refs = "、".join("L" + str(n) for n in unresolved[:3])
+        packed_hint = packed_hint or f"答卷 {refs} 的打包预测缺少完整位宽，逐段核算或标注未核实。"
+    if packed_hint:
+        result["packed_hint"] = packed_hint
+    review_preserve.anchor(result, lines)
     return result, lines, seen, table_refs
 
 
@@ -267,6 +286,7 @@ def _difference(old, new, samples):
                 omitted_references=max(0, len(lost)-12),
                 scope="Reported findings only. A changed claim can look new. "
                       "Removed findings do not prove a correction. Check omissions manually.")
+    review_preserve.compare(delta, old[1], new[1], samples)
     delta["recommendation"] = revision_guard.decision(delta)
     return delta
 
@@ -276,7 +296,7 @@ def compare_drafts(previous, current, samples, check_registers, unit=None, rows=
                        _inspect(current, samples, check_registers, unit, rows, args), samples)
 
 
-def _indexed_checks(result, path, text, rows):
+def _indexed_checks(result, path, text, rows, samples):
     """Optional, operator-selected index. An unavailable index must not hide numeric conflicts."""
     import sqlite3
     import time
@@ -293,6 +313,12 @@ def _indexed_checks(result, path, text, rows):
             reader.db.set_progress_handler(lambda: int(time.monotonic() > deadline), 5000)
             reader.db.execute("BEGIN")
             reader.check_ready()
+            mapping = signal_mapping.review(reader, text, samples)
+            if mapping:
+                result["signal_mapping"] = mapping
+                hint = signal_mapping.hint(mapping)
+                if hint:
+                    result["mapping_hint"] = hint
             answer_review.attach_checks(result, reader, text, rows)
         finally:
             reader.db.close()
@@ -343,7 +369,7 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
         if route:
             result["segments"] = route
     if checker_db is not None:
-        _indexed_checks(result, checker_db, text, rows if live else [])
+        _indexed_checks(result, checker_db, text, rows if live else [], samples)
     if not capture.fresh():
         raise ValueError("The capture changed during review.")
     return result
@@ -396,6 +422,9 @@ def _bound_file(path, limit):
 
 
 def main(args):
+    started = time.monotonic()
+    seconds = getattr(args, "review_seconds", None)
+    review_time.validate(seconds, args.close_loop)
     if args.close_loop and (not args.claude_stop or args.retry):
         raise ValueError("Use --close-loop with --claude-stop alone.")
     if args.retry and not args.claude_stop:
@@ -436,7 +465,11 @@ def main(args):
         if args.claude_stop:
             retry = (args.retry or args.close_loop) and event.get("stop_hook_active") is False
             unavailable = result.get("final_checks", {}).get("status") == "unavailable"
-            result = _hook(result, retry, args.close_loop, remaining=remaining)
+            if args.close_loop:
+                result = review_time.decide(result, retry=retry, remaining=remaining,
+                                            seconds=seconds, started=started, hook=_hook)
+            else:
+                result = _hook(result, retry, remaining=remaining)
             if unavailable:
                 result["systemMessage"] = (result.get("systemMessage", "") +
                                            " EdgeWeave: checker index unavailable.").strip()

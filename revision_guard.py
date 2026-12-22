@@ -118,6 +118,7 @@ def matches(seen, samples):
             budget -= len(text)
             if budget < 0:
                 return facts, True
+            text = table._observed(text)
             if table._IGNORE.search(text) or table._NEGATED.search(text):
                 continue
             for m in _ASSIGN.finditer(text.replace("`", " ").replace("**", " ")):

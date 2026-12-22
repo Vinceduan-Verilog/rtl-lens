@@ -270,6 +270,12 @@ def _bounded(out, maximum):
         out["reduced"].append("final_checks")
         if fits():
             return out
+    if "signal_mapping" in out:
+        mapping = out["signal_mapping"]
+        mapping["items"] = mapping["items"][:1]
+        out["reduced"].append("signal_mapping")
+        if fits():
+            return out
     for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
                 "assertion_scope", "chain", "registers", "revision", "candidates", "cdc_edges", "readback", "handoffs", "witness",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
@@ -284,6 +290,7 @@ def _bounded(out, maximum):
             "check_lines", "conditional_healthy", "synthetic", "tried", "triggered", "total",
             "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
             "scenario", "expansion", "introduced", "retained", "no_longer_reported", "lost_primary",
+            "missing_checker_count", "packed_unresolved",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -433,6 +440,14 @@ def review(capture, args, maximum=14500, *, project=None):
         out["revision"] = compare_drafts(
             args["previous_draft"], args["draft"], samples, registers, page["time_unit"], rows, args,
         )
+    if project and samples:
+        import signal_mapping
+        mapping = signal_mapping.review(project, args.get("draft", ""), samples, args)
+        if not mapping and not args.get("draft") and not args.get("assertion") and selected:
+            mapping = signal_mapping.trace(project, [live[n] for n in selected if n in live],
+                                           args.get("module", ""))
+        if mapping:
+            out["signal_mapping"] = mapping
     attach_checks(out, project, args.get("draft"), rows if reliable else [])
     final_review.summarize(args, out)
     out["scope"] = (

@@ -31,8 +31,13 @@ _FIELD = re.compile(
 _ASSIGN = re.compile(rf"({_NAME})\s*[=:：为]\s*({_WORD})", re.I | re.ASCII)
 _SEP = re.compile(r"[\s,，、;；]+|<br\s*/?>", re.I)
 _EVENT_SEP = re.compile(r"[\s:：,，]+")
+_REPAIR = (r"(?:修复|修正|修改|更正|替换|改正|修补|调整|修好)(?:之)?后|若根因正确|"
+           r"\b(?:predicted|after (?:the )?(?:fix|repair|patch)|post[- ]fix)\b")
+_REPAIR_MARK = re.compile(_REPAIR, re.I)
+_SEPARATE_REPAIR = re.compile(rf"[，,。；;]\s*(?:\*\*|\x60)?(?:{_REPAIR})", re.I)
 _IGNORE = re.compile(
     r"预期|期望|预计|预测|应当|应该|应有|假设|推[测断导理论]|可能|猜测|待证|尚未|如果|建议|"
+    rf"{_REPAIR}|"
     r"假如|假定|疑似|假想|条件|理想|参考值|估计|待验证|未证实|未确认|应为|"
     r"\b(?:expect(?:ed)?|hypothesis|inferred|if|should|assume[d]?)\b|[?？]", re.I
 )
@@ -45,6 +50,23 @@ _PHASE_WORD = re.compile(r"沿前|沿后|\b(?:pre|post)\b(?!\s*=)", re.I | re.AS
 _EVENT_TAG = re.compile(rf"({_NAME})(?:\s+(?:pre|post|沿前|沿后))?[:：]?", re.I | re.ASCII)
 _NEGATED = re.compile(r"不是|并非|反例|示例|误写|写错|不成立|\b(?:no|not|never|example|wrong)\b", re.I)
 _Record = namedtuple("_Record", "line stamp unit event fields")
+
+
+def _observed(text):
+    """Exclude proposed repairs, preserving separately cited later observations."""
+    if not _REPAIR_MARK.search(text):
+        return text
+    # A later observation needs its own explicit reference. Never reassign a
+    # repair's values to the previous L# or let a forecast hide another event.
+    observed = []
+    for part in re.split(r"[。；;]\s*(?=(?:日志行?)?L[1-9][0-9]*\s*[:：]\s*(?:实际|观测|实测))", text):
+        boundary = _SEPARATE_REPAIR.search(part)
+        if boundary:
+            part = part[:boundary.start()].rstrip()
+        if part and not _REPAIR_MARK.search(part):
+            observed.append(part)
+    # Keep a standalone prediction marked as such for callers that skip a row.
+    return "；".join(observed) or text
 
 
 def _cells(line):
@@ -232,7 +254,7 @@ def _review(header, cells, lookup, counts):
     if len(cells) != len(header):
         counts["unchecked"] += sum(bool(re.search("[0-9]", cell)) for _, cell in cells)
         return
-    columns = [(label, col, cell) for label, (col, cell) in zip(header, cells)]
+    columns = [(label, col, _observed(cell)) for label, (col, cell) in zip(header, cells)]
     refs = []
     names = []
     timestamps = []

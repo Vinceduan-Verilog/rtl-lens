@@ -279,7 +279,16 @@ def _claims(draft, rows):
     for n, header, cells in table._tables("\n".join(lines)):
         tabular.add(n)
         lines[n - 1] = ""
-        if not cells or len(cells) != len(header) or any(_doubt(t) for t in header):
+        if not cells or len(cells) != len(header):
+            continue
+        # Treat proposed repairs as a separate column or suffix. A prediction
+        # must neither contradict the faulty capture nor hide its actual value.
+        columns = [(label, (col, table._observed(cell))) for label, (col, cell) in zip(header, cells)
+                   if not table._REPAIR_MARK.search(label)]
+        if not columns:
+            continue
+        header, cells = zip(*columns)
+        if any(_doubt(t) for t in header):
             continue
         context = _context(cells)
         # A local hex correction does not qualify the physical timestamp.
@@ -292,13 +301,16 @@ def _claims(draft, rows):
     for n, line in enumerate(lines, 1):
         if n not in tabular and line.startswith("|") and line.endswith("|"):
             # A copied row must explicitly mark its first cell as a log reference.
-            cells = table._cells(line)
-            if cells and re.match(r"[Ll第]", cells[0][1]) and not _doubt(_EXPECTATION.sub(" ", line)):
+            cells = [(col, table._observed(cell)) for col, cell in table._cells(line)]
+            if (cells and re.match(r"[Ll第]", cells[0][1])
+                    and not _doubt(_EXPECTATION.sub(" ", "；".join(_context(cells))))):
                 tabular.add(n)
                 header = ["日志行"] + ["事件"] * (len(cells) - 1)
                 for issue in _table(header, cells, lookup, structured=False):
                     yield n, issue
             line = lines[n - 1] = "；".join(_context(cells))
+        elif n not in tabular:
+            line = lines[n - 1] = table._observed(line)
         if _doubt(line):
             lines[n - 1] = ""
     yield from _formulas("\n".join(lines))

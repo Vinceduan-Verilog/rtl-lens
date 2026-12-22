@@ -1,10 +1,43 @@
-# EdgeWeave（沿迹）0.38.0 使用指南
+# EdgeWeave（沿迹）0.39.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-039"></a>
+
+### 0.39.0 核对修订前后的证据
+
+在已附加文本日志的工程里使用 `transaction_chain` 的 `answer_review`。给出 `lines` 时可获得采样字段的候选端口。给出 `draft` 或显式断言后优先核对实际使用的标识符。也可以在本地检查两份完整答卷。
+
+```bash
+python3 -I -B lens.py review-answer --capture run.log --checker-db design.db --previous first.md final.md
+```
+
+1. 先看 `revision.missing_checkers`、`changed_claims` 和 `guard`。控制条件、操作符、简单下标及引用范围的变化都值得核实。比较只覆盖有限长度的字面表达式。移动源码、重排断言或更换等价写法也会产生提示。
+2. 若日志把 `launch_i` 记成 `launch`，在 `signal_mapping.items` 区分具名直连 `named_connection` 与方向词缀猜测 `spelling_only`。先查实例、端口、时钟及监视器赋值。候选只供核对，不自动改写断言。只读可信的带时刻采样，最多检查 512 行、8 个作用域和 3 个模块，每个源片段受 256 KiB 限制。重名、复杂生成层次、超大模块或缺失声明可能导致无候选。
+3. 打包值从最高位向最低位列出每段的位宽和无符号数，包含保留位。下例为 24 位，正确结果是 `0x120034`，中间的零不能省略。
+
+```json
+{"answer_review":{"fields":[{"value":"0x1234","parts":[{"width":8,"value":18},{"width":8,"value":0},{"width":8,"value":52}]}]}}
+```
+
+也可在草稿写 `修复后 packet={8'd18,8'd0,8'd52}=0x1234`。支持 2 到 16 段，总宽最多 256 位。重算只检验所给布局及算术。推测值和实测分开，位宽不明时不能凭下划线确定字段。查 `bits.issues` 及 `packed_unresolved`。
+
+**限制复核轮次与用时**
+
+在下文可信项目的 Stop 命令末尾附加 `--close-loop --review-seconds 120`。可由运行器再传 `--remaining-calls N` 及同会话首稿。时间额度 0–86400 秒，从本次本地核对开始扣除。未指定时沿用原策略。
+
+| 本地核对后的剩余时间 | 首次 Stop |
+| --- | --- |
+| 少于 15 秒 | 保留本地警告，不请求重写 |
+| 15 到不足 60 秒 | 仅针对冲突、断言并发风险或具体端口候选等请求修订 |
+| 60 到不足 150 秒 | 也可补齐可核实的证据缺口，只使用已读结果 |
+| 至少 150 秒 | 有剩余调用额度时可建议一次补查 |
+
+二次 Stop 只警告。插件无法控制远端生成速度，软额度不能替代客户端总超时。启用该选项不会保存首稿或安装全局钩子。
 
 <a id="review-038"></a>
 

@@ -142,7 +142,14 @@ def summarize(args, out):
     if _checker(out):
         issues.append("Inspect the leading final_checks site. Verify its caller, enable and "
                       "operands. A static candidate does not establish execution.")
-    if out.get("revision", {}).get("status") == "inspect":
+    change = out.get("revision", {})
+    if change.get("missing_checker_count"):
+        issues.append("Recheck the original comparison site, enable and operands. "
+                      "Citations or comparisons changed in the revision.")
+    if change.get("changed_claims"):
+        issues.append("Compare changed field values to the cited samples. "
+                      "Do not mix the original value with predictions.")
+    if change.get("status") == "inspect":
         issues.append("Review revised claims and any missing primary property or log references.")
     if out.get("registers", {}).get("status") == "inconclusive":
         issues.append("Inspect register source, module and address units. The mapping is unverified.")
@@ -198,16 +205,16 @@ def _locations(values, limit=8):
     return ", ".join("L" + str(n) for n in sorted({v for v in values if _line(v)})[:limit])
 
 
-def _checker(out):
+def _checker(out, *, reference="missing"):
     """Only return coordinates. Never send source, messages or a path as instructions."""
     report = out.get("final_checks") or {}
-    if (report.get("draft_reference") != "missing" or report.get("priority") != "specific"
+    if (report.get("draft_reference") != reference or report.get("priority") != "specific"
             or report.get("needs_refresh")
             or not report.get("sites")):
         return ""
     site = report["sites"][0]
     file, line = site.get("file"), site.get("line")
-    if not _line(line) or not isinstance(file, str):
+    if not _line(line) or not isinstance(file, str) or site.get("ambiguous_basename"):
         return ""
     name = file.replace("\\", "/").split("/")[-1]
     if not _CHECKER_NAME.fullmatch(name) or ".." in name:
@@ -289,6 +296,53 @@ def _gaps(result):
         yield "核对寄存器字段归属、基址和高低字偏移。同值读回不能确定字段。"
 
 
+def _protection(result):
+    """Identify cited locations, not draft content. Never endorse a proposed checker."""
+    refs = _locations(result.get("checker_anchors", {}).get("lines", []))
+    site = _checker(result, reference="exact")
+    if site:
+        return ("保留原稿有据的检查器位置、使能和比较条件，核对静态候选 " + site +
+                "，勿把静态位置当作执行证明。")
+    if refs:
+        return ("复核原答卷 " + refs + " 引用的检查器、比较条件和位置。"
+                "保留有据的比较，不要用另一个检查或仅读值替代。")
+    if (result.get("final_checks") or {}).get("draft_reference") == "exact":
+        return "保留原稿有据的检查器位置、使能和比较条件。"
+    return ""
+
+
+def _revision_warnings(change):
+    """An omission merits review. It does not establish a factual error."""
+    if change.get("missing_checker_count"):
+        refs = _locations(i.get("line") for i in change.get("missing_checkers", []))
+        yield "首稿 " + refs + " 的检查器位置或比较式有变化，核实后再采用修订。"
+    if change.get("lost_primary"):
+        yield "首稿主断言未识别到，请对照原文。"
+    if change.get("changed_claims"):
+        rows = _locations(i.get("log_line") for i in change["changed_claims"])
+        refs = _locations(i.get("line") for i in change["changed_claims"])
+        yield "修订稿 " + refs + " 有新增取值，请对照日志 " + rows + "，区分实测和预测。"
+    fields = change.get("guard", {}).get("missing_matches", [])
+    lost = _locations([i.get("line") for i in fields] + change.get("lost_references", []))
+    if lost:
+        yield "日志 " + lost + " 的引用或匹配字段可能遗漏，请对照首稿。"
+
+
+def _local_hints(result):
+    """Bound trusted templates produced locally by the answer auditor."""
+    for key, fallback in (
+        ("mapping_hint", "核对日志标签与实际 RTL 端口或内部信号的对应关系，勿直接替换。"),
+        ("packed_hint", "核实打包字段位宽与偏移后重算完整数值，分隔符不会补零。"),
+    ):
+        message = result.get(key)
+        if isinstance(message, str) and message.strip():
+            # Do not turn a truncated number or identifier into a new claim.
+            yield message.strip() if len(message) <= 120 else fallback
+
+
+SPARE_CALL = "优先复用已有证据。仅在预算允许且能改变结论时最多补查一次。"
+
+
 def feedback(result, *, remaining=None):
     """One bounded rewrite only for a contradiction, a concrete risk or a verifiable gap."""
     if remaining is not None and (type(remaining) is not int or not 0 <= remaining <= 10000):
@@ -296,6 +350,7 @@ def feedback(result, *, remaining=None):
     risk = _effect_hint(result)
     conflict = _conflict_hint(result) if result.get("conflicts") else ""
     parts = [tip for tip in (risk, conflict) if tip]
+    local = "".join(_local_hints(result))
     uncertain = result.get("window", {}).get("limited") or result.get("unclosed_fence")
     visibility = _visibility(result)
     if visibility and not uncertain:
@@ -304,7 +359,7 @@ def feedback(result, *, remaining=None):
             parts.append(visibility)
     if not uncertain and remaining != 0:
         parts.extend(_gaps(result))
-    if not parts:
+    if not parts and not local:
         return ""
     earlier = _locations(p.get("line") for p in result.get("first", {}).get("earlier", []))
     if earlier and not uncertain:
@@ -314,10 +369,10 @@ def feedback(result, *, remaining=None):
     if remaining == 0:
         budget = "查询预算已用完。只复用已有证据，不再调用工具。"
     else:
-        budget = "优先复用已有证据。仅在预算允许且能改变结论时最多补查一次。"
+        budget = SPARE_CALL
     return ("请一次提交完整中文修订稿。只改待核处，保留有据的根因、修复、验证方法和关键时刻。"
             "若原稿含断言，仍需给出完整可检验的断言。"
-            + "".join(parts[:4]) + retain + budget + "缺证据处标为未知。")
+            + "".join(parts[:4]) + local + _protection(result) + retain + budget + "缺证据处标为未知。")
 
 
 def stop_decision(result, retry, close_loop=False, *, remaining=None):
@@ -341,7 +396,11 @@ def stop_decision(result, retry, close_loop=False, *, remaining=None):
     risk = _effect_hint(result)
     if risk:
         warnings.append("并发断言风险仍未排除，暂缓采用该断言。" + risk)
-    if change.get("status") in ("inconclusive", "inspect") or change.get("guard", {}).get("limited"):
+    warnings.extend(_local_hints(result))
+    losses = list(_revision_warnings(change))
+    warnings.extend(losses)
+    if (change.get("status") == "inconclusive" or change.get("guard", {}).get("limited")
+            or (change.get("status") == "inspect" and not losses)):
         warnings.append("两稿比对不完整或证据、断言有变化，请对照首稿。")
     checker = result.get("final_checks") or {}
     if (checker.get("draft_reference") in ("missing", "ambiguous")

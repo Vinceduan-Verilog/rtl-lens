@@ -18,6 +18,8 @@ def _run():
     review.add_argument("--previous", help="Compare a revision with this saved first draft on the same evidence")
     review.add_argument("--checker-db", help="Search an existing trusted index for static checker candidates")
     review.add_argument("--remaining-calls", type=int, help="Remaining tool calls for this --close-loop review")
+    review.add_argument("--review-seconds", type=int,
+                        help="Soft time allowance for one --close-loop review, including the local audit")
     review.add_argument("--register-source", help="Local RTL file for checking register addresses (up to 256 KiB)")
     review.add_argument("--register-module", help="Select one module in --register-source")
     review.add_argument("--claude-stop", action="store_true", help="Read a Claude Code Stop event on stdin")
