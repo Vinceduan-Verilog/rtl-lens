@@ -91,6 +91,16 @@ def check(args, out, samples, rows, unit, *, project=None):
 def summarize(args, out):
     """Keep actionable caveats even when optional evidence details are reduced."""
     issues = []
+    if out.get("registers", {}).get("fields", {}).get("unchecked"):
+        issues.append("Verify base, offset and low/high words in the read decoder or checker. "
+                      "Equal read values cannot identify a field.")
+    if out.get("segments", {}).get("precompute", {}).get("missing"):
+        issues.append("Check segments.precompute for earlier calculations, load gates and fences.")
+    if out.get("handoffs", {}).get("check_lines"):
+        issues.append("Separate internal acceptance from bus handshakes. Check the assertion's own interface.")
+    witness = out.get("witness", {})
+    if witness.get("unchecked") or witness.get("conflicts"):
+        issues.append("Inspect witness. Distinguish trigger, evaluation and actual failure on sampled edges.")
     sem = out.get("semantics", {})
     if sem.get("binding") in ("different_text", "unverified"):
         issues.append("Draft differs from or cannot be linked to property_text. Recheck the actual SVA.")
@@ -147,7 +157,7 @@ def summarize(args, out):
     if out.get("assertion_scope", {}).get("status") == "risk":
         issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
     conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits",
-                              "consistency", "first", "registers", "revision", "readback")
+                              "consistency", "first", "registers", "revision", "readback", "witness")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")

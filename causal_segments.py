@@ -8,6 +8,7 @@ from collections import Counter
 import cdc_edges
 import chain_coverage
 import channel_review
+import precompute
 import reverse_transaction as rev
 from consumption_review import _CONFLICT, _SUPPORTED, _gates, _phases, _REPORT, _assertion
 
@@ -198,6 +199,10 @@ def review(rows, args, out, samples, *, references=None, contexts=None):
     # previous edge. Do not report active level alone as a transfer.
     launches, transfers = set(), {}
     targets = focus | seen | {anchor}
+    pipeline = precompute.review(probes, anchor, targets, seen)
+    if pipeline:
+        result["precompute"] = pipeline
+        stage("precompute", pipeline["lines"])
     for p in probes:
         if p.line not in targets or p.line not in valid:
             continue

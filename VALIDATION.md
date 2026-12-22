@@ -1,6 +1,17 @@
-# EdgeWeave 0.36.0 测试与复现
+# EdgeWeave 0.37.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="checks-037"></a>
+
+## 0.37.0 字段归属、内部握手、预计算和首报
+
+使用 `python -I -B -X utf8 selftest.py --all`。复查 [0.37 示例](GUIDE.md#review-037) 时，应在同一次调用内保留原始单位和物理行号。
+
+- `tests/test_reg37_fields.py` 对照直接读解码、动态切片、多种候选地址和同值读回。给同一输入加上地址重映射或条件覆盖时，不能再根据直接解码报告冲突。
+- `tests/test_edge_handoffs37.py` 区分内部传输、AW 和 W。让 W 单独反压、打断日志、插入复位或改变事务标签，确认不会推定两个接口归属相同。
+- `tests/test_precompute37.py` 验证提前计算、装载和生效的候选关系，包括宽值、同值和跨任务反例。候选仍需查 RTL 使能。
+- `tests/test_assertion_timing37.py` 以同一组样本对照触发、求值、首报。检查非重叠蕴含时删除一拍、插入异步取消、改换时钟或让同名信号出现在另一作用域，不能再据此断言该次尝试失败。完整 SVA 仍须在目标仿真器中执行。
 
 <a id="checks-036"></a>
 

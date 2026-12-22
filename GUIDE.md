@@ -1,10 +1,63 @@
-# EdgeWeave（沿迹）0.36.0 使用指南
+# EdgeWeave（沿迹）0.37.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-037"></a>
+
+### 0.37.0 从内部采样核对断言失败时刻
+
+同一个地址可能在内部接口被接纳，过几拍才出现在总线上。以下是虚构的六行采样。将其保存为 `edges.log`，保留末尾换行。
+
+```text
+ns=5 PIPE scope=m.src clock=k edge=posedge sample=pre cycle=1 next_step=8 step_q=2
+ns=10 PIPE scope=m.src clock=k edge=posedge sample=pre cycle=2 step_q=8 next_pos=32 pos_q=24
+ns=15 PIPE scope=m.src clock=k edge=posedge sample=pre cycle=3 pos_q=32 valid=1 ready=1 addr=32 take=1 ack=0
+ns=20 PIPE scope=m.src clock=k edge=posedge sample=pre cycle=4 take=0 ack=0
+ns=25 BUS scope=m.link clock=k edge=posedge sample=pre cycle=5 awvalid=1 awready=1 awaddr=32
+ns=30 APB scope=m.reg clock=p edge=posedge sample=pre valid=1 ready=1 write=0 addr=0x44 prdata=0
+```
+
+下面的答稿把总线握手时刻写成了断言失败时刻，还给一个读地址指定了字段名。将其保存为 `answer.md`，包括断言围栏。
+
+```text
+L3 内部接纳，L5 写地址握手。
+L6 APB 读 0x44，remaining 字段为 0。
+~~~sv
+assert property (@(posedge k) take |=> ack);
+~~~
+断言在 15 ns 触发，25 ns 评估失败。
+```
+
+把这两个文件放在工具目录，运行下面的命令复核全文。
+
+```bash
+python3 -I -B -X utf8 lens.py review-answer --capture edges.log answer.md
+```
+
+如果 MCP 服务已附加这份日志，也可以调用 `transaction_chain`，通过 `answer_review.draft` 提交同一份文本。
+
+```json
+{
+  "answer_review": {
+    "draft": "L3 内部接纳，L5 写地址握手。\nL6 APB 读 0x44，remaining 字段为 0。\n~~~sv\nassert property (@(posedge k) take |=> ack);\n~~~\n断言在 15 ns 触发，25 ns 评估失败。"
+  }
+}
+```
+
+| 输出 | 本例的核对结果 | 还要查什么 |
+|---|---|---|
+| `segments.precompute` | L1 的 `next_step=8` 在 L2 出现于 `step_q`，L2 的 `next_pos=32` 在 L3 出现于 `pos_q`。两条漏引的日志行在 `missing` 中 | 根据 `matches` 和 `unsigned_equalities` 回查组合表达式、初始化、装载、停顿及围栏。名称相似且数值相等只能提示可能的传递路径 |
+| `handoffs` | `internal` 指向 L3 的内部握手，`bus` 指向 L5 的 AW 握手 | 最多各列四条邻近观察。核实事务身份、内部使能和接口时钟。地址相同不能证明是同一事务，AW 也不能证明 W 已被接纳 |
+| `witness.items` | L3 在 15 ns 触发，`\|=>` 在 L4 的 20 ns 检查，`ack=0`。草稿写的 25 ns 得到 `wrong_failure_edge` | `conditional_failure_time` 是根据两态沿前采样得到的条件性结论。对照真实仿真器报告，确认复位、禁用条件及更早尝试 |
+| `registers.fields` | L6 确认 `0x44` 读回 0。没有解码源码，`remaining` 的归属仍是 `inconclusive` | 提供读解码模块，逐个检查基址、步长、字偏移、高低字和检查器。连续相同的读值无法确定字段名 |
+
+寄存器核对时，在 `answer_review` 加入 `"register_module": "csr_bank"`，或在 CLI 增加 `--register-source csr.sv --register-module csr_bank`。替换成实际文件和模块名，单个源文件上限 256 KiB。字段归属只直接核对简单、独立的 `always_comb case` 完整输入地址解码和唯一的直接赋值。动态索引只提供候选位段，不能确定分支是否生效。
+
+失败时刻核对只支持能绑定到唯一时钟和作用域的简单单时钟蕴含式。明确记录 `scope`、`clock`、`edge` 和 `sample=pre`。对 `|=>` 还需相邻且唯一的 `cycle` 计数，不能用下一行、沿后打印或总线时刻代替。每次最多详查八条失败时间陈述。证据缺失时查看 `unchecked`、`omitted` 和 `unknown`，按需拆分或补采。
 
 <a id="review-036"></a>
 

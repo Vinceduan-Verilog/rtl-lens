@@ -1,6 +1,6 @@
 """Check explicit name/address claims against bounded static declarations.
 
-No instance elaboration, bus decode inference, preprocessing or evaluation of HDL.
+No instance elaboration, preprocessing or evaluation of HDL.
 """
 import json
 import re
@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import assertion_context
 import assertion_declarations as decl
+import register_fields
 from assertion_semantics import _literal
 from lex_sv import tokenize
 from table_review import _tables
@@ -74,6 +75,8 @@ def _claims(draft):
         # A read value and a register address can occur on the very same line.
         context = False
         cursor = 0
+        event = re.search(r"\b(?:bytes|valid|ready|data|prdata|write|index)\s*=", line,
+                          re.I | re.ASCII)
         for m in _PAIR.finditer(line):
             name = m[2] or m[3] or m[4]
             prefix = line[cursor:m.start()]
@@ -89,6 +92,10 @@ def _claims(draft):
                 if m[6] or m[7]:
                     continue
             if m[7] and not (_ADDRESS_NAME.search(name) or context):
+                continue
+            if (event and not context and (m[5] or m[7])
+                    and re.search(r"\baddr\s*=", m[0], re.I | re.ASCII)):
+                # A monitor event like TRANSFER addr=... bytes=... is not an address alias.
                 continue
             # Do not guess the value of an expression, a range or a qualified name.
             left = line[max(0, m.start() - 4):m.start()].rstrip()
@@ -204,7 +211,7 @@ def _define(tokens, lines, facts, *, header=False):
             facts[name] = None
 
 
-def _scan(source, module):
+def _scan(source, module, decoder=None):
     if (not isinstance(source, str) or len(source) > decl.MAX_SOURCE
             or len(source.encode("utf8")) > decl.MAX_SOURCE):
         raise ValueError("Need one source within 256 KiB.")
@@ -249,6 +256,8 @@ def _scan(source, module):
             if tokens[start] in _PARAMS:
                 _define(tokens[start:i], lines[start:i], facts)
             start = i + 1
+    if decoder is not None:
+        decoder.append(register_fields.decode(tokens[a:b], lines[a:b], facts, _address))
     return facts, tokens[a]
 
 
@@ -280,7 +289,7 @@ def _related(facts, name):
     return items[:3]
 
 
-def _basis(project, module, source, mapping):
+def _basis(project, module, source, mapping, decoder):
     """Load the declarations once, including the unavailable-source outcome."""
     if mapping is not None:
         return _explicit(mapping), {"basis": "explicit"}
@@ -295,32 +304,37 @@ def _basis(project, module, source, mapping):
         else:
             meta["file_omitted"] = True
     try:
-        facts, meta["module"] = _scan(source, module)
+        facts, meta["module"] = _scan(source, module, decoder)
     except ValueError as exc:
         return None, dict(meta, reason=str(exc))
     return facts, dict(meta, basis="rtl")
 
 
-def for_drafts(*, project=None, module="", source=None, mapping=None):
+def for_drafts(*, project=None, module="", source=None, mapping=None, samples=()):
     """Request-local checker. Both submissions see the same address declarations."""
     if source is not None and mapping is not None:
         raise ValueError("Choose one address evidence source.")
     if not isinstance(module, str) or (module and not re.fullmatch(_NAME, module)):
         raise ValueError("Use one exact RTL module name.")
     basis = None
+    decoder = []
 
     def check(draft):
         nonlocal basis
-        if not (module or source is not None or mapping is not None):
-            return {}
         if not isinstance(draft, str) or len(draft) > 32768:
             raise ValueError("Expected up to 32768 characters from the answer draft.")
-        claims = list(_claims(draft))
-        if not claims:
+        supplied = module or source is not None or mapping is not None
+        claims = list(_claims(draft)) if supplied else []
+        fields = register_fields.claims(list(_prose(draft)), samples, _address)
+        if not claims and not fields:
             return {}
         if basis is None:
-            basis = _basis(project, module, source, mapping)
-        return _compare(claims, *basis)
+            basis = (_basis(project, module, source, mapping, decoder) if supplied else
+                     (None, {"reason": "Supply register_module or --register-source to check the read decode."}))
+        result = _compare(claims, *basis)
+        if fields:
+            register_fields.compare(result, fields, basis[0], decoder[0] if decoder else ({}, []))
+        return _trim(result)
 
     return check
 
@@ -379,11 +393,17 @@ def _compare(claims, facts, meta):
         result["status"] = "matched"
     if result["unchecked"]:
         result["reason"] = "Check unresolved names, address literals and parameter overrides."
-    for key in ("matches", "unresolved", "issues"):
-        while result[key] and len(json.dumps(result).encode()) > 3072:
+    return result
+
+
+def _trim(result):
+    fields = result.get("fields", {})
+    for section, key in ((result, "matches"), (fields, "matches"), (result, "unresolved"),
+                         (fields, "unresolved"), (result, "issues")):
+        while section.get(key) and len(json.dumps(result).encode()) > 3072:
             if key == "issues" and len(result[key]) == 1:
                 break
-            result[key].pop()
+            section[key].pop()
             if key == "issues":
                 result["omitted_issues"] += 1
     return result

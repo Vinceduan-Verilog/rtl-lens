@@ -10,6 +10,8 @@ import answer_consistency
 import answer_numbers
 import answer_review
 import assertion_candidates
+import assertion_witness
+import edge_handoffs
 import cdc_edges
 import revision_guard
 import assertion_scope
@@ -143,7 +145,7 @@ def _check_text(text):
         raise ValueError("Expected 1..32768 characters of final answer text.")
 
 
-def _inspect(text, samples, check_registers):
+def _inspect(text, samples, check_registers, unit=None, rows=None, args=None):
     _check_text(text)
     lines, properties, unclosed = _separate(text)
     claims, skipped, seen, table_refs = [], [], {}, set()
@@ -173,6 +175,14 @@ def _inspect(text, samples, check_registers):
                 n = issue.get("line")
                 index = positions[n-1] if type(n) is int and 0 < n <= len(positions) else None
                 claims.append(dict(issue, check=kind, line=index))
+    witness = assertion_witness.review(text, samples, unit, args=args, context=rows)
+    if witness:
+        found = witness["conflicts"]
+        totals["witness"] = dict(checked=witness["checked"], unchecked=witness["unchecked"],
+                                 conflicts=found)
+        conflicts += found
+        for issue in witness["issues"][:16-len(claims)]:
+            claims.append(dict(issue, check="witness"))
     registers = check_registers("\n".join(lines))
     if registers:
         found = len(registers["issues"]) + registers.get("omitted_issues", 0)
@@ -187,6 +197,8 @@ def _inspect(text, samples, check_registers):
                   partial=True, skipped_lines=skipped[:16], unclosed_fence=unclosed,
                   scope="Explicit numeric claims and candidate stages only. No proof of correctness. "
                         "Counts may overlap. Check the exact final text again after edits.")
+    if witness:
+        result["witness"] = witness
     if registers:
         result["registers"] = registers
     candidates = assertion_candidates.review(text)
@@ -227,7 +239,8 @@ def _difference(old, new, samples):
             additions.append(issue)
     lost = sorted(prior.keys() - current.keys())
     lost_primary = "primary" in before and "primary" not in after
-    limited = any(v.get("omitted_issues") or v["unclosed_fence"] or v["skipped_lines"]
+    limited = any(v.get("omitted_issues") or v.get("witness", {}).get("omitted")
+                  or v["unclosed_fence"] or v["skipped_lines"]
                   for v in (before, after))
     # Truncation can hide prior occurrences of an issue. Never promote such
     # differences to confirmed additions or silently treat deletion as repair.
@@ -251,9 +264,9 @@ def _difference(old, new, samples):
     return delta
 
 
-def compare_drafts(previous, current, samples, check_registers):
-    return _difference(_inspect(previous, samples, check_registers),
-                       _inspect(current, samples, check_registers), samples)
+def compare_drafts(previous, current, samples, check_registers, unit=None, rows=None, args=None):
+    return _difference(_inspect(previous, samples, check_registers, unit, rows),
+                       _inspect(current, samples, check_registers, unit, rows, args), samples)
 
 
 def audit(text, capture, *, previous=None, **options):
@@ -266,14 +279,20 @@ def audit(text, capture, *, previous=None, **options):
     live = answer_review.trusted(data)
     _, rows, page = data
     samples = list(live.values())
-    registers = register_review.for_drafts(**options)
-    current = _inspect(text, samples, registers)
+    registers = register_review.for_drafts(samples=samples, **options)
+    current = _inspect(text, samples, registers, page["time_unit"], rows)
     result, lines, seen, table_refs = current
     result["unverified_lines"] = sorted(seen.keys() - live.keys())[:32]
     result["window"] = dict(trusted=len(live), unit=page["time_unit"],
                             limited=bool(page.get("partial") or page["matched"] > len(live)))
     if previous is not None:
-        result["revision"] = _difference(_inspect(previous, samples, registers), current, samples)
+        result["revision"] = _difference(
+            _inspect(previous, samples, registers, page["time_unit"], rows), current, samples
+        )
+    if live and (seen or result.get("witness")):
+        handoffs = edge_handoffs.review(rows, samples, seen, result.get("witness"), seen)
+        if handoffs:
+            result["handoffs"] = handoffs
     if live and seen:
         first = first_anomaly.review(rows, samples, {}, draft="\n".join(lines),
                                      limited=result["window"]["limited"])
@@ -307,6 +326,24 @@ def _feedback(result):
     parts = []
     if result.get("registers", {}).get("status") == "contradicted":
         parts.append("核对寄存器名和地址，查解码常量，区分读值与地址。")
+    if result.get("registers", {}).get("fields", {}).get("unchecked"):
+        parts.append("核对寄存器字段归属。查实际读解码或检查器中的基址、偏移、高低字，"
+                     "勿凭连续相同读值推定字段。")
+    missing = _locations(result.get("segments", {}).get("precompute", {}).get("missing", []))
+    if missing:
+        parts.append("日志 " + missing + " 有前瞻计算候选。区分增量预计算、初始化、装载和当前输出，"
+                     "核实推进条件及围栏。相同数值不能证明传递。")
+    handoffs = result.get("handoffs", {})
+    edges = _locations(handoffs.get("check_lines", []))
+    if edges:
+        parts.append("对照日志 " + edges + "。分别核对内部消费和各总线通道握手，"
+                     "确认声明引用了正确的接口，内部断言不能直接套用总线接纳时间。")
+    witness = result.get("witness", {})
+    if witness.get("conflicts") or witness.get("unchecked"):
+        points = _locations(x.get("line") for x in witness.get("items", [])
+                            if x.get("status") != "conditional")
+        parts.append("核对答卷 " + points + " 的断言首报。按实际采样信号和时钟区分前件、"
+                     "求值及失败，不能由首个异常值直接推出。缺观测时仅说明条件和待验证项。")
     candidates = result.get("candidates", {})
     risky = [item["line"] for item in candidates.get("items", [])
              if item.get("scenario") == "concurrent_nonmember"]
@@ -375,6 +412,10 @@ def _hook(result, retry, close_loop=False):
         candidate = result.get("candidates", {})
         if candidate.get("unchecked", 0) > candidate.get("excluded", 0):
             warnings.append("Some candidate assertions remain unchecked.")
+        if (result.get("witness", {}).get("unchecked")
+                or result.get("registers", {}).get("fields", {}).get("unchecked")
+                or result.get("handoffs", {}).get("check_lines")):
+            warnings.append("Check field ownership, local sampling and assertion timing.")
         if result.get("primary", {}).get("assertion_scope", {}).get("status") in ("risk", "unknown"):
             warnings.append("Verify assertion gating against the active transaction.")
         if (any(result.get("segments", {}).get(k) for k in ("missing", "unexplained_waits"))
