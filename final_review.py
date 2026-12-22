@@ -188,7 +188,8 @@ def summarize(args, out):
         issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
     conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits",
                               "consistency", "first", "registers", "revision", "readback", "witness", "index_claims",
-                              "verification_plan", "revision_delta", "assertion_edge")
+                              "verification_plan", "revision_delta", "assertion_edge",
+                              "field_ownership", "revision_integrity")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")

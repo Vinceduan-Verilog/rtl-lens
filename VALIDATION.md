@@ -1,6 +1,15 @@
-# EdgeWeave 0.41.0 测试与复现
+# EdgeWeave 0.42.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.42.0 证据与修订回归
+
+在发布包根目录运行 `python3 -I -B -X utf8 selftest.py --all`，无需连接模型。以下为合成用例的覆盖范围。
+
+- `test_field_ownership42.py` 检查基址、成对地址、字段顺序，以及读回值恰好相同的反例。
+- `test_first_edge42.py` 比较前件时间、跨单位周期、采样后件和更早触发，排除稀疏采样和跨复位误判。
+- `test_revision_integrity42.py` 和 `test_workflow42.py` 检查修订时新增的错误换算、挪行、失去的握手、无索引时的复算及不同入口的一致性。
+- `test_event_table42.py` 验证尾窗压缩和按物理行合查，覆盖采样分组、裁剪与缺行。查询合并能否减少端到端调用仍需在实际客户端测试。
 
 ## 0.41.0 验证流程回归
 

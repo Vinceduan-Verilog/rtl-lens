@@ -288,14 +288,14 @@ def _bounded(out, maximum):
     for key in ("early_state", "cdc_identity", "index_claims", "examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
                 "assertion_scope", "chain", "registers", "revision", "candidates", "cdc_edges", "readback", "handoffs", "witness",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first",
-                "verification_plan", "revision_delta", "assertion_edge"):
+                "verification_plan", "revision_delta", "assertion_edge", "field_ownership", "revision_integrity"):
         if key not in out:
             continue
         part = out[key]
         out[key] = {name: part[name] for name in (
             "status", "checked", "unchecked", "matched", "partial", "counts", "comparison",
             "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
-            "period_check", "reason", "operator_matches", "unresolved", "healthy",
+            "period_check", "first_sampled", "period_arithmetic", "reason", "operator_matches", "unresolved", "healthy",
             "omitted_issues", "omitted", "unit", "trigger_time", "risks", "conflicts", "recommendation", "excluded",
             "check_lines", "conditional_healthy", "synthetic", "tried", "triggered", "total",
             "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
@@ -452,6 +452,8 @@ def review(capture, args, maximum=14500, *, project=None):
             followup = chain_followup.plan(samples, args, out, raw=rows)
             if followup:
                 out["followup"] = followup
+    review_checks.ownership(out, args.get("draft", ""), samples, project,
+                            args.get("register_module", args.get("module", "")))
     review_focus.indexed(out, project, args.get("draft", ""), samples,
                          args.get("register_module", args.get("module", "")))
     if "previous_draft" in args:

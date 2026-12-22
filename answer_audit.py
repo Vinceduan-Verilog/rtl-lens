@@ -292,7 +292,8 @@ def _difference(old, new, samples, previous, text):
     guard = revision_guard.compare(before, after, prior, current, samples)
     review = (lost_primary or lost or guard["missing_matches"] or guard["added_candidates"]
               or guard["removed_candidates"] or guard["limited"]
-              or after.get("revision_delta", {}).get("missing"))
+              or after.get("revision_delta", {}).get("missing")
+              or after.get("revision_integrity", {}).get("missing"))
     status = "inconclusive" if limited else (
         "contradicted" if additions else "inspect" if review else "compared"
     )
@@ -315,9 +316,11 @@ def compare_drafts(previous, current, samples, check_registers, unit=None, rows=
                    project=None, current_index=None):
     old = _inspect(previous, samples, check_registers, unit, rows)
     new = _inspect(current, samples, check_registers, unit, rows, args, previous)
+    context = args or {}
+    module = context.get("register_module", context.get("module", ""))
+    review_checks.ownership(old[0], previous, samples, project, module)
+    review_checks.ownership(new[0], current, samples, project, module)
     if project is not None:
-        context = args or {}
-        module = context.get("register_module", context.get("module", ""))
         review_focus.indexed(old[0], project, previous, samples, module)
         review_focus.record(new[0], current_index)
     delta = _difference(old, new, samples, previous, current)
@@ -349,8 +352,10 @@ def _indexed_checks(result, path, text, rows, samples, previous=None, old=None, 
                 if hint:
                     result["mapping_hint"] = hint
             answer_review.attach_checks(result, reader, text, rows)
+            review_checks.ownership(result, text, samples, reader, module)
             review_focus.indexed(result, reader, text, samples, module)
             if old:
+                review_checks.ownership(old[0], previous, samples, reader, module)
                 review_focus.indexed(old[0], reader, previous, samples, module)
         finally:
             reader.db.close()
@@ -403,6 +408,11 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
     if checker_db is not None:
         _indexed_checks(result, checker_db, text, rows if live else [], samples, previous, old,
                         options.get("module", ""))
+    if checker_db is None or result.get("final_checks", {}).get("status") == "unavailable":
+        if "field_ownership" not in result:
+            review_checks.ownership(result, text, samples)
+        if old and "field_ownership" not in old[0]:
+            review_checks.ownership(old[0], previous, samples)
     if old:
         result["revision"] = _difference(old, current, samples, previous, text)
         result["revision"]["edits"] = review_edits.changes(previous, text)

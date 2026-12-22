@@ -266,6 +266,20 @@ def _attempts(block, records, args, context, resets, ambiguous):
     return total, barriers
 
 
+_LOCAL_ATTEMPT = re.compile(
+    r"(?:仅限|只看|针对|限于|就|对于|仅对|从)\s*(?:日志\s*)?L[0-9]+"
+    r"|(?:这个|该|当前|目标|本|这|选中|指定)(?:次|笔|个)?(?:的)?(?:尝试|触发|传输|请求|事务|交易|命令|任务)"
+    r"|(?:这|本|该)一?笔|第\s*[0-9一二三四五六七八九十]+\s*笔"
+    r"|\b(?:(?:this|target|selected|current) (?:attempt|transaction|transfer)|for L[0-9]+)\b",
+    re.I | re.A,
+)
+
+
+def _global_first(sentence):
+    return (re.search(r"首(?:次|个|报)|最早|\bfirst\b", sentence, re.I | re.A)
+            and not _LOCAL_ATTEMPT.search(sentence))
+
+
 def _assess(item, attempts, barriers, anchor, tick, first):
     if first:
         # "First after reset" is relative to the current epoch. An observation
@@ -394,7 +408,7 @@ def review(draft, samples, unit=None, args=None, context=None):
         if attempts is None:
             item["reason"] = "Verify the exact clock, polarity, scope, inputs and property."
             continue
-        first = bool(re.search(r"首(?:次|个|报)|最早|\bfirst\b", sentence, re.I))
+        first = bool(_global_first(sentence))
         _assess(item, *attempts, anchor, claim, first)
         if item["status"] == "contradicted":
             issues.append(dict(item))

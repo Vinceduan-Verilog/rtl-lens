@@ -1,12 +1,16 @@
 """Integrate bounded plan, timing and revision checks into both review paths."""
 
 import assertion_edge
+import field_ownership
+import revision_integrity
 import revision_delta
 import verification_plan
 from table_review import _unsigned
 
 
 ENGINES = {
+    "field_ownership": field_ownership,
+    "revision_integrity": revision_integrity,
     "revision_delta": revision_delta,
     "assertion_edge": assertion_edge,
     "verification_plan": verification_plan,
@@ -52,19 +56,26 @@ def _store(out, name, report):
         out["omitted_issues"] = out["conflicts"] - len(out["issues"])
 
 
+def ownership(out, text, samples, reader=None, module=""):
+    _store(out, "field_ownership", field_ownership.review(
+        text, samples, reader=reader, module=module))
+
+
 def attach(out, text, samples, unit, rows, args=None, previous=None):
     params = args or {}
     _store(out, "verification_plan", verification_plan.review(text, params.get("verification_plan")))
-    if not text:
-        return
     _store(out, "assertion_edge", assertion_edge.review(
         text, samples, unit, params, rows, witness=out.get("witness", {})))
+    if not text:
+        return
+    _store(out, "revision_integrity", revision_integrity.review(text, samples, previous))
     _store(out, "revision_delta", revision_delta.review(text, samples, previous))
 
 
 def incomplete(out):
     return any(out.get(k, {}).get("limited") or out.get(k, {}).get("omitted")
-               or out.get(k, {}).get("omitted_issues") for k in ENGINES)
+               or out.get(k, {}).get("omitted_issues") or out.get(k, {}).get("omitted_missing")
+               for k in ENGINES)
 
 
 def tips(out, soft=True):

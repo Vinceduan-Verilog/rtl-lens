@@ -1,10 +1,27 @@
-# EdgeWeave（沿迹）0.41.0 使用指南
+# EdgeWeave（沿迹）0.42.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-042"></a>
+
+### 0.42.0 从原始采样追到检查沿
+
+配套更新 [Skill](skills/rtl-lens/SKILL.md) 与服务。遇到验证失败，先用 `debug_start` 查对应任务和检查器。无映射的文本日志可直接调用 `trace_events`，下面三行分别是独立调用的参数。最后一行用于 `transaction_chain`。
+
+```jsonl
+{"compact":true}
+{"lines":[8,11,27]}
+{"answer_review":{"register_module":"regs","draft":"base=0x200，base+16/+20 对应 0x208/0x20c。"}}
+```
+
+- 第一次读尾窗，省略 limit 最多取 192 行，仍受响应字节上限约束。带 group 的行将 `shared[group]` 与 text 合读，共同项在返回组内逐行相同。检查 scope、采样相位和时钟，不能跨缺行推断相邻周期。第二次按物理行号合查至多 48 行。missing_lines 表示窗口中未找到，omitted_lines 表示命中但响应放不下。对没有绝对行号的字节尾窗、JSONL、已映射日志或 VCD，改用常规查询。
+- 示例里十进制偏移 16 和 20 应对应 0x210 和 0x214。查看 `field_ownership`。同一行的明确基址可直接复算。需要依据源码时，指定译码模块、完整字段名和地址。遇到条件常量、不唯一译码或只有两个相同的读值，不能据此认定字段归属。
+- 交卷前把主断言和实际证据一起交给 answer_review。对支持的单时钟表达式，`assertion_edge.first_sampled` 表示已回放的采样中最早可证的条件性失败。它不保证覆盖仿真起点。只有前件时间和明确周期时只能推算检查时刻。跨复位、缺失采样、复杂 SVA 或实际模拟器报错仍需原始记录。
+- `revision_integrity` 检查明确的十六进制与十进制等式。带 previous_draft 时比较已引用的单接口沿前握手和相邻同域数值变化。遗漏提示用于逐行回查，不能替代事务身份判断。无日志时给出能推翻当前推测的实验，不应声称已验证。
 
 <a id="review-041"></a>
 

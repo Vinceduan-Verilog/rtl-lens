@@ -103,4 +103,4 @@ def prompt(result):
     refs = [str(i) for i in plan.get("check_lines", [])[:8] if type(i) is int and 0 < i <= 32768]
     focus = ("优先核实原答卷第 " + "、".join(refs) + " 行。") if refs else ""
     return (focus + "在首稿上逐处改，缺证据只在对应段落补一句。保留其余已核实的原句、"
-            "表格行、数组下标和完整断言，不重排全文。只提交一次完整中文答卷，不输出补丁。")
+            "表格行、数组下标和完整断言，不重排全文。核对新增的换算，保留握手和前后态。只提交一次完整中文答卷，不输出补丁。")

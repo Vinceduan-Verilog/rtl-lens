@@ -8,6 +8,10 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.42.0
+
+The [verification skill](skills/rtl-lens/SKILL.md) groups log reads and checks the path from a sampled transaction to the enabled checker. Review register ownership against explicit offsets or unambiguous decode sites. Distinguish the earliest sampled failing attempt from a predicted evaluation time. Compare edits for new conversion errors and dropped transfer evidence. Update the skill together with the server. [Examples and limits (Chinese)](GUIDE.md#review-042)
+
 ## Version 0.41.0
 
 The [verification skill](skills/rtl-lens/SKILL.md) starts from a symptom, checks the actual consumer and checker, and asks for a falsifiable test. Install the matching skill in the project's `.claude/skills/rtl-lens/` directory and invoke `/rtl-lens` with the symptom. Review can now recompute aligned full-width write plans for independent dense frames, distinguish a trigger from an assertion check, and compare edited numeric claims against sampled evidence. These checks are conditional and do not run a simulator. [Worked example](GUIDE.md#review-041)
