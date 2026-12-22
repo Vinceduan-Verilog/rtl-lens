@@ -1,5 +1,7 @@
 # EdgeWeave · 沿迹
 
+> 本分支用 0.42.1 标识未发布的断言参考式修复。[使用指南](GUIDE.md) 说明了局部 wire 的支持范围。已发布的 [v0.42.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.42.0) 保持不变。
+
 **在 Claude Code 里读大型 Verilog / SystemVerilog 工程，沿实例追信号，查看 UVM 连接。**
 
 [English](README.en.md) · [使用指南与全部工具](GUIDE.md) · [性能测试与复现](VALIDATION.md) · [示例工程](example/)

@@ -1,4 +1,4 @@
-# EdgeWeave（沿迹）0.42.0 使用指南
+# EdgeWeave（沿迹）使用指南 · 0.42.1 开发分支
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 

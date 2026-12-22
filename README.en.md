@@ -1,5 +1,7 @@
 # EdgeWeave
 
+> This development branch uses 0.42.1 for the unreleased local assertion wire checks. See [v0.42.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.42.0) for the tested release.
+
 **Trace signals across Verilog and SystemVerilog instances, inspect UVM connections, and navigate generated RTL from Claude Code.**
 
 [中文](README.md) · [Example design](example/) · [Detailed guide in Chinese](GUIDE.md) · [Benchmark methodology in Chinese](VALIDATION.md)
