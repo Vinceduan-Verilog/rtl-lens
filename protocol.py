@@ -516,7 +516,7 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.37.0"}
+INFO = {"name": "rtl-lens", "version": "0.38.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "EdgeWeave (rtl-lens). Check freshness and coverage. Start with debug_start using the original symptom, "
@@ -535,7 +535,8 @@ DEBUG_INSTRUCTIONS = (
     "Test first={field,expected} for a constant expectation. Omit start or include task launch, "
     "not just the anchor. Verify first.earlier candidates. Check register names and addresses "
     "using register_module for the RTL decoder. Test a legal concurrent non-owner completion "
-    "against the protected update. Review all candidates including inline alternatives. "
+    "against the protected update. If legal, check the state effect on the right edge, not membership alone. "
+    "Review all candidates including inline alternatives. "
     "Use call_budget to reserve a final verification. Reuse verified facts and only query gaps. "
     "Compare segments.cdc_edges pre/post by log line. Never infer an NBA from the next sample. "
     "On revision send previous_draft and draft together. Check revision.guard and recommendation. "
@@ -550,7 +551,7 @@ DEBUG_INSTRUCTIONS = (
     "For capture_review.sampled_cdc cite the write, visible-but-blocked samples and acceptance "
     "with clock and time. Check source trigger, post-edge state and downstream consumer separately. "
     "Resolve numeric_diff by checking differing bits. An unequal number is not a base conversion. "
-    "Read final_checks guard lines before naming the first testbench stop. "
+    "Use final_checks to connect caller, enable, comparison and failure site. Cite observed and inferred stops separately. "
     "Check the failing test and assignment guards. Compare offered, accepted and stored values at the first divergence. Cite file and line, separate runtime hypotheses "
     "from source evidence and give a distinguishing check. Optional prompts: diagnose, connectivity, uvm_connections. "
     "Check snippet.width_hint against live bits and the declared range. debug_checkpoint is advisory. "

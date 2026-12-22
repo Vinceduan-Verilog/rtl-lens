@@ -34,9 +34,18 @@ _LABEL = re.compile(
 )
 
 
+def rejected_label(text):
+    """Only a local rejection, not a discussion of a previously rejected alternative."""
+    return bool(re.search(
+        r"(?:不推荐(?:使用|的断言)?|不建议(?:使用|采用)|原断言错误(?:[，, ]*应删除)?"
+        r"|弃用的断言|do not recommend|deprecated assertion)[ \t*]*[:：]?[ \t*]*$",
+        text, re.I,
+    ))
+
+
 def _negative_header(pending):
     header = next((s.strip() for s in reversed(pending) if s.strip()), "")
-    return bool(_EXAMPLE.search(header) and (
+    return rejected_label(header) or bool(_EXAMPLE.search(header) and (
         header.endswith((":", "：")) or header.startswith("#") or _EXAMPLE.fullmatch(header)
     ))
 
@@ -82,7 +91,7 @@ def _sections(draft):
             for match in _INLINE.finditer(line):
                 prefix = line[pos:match.start()]
                 yield n, prefix, "", False
-                skip = _NEGATIVE if _EXAMPLE.search(prefix) or negative else ""
+                skip = _NEGATIVE if _EXAMPLE.search(prefix) or rejected_label(prefix) or negative else ""
                 yield n, match[2], skip, False
                 negative = False
                 pos = match.end()
@@ -224,6 +233,8 @@ def _inspect(line, text, reason, args, reference, samples, prepared):
     if examples["status"] == "candidate":
         item.update(synthetic=True, status="risk",
                     scenario=examples["examples"][0]["kind"])
+        if "effect" in examples and item["healthy"] != "unknown":
+            item["effect"] = examples["effect"]
     if item["healthy"] == "violated":
         item["status"] = "counterexample"
     if report["inputs"]["status"] == "unknown":

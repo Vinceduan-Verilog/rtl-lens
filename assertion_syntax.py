@@ -23,7 +23,9 @@ _DIAGNOSTIC = re.compile(
 
 def expression(text):
     """Remove an optional literal report, never another clock or implication."""
-    if re.match(r"\s*(?:[a-zA-Z_]\w*\s*:\s*)?assert\s+property\b", text):
+    # parse() still requires the named binding to match the local property.
+    if re.match(r"\s*(?:(?:[a-zA-Z_]\w*\s*:\s*)?assert\s+property\b"
+                r"|property\s+[a-zA-Z_]\w*\s*;)", text):
         return _DIAGNOSTIC.sub(");", text)
     return text
 

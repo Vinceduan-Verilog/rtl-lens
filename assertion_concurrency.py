@@ -8,12 +8,15 @@ import re
 from assertion_declarations import ModuleFacts
 import assertion_inputs
 import assertion_semantics as sem
+import assertion_syntax
 
 
 _ACTIVE = {"active", "busy", "pending", "running", "inflight", "occupied"}
-_EVENT = {"fire", "done", "complete", "completed", "completion", "retire",
-          "response", "accepted", "received", "finish", "finished"}
+_EVENT = {"fire", "done", "complete", "completed", "completion", "retire", "retired",
+          "response", "accept", "accepted", "consumed", "received", "finish", "finished"}
 _MEMBERS = {"member", "members", "owners", "participants", "membership"}
+_QUALIFIED = _MEMBERS | {"owner", "owned", "exclusive", "ownership"}
+_NON_GATES = {"id", "bits", "tag", "count", "cnt", "addr", "data", "code", "not"}
 
 
 def _canonical(name):
@@ -45,11 +48,20 @@ def _membership(term):
         return mask, index
 
 
-def _roles(guards, scope, index):
+def _qualified(node, index):
+    """A separate owner guard may already exclude unrelated completions."""
+    if node[0] == "name":
+        return node[1] != index and bool(set(_canonical(node[1]).split("_")) & _QUALIFIED)
+    return any(_qualified(child, index) for child in node[1:] if isinstance(child, tuple))
+
+
+def _roles(guards, scope, index, shapes):
     """Require distinct activity and completion cues before proposing a test."""
     active, events, valid, ready = set(), set(), set(), set()
     busy_maps = set()
     for term in guards:
+        if _qualified(term, index):
+            return None
         atom = _positive(term)
         if atom[0] == "bit":
             if atom[2] != ("name", index) or atom[1][0] != "name":
@@ -64,8 +76,9 @@ def _roles(guards, scope, index):
         name = atom[1]
         key = _canonical(name)
         words = set(re.findall("[a-z]+", key))
-        if words & (_MEMBERS | {"owned"}):
-            return None
+        if (name == index or words & _NON_GATES or
+                shapes.get(name, (1, False, None)) != (1, False, None)):
+            continue
         handshake = re.fullmatch(r"(.*?)(valid|ready)(?:_[io])?", key)
         if handshake:
             signals = valid if handshake[2] == "valid" else ready
@@ -212,7 +225,7 @@ def probe(text, guards, checks, disable, trial, healthy, scope, declarations):
         mask, index = selection
         if isinstance(declarations, ModuleFacts) and mask not in declarations:
             return None
-        busy_maps = _roles(guards, scope, index)
+        busy_maps = _roles(guards, scope, index, trial.shapes)
         if busy_maps is None:
             return None
         pre, assumed = _pre(trial, guards, disable, healthy, scope)
@@ -247,3 +260,73 @@ def probe(text, guards, checks, disable, trial, healthy, scope, declarations):
             return pair
     except ValueError:
         return None
+
+
+def _effect_trials(pair, parsed):
+    """Freeze the nonmember input. Vary only an abstract post-update bit.
+
+    The names of the actual protected register and its other writers cannot
+    be inferred from a membership test. Use a private key outside the SV name
+    space so no RTL value can be overwritten or mistaken for a measured bit.
+    """
+    disable, trigger, op, check = parsed
+    selected = _positive(check)
+    symbol = object()
+    stable = ("$stable", ("name", symbol))
+    nonmember = ("&&", trigger, ("not", selected))
+    _, pre, _ = sem._frames(pair["sample"])
+    pre[symbol] = sem._Word(1, False, 0)
+    results = {}
+    for change, label in enumerate(("hold", "change")):
+        # Include the same reset values at both sampled edges. As in healthy
+        # replay, cancellation between the two samples is outside this model.
+        after = dict(pre)
+        after[symbol] = sem._Word(1, False, change)
+        replay = sem._Replay([{}, pre, after])
+        original = sem._attempt(replay, disable, trigger, op, check)
+        alternative = sem._attempt(replay, disable, nonmember, "|=>", stable)
+        if (replay.notes or original != "violated"
+                or alternative != ("violated" if change else "satisfied")):
+            return None
+        results[label] = dict(original=original, stability=alternative)
+    return results
+
+
+def effect(text, examples, scope):
+    """Show why changing a later state update alone cannot repair this check."""
+    if (examples.get("scenario") != "concurrent_nonmember"
+            or scope.get("clock") == "mismatch"
+            or scope.get("gate") not in ("guarded", "unverified")
+            or scope.get("reset") not in ("present", "guarded", "implicit")):
+        return None
+    pair = examples["examples"][0]
+    try:
+        parsed = assertion_syntax.parse(text)
+        member = _membership(parsed[3])
+        if not member or parsed[2] != "|->":
+            return None
+        trials = _effect_trials(pair, parsed)
+    except ValueError:
+        return None
+    if not trials:
+        return None
+    mask, index = member
+    return dict(
+        kind="membership_only", mask=mask, index=index,
+        check=f"{mask}[{index}]", legality="unverified", synthetic=True,
+        returning_index=pair["index"], other_member=pair["other_member"],
+        trials=trials,
+        action="If unrelated completion is legal, keep the accepted nonmember input "
+               "fixed. The original fails for both next states. Bind |=> $stable(state) "
+               "to the protected register only after excluding competing updates, "
+               "reset and owner changes. The trial bit is abstract.",
+    )
+
+
+def advice(effect):
+    """Fixed feedback for Stop. Never copy identifiers or evidence into a prompt."""
+    if not effect or effect.get("kind") != "membership_only":
+        return ""
+    return ("合成非成员接纳时，原断言只查成员资格，保持或误改后续状态都会报错。若允许独立完成并发，请替换该断言。"
+            "用非成员接纳作前件，排除复位、换主和其他合法写入后，用 |=> $stable(受保护寄存器) "
+            "核对下一沿。确认修复后同一激励通过。")

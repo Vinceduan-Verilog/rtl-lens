@@ -74,14 +74,7 @@ class CallBudget:
         repeated = self._repeat(name, args, result)
         stage = self._milestone()
         if stage > self._stage:
-            if stage == 3:
-                advice = ("Hard limit reached. " if self.hard else "Suggested budget used. ") + (
-                    "Answer from verified evidence now and mark unresolved claims."
-                )
-            elif stage == 2:
-                advice = "Finish now. Keep verified claims and fix only confirmed errors."
-            else:
-                advice = "Draft now. Reserve calls for one decisive missing fact and a final check."
+            advice = self._advice(stage, name, args, result)
         elif repeated and result.get("isError"):
             advice = "Repeated failed request. Fix the arguments or state what remains unknown."
         elif repeated:
@@ -97,6 +90,27 @@ class CallBudget:
             "repeats": self.repeats,
             "advice": advice,
         }
+
+    def _advice(self, stage, name, args, result):
+        """Use spare space at the same milestones. Never relay source or draft text."""
+        if stage == 3:
+            limit = "Hard limit reached. " if self.hard else "Suggested budget used. "
+            return limit + "Use existing evidence only, including on revision. Mark unresolved claims."
+        review = name == "transaction_chain" and isinstance(args, dict) and "answer_review" in args
+        if result.get("isError"):
+            if stage == 2:
+                return "Finish from verified results. This call failed. Leave unverified claims open."
+            if review:
+                return "Retry only a decisive check. Use answer_review alone with a shorter draft."
+            return "This call failed. Correct only the failed arguments if decisive. Avoid broad retries."
+        submission = result.get("submission")
+        if review and isinstance(submission, dict):
+            if submission.get("conflicts"):
+                return "Fix cited conflicts from existing evidence. Keep verified claims. Avoid another full review."
+            return "Apply the review actions now. Keep unverified points open. Avoid repeating the full draft."
+        if stage == 2:
+            return "Finish now. Reuse evidence for revisions. Separate observed facts from open questions."
+        return "Draft now. Reserve one lookup for a decisive gap and one check. Reuse verified evidence."
 
     def sent(self):
         stage = self._milestone()

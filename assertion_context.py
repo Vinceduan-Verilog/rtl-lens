@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+import assertion_concurrency
 import assertion_declarations
 import assertion_examples
 import assertion_inputs
@@ -96,4 +97,10 @@ def inspect(reader, args, text, *, samples=(), prepared=None):
         examples = assertion_examples.review(text, sample if not info["assumptions"] else None,
                                              scanned, scope=args.get("scope"))
     scope = assertion_scope.review(text, args, samples=samples, scanned=scanned)
+    expected_clock = bool({"clock", "edge"}.intersection(args.get("scope", {})))
+    if (result["healthy"] != "unknown" and (not module or code)
+            and not (scope.get("clock") == "implicit" and expected_clock)):
+        effect = assertion_concurrency.effect(text, examples, scope)
+        if effect:
+            examples["effect"] = effect
     return dict(inputs=info, semantics=result, examples=examples, assertion_scope=scope)

@@ -21,6 +21,7 @@ import chain_coverage
 import draft_bits
 import draft_numbers
 import evidence
+import final_review
 import first_anomaly
 import register_review
 import table_review
@@ -53,19 +54,25 @@ def _separate(text):
     """Never read examples in code fences as prose, even across review chunks."""
     lines, properties, pending = [], [], []
     mark = None
+    label = ""
+    rejected = False
     example = False
     for n, line in enumerate(text.splitlines(), 1):
+        if not mark and line.strip() and not _FENCE.match(line) and not line.lstrip().startswith(">"):
+            label = line
         if mark:
             if line.strip().startswith(mark) and not line.strip().strip(mark[0]):
                 body = "\n".join(pending)
-                if start and not example and ("|->" in body or "|=>" in body):
+                if start and not example and not rejected and ("|->" in body or "|=>" in body):
                     properties.append((start, _primary(body)))
                 mark = None
+                label = ""
             else:
                 pending.append(line)
             lines.append("")
         elif (fence := _FENCE.match(line)):
             mark = fence[1]
+            rejected = assertion_candidates._negative_header([label])
             start = n + 1 if fence[2].strip().lower() in ("", "sv", "sva", "systemverilog", "verilog") else None
             pending = []
             lines.append("")
@@ -269,7 +276,32 @@ def compare_drafts(previous, current, samples, check_registers, unit=None, rows=
                        _inspect(current, samples, check_registers, unit, rows, args), samples)
 
 
-def audit(text, capture, *, previous=None, **options):
+def _indexed_checks(result, path, text, rows):
+    """Optional, operator-selected index. An unavailable index must not hide numeric conflicts."""
+    import sqlite3
+    import time
+    from navigate import Reader
+
+    try:
+        try:
+            reader = Reader(path)
+        except TypeError as exc:
+            raise ValueError("Malformed checker index metadata.") from exc
+        try:
+            deadline = time.monotonic() + 2
+            reader.db.execute("PRAGMA busy_timeout=300")
+            reader.db.set_progress_handler(lambda: int(time.monotonic() > deadline), 5000)
+            reader.db.execute("BEGIN")
+            reader.check_ready()
+            answer_review.attach_checks(result, reader, text, rows)
+        finally:
+            reader.db.close()
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        result["final_checks"] = {"status": "unavailable", "sites": [],
+                                  "reason": "Check index readiness and source freshness."}
+
+
+def audit(text, capture, *, previous=None, checker_db=None, **options):
     _check_text(text)
     if capture.summary()["format"] not in ("log", "jsonl"):
         raise ValueError("Choose a text or JSONL capture.")
@@ -310,100 +342,21 @@ def audit(text, capture, *, previous=None, **options):
         route = causal_segments.review(rows, {}, {}, samples, references=refs, contexts=seen)
         if route:
             result["segments"] = route
+    if checker_db is not None:
+        _indexed_checks(result, checker_db, text, rows if live else [])
     if not capture.fresh():
         raise ValueError("The capture changed during review.")
     return result
 
 
-def _locations(values):
-    return ", ".join("L" + str(n) for n in sorted({
-        i for i in values if type(i) is int and 0 < i <= 9007199254740991
-    })[:8])
+def _feedback(result, *, remaining=None):
+    return final_review.feedback(result, remaining=remaining)
 
 
-def _feedback(result):
-    """Use fixed instructions and validated coordinates. Do not interpolate capture text."""
-    parts = []
-    if result.get("registers", {}).get("status") == "contradicted":
-        parts.append("核对寄存器名和地址，查解码常量，区分读值与地址。")
-    if result.get("registers", {}).get("fields", {}).get("unchecked"):
-        parts.append("核对寄存器字段归属。查实际读解码或检查器中的基址、偏移、高低字，"
-                     "勿凭连续相同读值推定字段。")
-    missing = _locations(result.get("segments", {}).get("precompute", {}).get("missing", []))
-    if missing:
-        parts.append("日志 " + missing + " 有前瞻计算候选。区分增量预计算、初始化、装载和当前输出，"
-                     "核实推进条件及围栏。相同数值不能证明传递。")
-    handoffs = result.get("handoffs", {})
-    edges = _locations(handoffs.get("check_lines", []))
-    if edges:
-        parts.append("对照日志 " + edges + "。分别核对内部消费和各总线通道握手，"
-                     "确认声明引用了正确的接口，内部断言不能直接套用总线接纳时间。")
-    witness = result.get("witness", {})
-    if witness.get("conflicts") or witness.get("unchecked"):
-        points = _locations(x.get("line") for x in witness.get("items", [])
-                            if x.get("status") != "conditional")
-        parts.append("核对答卷 " + points + " 的断言首报。按实际采样信号和时钟区分前件、"
-                     "求值及失败，不能由首个异常值直接推出。缺观测时仅说明条件和待验证项。")
-    candidates = result.get("candidates", {})
-    risky = [item["line"] for item in candidates.get("items", [])
-             if item.get("scenario") == "concurrent_nonmember"]
-    if risky:
-        parts.append("答卷 " + _locations(risky) + " 含并发候选反例。核对正文和行内备选断言，"
-                     "删除不成立的替代式或注明适用条件。合成反例仍需确认合法性。")
-    elif result.get("primary", {}).get("concurrency"):
-        parts.append("验证并发非成员合法完成的可能性。检查受保护状态是否保持，避免要求所有完成者都属于当前任务。")
-    if result["conflicts"]:
-        where = _locations(i.get("line") for i in result["issues"])
-        parts.append("答卷中存在待核对的数值矛盾" + ("，答卷行 " + where if where else "") + "。")
-        for check, msg in (
-            ("cdc_edges", "核对同步器沿前值。沿后更新必须有独立证据，不能用下一沿倒推。"),
-            ("readback", "日志中有读数据。逐笔核对握手和实读字段，避免笼统否认。"),
-        ):
-            cited = _locations(n for i in result["issues"] if i.get("check") == check
-                               for n in i.get("log_lines", []))
-            if cited:
-                parts.append("日志 " + cited + " " + msg)
-        fields = [i for i in result["issues"] if i.get("kind") == "field"]
-        refs = _locations(n for i in fields for n in i.get("log_lines", []))
-        if fields:
-            parts.append("回看日志 " + refs + "。按完整位宽逐字段抄核，十六进制分隔符不会补零。")
-    visible = result.get("segments", {}).get("visibility", {})
-    if visible.get("gaps"):
-        waits = _locations(n for w in visible.get("waits", []) for n in (w["line"], w.get("through")))
-        accept = _locations([visible.get("accept", {}).get("line")])
-        if waits and accept:
-            parts.append("核实候选跨域路径。日志 " + waits + " 的读口数据值、阻塞条件和日志 "
-                         + accept + " 的接纳条件应分别交代。区分可见、有效和真正消费，核实归属。")
-    first = result.get("first", {})
-    earlier = _locations(p.get("line") for p in first.get("earlier", []))
-    if earlier:
-        parts.append("日志 " + earlier + " 已有同值候选。核对是否同一任务、哪个字段确实异常，"
-                     "区分首次观测、首次传播和实际报错。同值本身不能证明异常。")
-    if not parts:
-        return ""
-    anchors = _locations(result.get("anchors", {}).get("lines", []))
-    if anchors:
-        parts.append("日志 " + anchors + " 有与原稿相符的赋值。保留已核对的字段，因果关系仍需独立确认。")
-    return ("请仅做一次证据复核，再用中文重新提交完整、独立可读的最终答卷。"
-            "保留有据的根因、修复、验证方法和完整断言。只改待核处，保留已核实的行号、数值、接纳条件和最终检查点。"
-            + "".join(parts) + "优先复用已读证据，必要时只补查缺行。不要重走全链或补写未经观测的细节。")
-
-
-def _hook(result, retry, close_loop=False):
-    # Never feed an untrusted quote, signal name, or model-authored string back
-    # into Claude as a hook instruction. Evidence gaps require explicit opt-in.
-    if close_loop:
-        change = result.get("revision", {})
-        if not retry and change.get("introduced"):
-            where = _locations(item.get("line") for item in change["new_issues"])
-            return {"systemMessage": "EdgeWeave: 修订后出现新增冲突，暂缓采用修订。保留原稿有据结论，复核答卷行 " + where + "。"}
-        feedback = _feedback(result)
-        if feedback and retry:
-            return dict(decision="block", reason=feedback)
-        if change.get("status") in ("inconclusive", "inspect") or change.get("guard", {}).get("limited"):
-            return {"systemMessage": "EdgeWeave: 两稿比对不完整或原有证据、候选断言有变化，请对照首稿复核。"}
-        if feedback:
-            return {"systemMessage": "EdgeWeave: 复核后仍有待查证据，请检查最终答卷。"}
+def _hook(result, retry, close_loop=False, *, remaining=None):
+    decision = final_review.stop_decision(result, retry, close_loop, remaining=remaining)
+    if decision is not None:
+        return decision
     if not result["conflicts"]:
         warnings = []
         if (result["skipped_lines"] or result["unclosed_fence"] or result["window"]["limited"]
@@ -447,6 +400,9 @@ def main(args):
         raise ValueError("Use --close-loop with --claude-stop alone.")
     if args.retry and not args.claude_stop:
         raise ValueError("--retry requires --claude-stop.")
+    remaining = getattr(args, "remaining_calls", None)
+    if remaining is not None and (not args.close_loop or not 0 <= remaining <= 10000):
+        raise ValueError("Use --remaining-calls 0..10000 with --claude-stop --close-loop.")
     if args.claude_stop and args.answer != "-":
         raise ValueError("--claude-stop reads only stdin.")
     try:
@@ -468,7 +424,7 @@ def main(args):
             text = event.get("last_assistant_message")
         if str(args.capture).lower().endswith(".fsdb"):
             raise ValueError("Expected a text or JSONL capture.")
-        options = {}
+        options = {"checker_db": getattr(args, "checker_db", None)}
         if args.register_module and not args.register_source:
             raise ValueError("--register-module requires --register-source.")
         if args.register_source:
@@ -479,7 +435,11 @@ def main(args):
         result = audit(text, evidence.Source(args.capture), **options)
         if args.claude_stop:
             retry = (args.retry or args.close_loop) and event.get("stop_hook_active") is False
-            result = _hook(result, retry, args.close_loop)
+            unavailable = result.get("final_checks", {}).get("status") == "unavailable"
+            result = _hook(result, retry, args.close_loop, remaining=remaining)
+            if unavailable:
+                result["systemMessage"] = (result.get("systemMessage", "") +
+                                           " EdgeWeave: checker index unavailable.").strip()
     except (ValueError, OSError, RecursionError) as exc:
         if not args.claude_stop:
             raise ValueError(str(exc)) from exc

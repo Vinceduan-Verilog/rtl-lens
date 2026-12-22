@@ -27,7 +27,8 @@ _FIELD = r"[A-Za-z_][A-Za-z0-9_]{0,63}"
 SCHEMA = {
     "type": "object",
     "description": (
-        "Use alone before submitting. Paste the real evidence table, arithmetic and failure time. "
+        "Use alone. A draft can locate static checker guards and callers. Verify actual enablement. "
+        "Paste only relevant evidence, arithmetic and failure time. "
         "Pass cited physical log lines and actual consume_lines separately. "
         "Bind claimed unsigned values to raw fields with values. This cannot read your final reply."
     ),
@@ -258,6 +259,17 @@ def _bounded(out, maximum):
             plan["omitted"] += 1
         if fits():
             return out
+    if "final_checks" in out:
+        checks = out["final_checks"]
+        sites = checks.get("sites", [])
+        checks["sites"] = [
+            {k: site[k] for k in ("file", "line", "condition_line", "scope") if k in site}
+            for site in sites[:1]
+        ]
+        checks["omitted"] = checks.get("omitted", 0) + max(0, len(sites) - 1)
+        out["reduced"].append("final_checks")
+        if fits():
+            return out
     for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
                 "assertion_scope", "chain", "registers", "revision", "candidates", "cdc_edges", "readback", "handoffs", "witness",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
@@ -293,6 +305,17 @@ def trusted(data):
         and not row.get("unterminated") and not row.get("clipped")
         and not on_final_edge(tail, row["line"], row["time"])
     }
+
+
+def attach_checks(out, project, draft, rows):
+    """Keep source candidates separate from observations and numeric verdicts."""
+    if not project or not draft:
+        return
+    from failure_sites import for_draft
+
+    checks = for_draft(project, draft, rows)
+    if checks:
+        out["final_checks"] = checks
 
 
 def review(capture, args, maximum=14500, *, project=None):
@@ -410,6 +433,7 @@ def review(capture, args, maximum=14500, *, project=None):
         out["revision"] = compare_drafts(
             args["previous_draft"], args["draft"], samples, registers, page["time_unit"], rows, args,
         )
+    attach_checks(out, project, args.get("draft"), rows if reliable else [])
     final_review.summarize(args, out)
     out["scope"] = (
         "Draft and supplied claims only. Line references are not proof. Check identity, "

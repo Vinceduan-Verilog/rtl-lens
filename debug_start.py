@@ -674,7 +674,11 @@ def investigate(
     if log.get("first_error"):
         result["first_report_hint"] = log["first_error"]
     if checkers.items:
-        result["final_checks"] = checkers.result()
+        final = checkers.result()
+        if final:
+            if coverage.get("needs_refresh"):
+                final.update(needs_refresh=True, priority="tentative")
+            result["final_checks"] = final
     if geometry is not None:
         result["address_check"] = geometry
     if log["components"]:

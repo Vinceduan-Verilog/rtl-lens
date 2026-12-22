@@ -3,6 +3,7 @@
 import re
 
 import assertion_candidates
+import assertion_concurrency
 import assertion_context
 import answer_consistency
 import assertion_syntax
@@ -11,6 +12,15 @@ import draft_bits
 import draft_numbers
 
 _OPERATOR = re.compile(r"\|[-=]>")
+_CHECKER_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,59}\.(?:svh?|vh?)", re.ASCII | re.I)
+
+
+def _concurrent(out):
+    """Only live proposals. Never promote a synthetic probe to a measured failure."""
+    return [item for item in out.get("candidates", {}).get("items", [])
+            if not item.get("excluded") and (
+                item.get("scenario") == "concurrent_nonmember"
+                or item.get("effect", {}).get("kind") == "membership_only")]
 
 
 def _candidate(draft):
@@ -125,10 +135,13 @@ def summarize(args, out):
         issues.append("Try a legal trigger in healthy.pre and, for |=>, healthy.next.")
     if sem.get("warnings"):
         issues.extend(sem["warnings"][:2])
-    if out.get("examples", {}).get("scenario") == "concurrent_nonmember" or any(
-            item.get("scenario") == "concurrent_nonmember" for item in candidates.get("items", [])):
-        issues.append("Check whether another owner may legally complete concurrently. "
-                      "Test the protected state update, not unconditional membership.")
+    if out.get("examples", {}).get("scenario") == "concurrent_nonmember" or _concurrent(out):
+        issues.insert(0, "Check whether another owner may legally complete concurrently. "
+                         "Replay the same input before and after the fix. If both fail, "
+                         "check the effect on protected state at the next sample.")
+    if _checker(out):
+        issues.append("Inspect the leading final_checks site. Verify its caller, enable and "
+                      "operands. A static candidate does not establish execution.")
     if out.get("revision", {}).get("status") == "inspect":
         issues.append("Review revised claims and any missing primary property or log references.")
     if out.get("registers", {}).get("status") == "inconclusive":
@@ -175,3 +188,167 @@ def summarize(args, out):
             "status": "revise" if conflicts else "review",
             "conflicts": conflicts, "actions": issues,
         }
+
+
+def _line(value):
+    return type(value) is int and 0 < value <= 9007199254740991
+
+
+def _locations(values, limit=8):
+    return ", ".join("L" + str(n) for n in sorted({v for v in values if _line(v)})[:limit])
+
+
+def _checker(out):
+    """Only return coordinates. Never send source, messages or a path as instructions."""
+    report = out.get("final_checks") or {}
+    if (report.get("draft_reference") != "missing" or report.get("priority") != "specific"
+            or report.get("needs_refresh")
+            or not report.get("sites")):
+        return ""
+    site = report["sites"][0]
+    file, line = site.get("file"), site.get("line")
+    if not _line(line) or not isinstance(file, str):
+        return ""
+    name = file.replace("\\", "/").split("/")[-1]
+    if not _CHECKER_NAME.fullmatch(name) or ".." in name:
+        return ""
+    guard = site.get("condition_line")
+    where = f"{name}:{line}"
+    if _line(guard) and guard != line:
+        where += f"（条件行 {guard}）"
+    return where
+
+
+def _conflict_hint(result):
+    issues = result.get("issues", [])
+    where = _locations(i.get("line") for i in issues)
+    refs = _locations(n for i in issues for n in i.get("log_lines", []))
+    detail = ["核实答卷" + (" " + where if where else "") + " 的矛盾。"]
+    if refs:
+        detail.append("对照日志 " + refs + "。")
+    checks = result.get("checks", {})
+    for kind, tip in (
+        ("cdc_edges", "同步器沿后值需独立观测。"),
+        ("readback", "核对读握手和实读字段。"),
+        ("registers", "核对寄存器字段、译码地址与读值。"),
+        ("witness", "区分前件和首报，按时钟核对实际求值沿。"),
+    ):
+        if checks.get(kind, {}).get("conflicts"):
+            detail.append(tip)
+    if any(i.get("kind") == "field" for i in issues):
+        detail.append("按完整位宽核对字段，分隔符不会补零。")
+    return "".join(detail)
+
+
+def _effect_hint(result):
+    risky = _concurrent(result)
+    primary = result.get("primary", {})
+    if not risky and not primary.get("concurrency"):
+        return ""
+    where = _locations(i.get("line") for i in risky) or _locations([primary.get("line")])
+    prefix = ("答卷 " + where + " " if where else "") + "有并发候选反例。"
+    for item in risky:
+        if item.get("effect"):
+            hint = assertion_concurrency.advice(item["effect"])
+            if hint:
+                return prefix + hint
+    return (prefix + "核实独立完成是否合法。若合法，修复后同一输入仍可能失败，"
+            "请改查受保护状态在下一沿是否保持，勿要求所有完成者都属于本任务。")
+
+
+def _visibility(result):
+    visibility = result.get("segments", {}).get("visibility", {})
+    if visibility.get("gaps"):
+        waits = _locations(n for w in visibility.get("waits", []) for n in (w["line"], w.get("through")))
+        accept = _locations([visibility.get("accept", {}).get("line")])
+        if waits and accept:
+            return ("核对日志 " + waits + " 的可见数据和阻塞条件，区分日志 " + accept +
+                    " 真正接纳的条件与归属。")
+    return ""
+
+
+def _gaps(result):
+    """Prioritize a concrete source site over optional additional investigation."""
+    site = _checker(result)
+    if site:
+        yield ("核实最终检查器静态候选 " + site +
+               " 的调用、使能、比较值和失败条件，缺观测时勿断言已执行。")
+    edges = _locations(result.get("handoffs", {}).get("check_lines", []))
+    if edges:
+        yield "核对日志 " + edges + " 的内部消费和各通道握手。断言按本接口采样。"
+    pre = result.get("segments", {}).get("precompute", {})
+    missing = _locations(pre.get("missing", []))
+    roles = {role for step in pre.get("steps", []) for role in step["roles"]}
+    if missing and (pre.get("unsigned_equalities") or {"control", "transfer"} <= roles):
+        yield ("日志 " + missing + " 有预计算候选。核实初始化、装载、围栏和当前输出，"
+               "用时刻与周期核算间隔，行号差不代表拍数。")
+    fields = result.get("registers", {}).get("fields", {})
+    if fields.get("unchecked") and any(
+            "address" in item and (item.get("log_lines") or item.get("candidate_slices"))
+            for item in fields.get("unresolved", [])):
+        yield "核对寄存器字段归属、基址和高低字偏移。同值读回不能确定字段。"
+
+
+def feedback(result, *, remaining=None):
+    """One bounded rewrite only for a contradiction, a concrete risk or a verifiable gap."""
+    if remaining is not None and (type(remaining) is not int or not 0 <= remaining <= 10000):
+        raise ValueError("Expected 0..10000 remaining calls.")
+    risk = _effect_hint(result)
+    conflict = _conflict_hint(result) if result.get("conflicts") else ""
+    parts = [tip for tip in (risk, conflict) if tip]
+    uncertain = result.get("window", {}).get("limited") or result.get("unclosed_fence")
+    visibility = _visibility(result)
+    if visibility and not uncertain:
+        gaps = result["segments"]["visibility"]["gaps"]
+        if remaining != 0 or any(g.get("code") in ("conflicting_wait", "conflicting_accept") for g in gaps):
+            parts.append(visibility)
+    if not uncertain and remaining != 0:
+        parts.extend(_gaps(result))
+    if not parts:
+        return ""
+    earlier = _locations(p.get("line") for p in result.get("first", {}).get("earlier", []))
+    if earlier and not uncertain:
+        parts.append("日志 " + earlier + " 曾见同值，核实是否同一事务及首次异常。")
+    anchors = _locations(result.get("anchors", {}).get("lines", []))
+    retain = ("日志 " + anchors + " 有与原稿相符的赋值，保留已核实的字段。" if anchors else "")
+    if remaining == 0:
+        budget = "查询预算已用完。只复用已有证据，不再调用工具。"
+    else:
+        budget = "优先复用已有证据。仅在预算允许且能改变结论时最多补查一次。"
+    return ("请一次提交完整中文修订稿。只改待核处，保留有据的根因、修复、验证方法和关键时刻。"
+            "若原稿含断言，仍需给出完整可检验的断言。"
+            + "".join(parts[:4]) + retain + budget + "缺证据处标为未知。")
+
+
+def stop_decision(result, retry, close_loop=False, *, remaining=None):
+    """None delegates to the ordinary numeric checks and existing Stop warnings."""
+    if not close_loop:
+        if not result.get("conflicts") and _effect_hint(result):
+            return {"systemMessage": "EdgeWeave: Verify the assertion on a legal concurrent completion."}
+        return None
+    if retry:
+        reason = feedback(result, remaining=remaining)
+        if reason:
+            return {"decision": "block", "reason": reason}
+
+    warnings = []
+    change = result.get("revision", {})
+    if change.get("introduced"):
+        where = _locations(item.get("line") for item in change.get("new_issues", []))
+        warnings.append("修订后出现新增冲突，暂缓采用修订。复核答卷 " + where + "。")
+    elif result.get("conflicts"):
+        warnings.append(_conflict_hint(result))
+    risk = _effect_hint(result)
+    if risk:
+        warnings.append("并发断言风险仍未排除，暂缓采用该断言。" + risk)
+    if change.get("status") in ("inconclusive", "inspect") or change.get("guard", {}).get("limited"):
+        warnings.append("两稿比对不完整或证据、断言有变化，请对照首稿。")
+    checker = result.get("final_checks") or {}
+    if (checker.get("draft_reference") in ("missing", "ambiguous")
+            or result.get("segments", {}).get("precompute", {}).get("missing")
+            or (not risk and result.get("candidates", {}).get("risks"))
+            or _visibility(result) or next(_gaps(result), None)):
+        warnings.append("仍有候选证据或断言待核实。")
+    if warnings:
+        return {"systemMessage": "EdgeWeave: " + "".join(warnings)}
+    return None

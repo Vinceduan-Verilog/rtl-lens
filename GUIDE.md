@@ -1,10 +1,43 @@
-# EdgeWeave（沿迹）0.37.0 使用指南
+# EdgeWeave（沿迹）0.38.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-038"></a>
+
+### 0.38.0 从合法并发到实际失败检查
+
+假设一个调度器允许独立请求在另一任务运行时完成。下面的示例只检查忙时所有完成者是否属于任务。
+
+```systemverilog
+assert property (@(posedge clk) disable iff (!rst_n)
+  (accepted && busy && live[id]) |-> members[id]);
+```
+
+把这条断言连同代码围栏写在答稿中。检查 `candidates.items[].effect.trials` 的两个合成分支。非成员完成时，原断言在本沿已经失败，下一沿受保护位保持或误改都不影响结果。`legality=unverified` 表示必须先确认这个输入能否合法发生。若接口契约本身要求独占，检查成员资格可能完全正确。
+
+当完成可以独立发生，且已排除复位、所有权切换和其它合法计数写入时，可以在示例设计里改查实际计数器。`other_update` 表示这些合法更新，需按真实设计给出门控。
+
+```systemverilog
+assert property (@(posedge clk) disable iff (!rst_n)
+  (accepted && busy && live[id] && !members[id] && !other_update)
+  |=> $stable(total));
+```
+
+先让健康设计真正触发前件，再让故障设计在相同输入下计数误增，最后用修复版确认恢复。模型生成的断言仍需绑定并复仿。
+
+**从报错往回查**　`debug_start` 使用症状与已读前缀。调用 `transaction_chain` 的 `answer_review` 时提交含症状和证据的 `draft`，可自动在已有索引中再查候选。检查 `final_checks.sites` 的 `file`、`line`、`condition_line`、`condition` 及可用的 `callers`。`draft_reference=exact` 只说明候选被引用。必须对照运行报告、调用实参、门控、比较值和真正接纳沿。重名、截断、宏、间接调用或缺少观测都可能使关联不完整。结果为空时缩小范围并用 `search_file` 与 `snippet` 核实。
+
+**本地复核**　下面的命令使用已有索引。只传入可信项目的数据库，命令不会建索引。省略 `--checker-db` 仍可只核对日志。
+
+```bash
+python3 -I -B lens.py review-answer --capture run.log --checker-db design.db draft.md
+```
+
+在下文 Claude Code Stop 的命令中可以追加 `--checker-db /data/design.db`。会话运行器知道余量时，可在 `--claude-stop --close-loop` 后追加 `--remaining-calls 0` 至 `10000` 的整数。它只指导复核，不改变 MCP 的实际调用上限。静态配置不知道实时余量时省略即可。首次 Stop 仅对可查的缺口、冲突或并发风险请求一次修订。余额为零时不建议新查询，单独的候选检查器不会要求重写。第二次只发提示。默认不写答卷，也不从模型内容读取数据库路径或调用余量。
 
 <a id="review-037"></a>
 

@@ -49,6 +49,42 @@ def _read(reader, row, n):
     return data
 
 
+def prefixes(reader, hints, file, topics, checkers, limit):
+    """Prioritize reported names and likely benches within the bounded path sample."""
+    tags = {h.lower() for h in hints if len(h) > 1} - COMMON
+    active = checkers and checkers.active
+    reported = {p["file"] for p in checkers.paths} if active else set()
+
+    def priority(r):
+        path = r["path"].lower()
+        names = set(BASENAME.findall(path))
+        bench = names & {"tb", "test", "tests", "sim", "uvm", "cases", "seq", "sequences",
+                         "checker", "checkers", "model", "scoreboard", "monitor", "scoreboards"}
+        return (r["path"].split("/")[-1] not in reported, bool(active) and not bench,
+                -len(names & tags), bool(topics) and not bench, r["size"] > PREFIX, path)
+
+    query = "SELECT path,mtime,size,lang FROM src"
+    if file:
+        rows = reader.db.execute(query + " WHERE path=?", (file,)).fetchall()
+    elif not active:
+        # Keep the existing numeric stimulus sample independent of script count.
+        rows = reader.db.execute(query + " WHERE lang='sv' ORDER BY path LIMIT 4096").fetchall()
+    else:
+        rows = reader.db.execute(query + " ORDER BY path LIMIT 4096").fetchall()
+        if len(rows) == 4096:
+            # Long generated RTL ranges can hide an entire bench directory.
+            # Seek by the unique path key only, with a bounded number of rows.
+            rows.extend(reader.db.execute(query + " ORDER BY path DESC LIMIT 128"))
+            for prefix in ("tb", "sim", "test", "verif", "uvm"):
+                rows.extend(reader.db.execute(
+                    query + " WHERE path>=? AND path<? ORDER BY path LIMIT 96",
+                    (prefix, prefix + "\uffff"),
+                ))
+            rows = list({r["path"]: r for r in rows}.values())
+    rows = [r for r in rows if r["lang"] == "sv"]
+    return [(r, -priority(r)[2]) for r in sorted(rows, key=priority)[:limit]]
+
+
 def anchors(reader, symptom, hints, file, coverage, topics=(), checkers=None):
     """Prefer exact numeric clues, then test stimuli near the selected literals."""
     nums = values(symptom)
@@ -66,28 +102,11 @@ def anchors(reader, symptom, hints, file, coverage, topics=(), checkers=None):
         if decimal
         else None
     )
-    tags = {h.lower() for h in hints if len(h) > 1} - COMMON
-
-    def priority(r):
-        path = r["path"].lower()
-        fields = set(BASENAME.findall(path)) - COMMON
-        bench = bool(
-            set(BASENAME.findall(path))
-            & {"tb", "test", "tests", "sim", "uvm", "cases", "seq", "sequences"}
-        )
-        return (-len(fields & tags), bool(topics) and not bench, r["size"] > PREFIX, path)
-
-    query = "SELECT path,mtime,size FROM src WHERE lang='sv'"
-    if file:
-        query += " AND path=?"
-    rows = reader.db.execute(
-        query + " ORDER BY path LIMIT 4096", (file,) if file else ()
-    ).fetchall()
     hits = []
     spent = 0
     freq = Counter()
     files = 0
-    for row in sorted(rows, key=priority)[:MAX_FILES]:
+    for row, related in prefixes(reader, hints, file, topics, checkers, MAX_FILES):
         n = min(PREFIX, row["size"], SCAN_BYTES - spent)
         if n <= 0:
             if spent >= SCAN_BYTES:
@@ -101,10 +120,12 @@ def anchors(reader, symptom, hints, file, coverage, topics=(), checkers=None):
             coverage["needs_refresh"] = True
             continue
         files += 1
-        if not nums and not decimal and b"task" not in raw and not (
-            checkers and checkers.active and checkers.possible(raw)
-        ):
-            continue
+        if not nums and not decimal and b"task" not in raw:
+            if not (checkers and checkers.active):
+                continue
+            if not checkers.possible(raw):
+                checkers.collect(row["path"], raw, None, {})
+                continue
         code = debug_stimulus.clean(raw)
         candidates = {}
         for pat in (LITERAL if nums else None, dec):
@@ -137,7 +158,7 @@ def anchors(reader, symptom, hints, file, coverage, topics=(), checkers=None):
             if sample.startswith("//"):
                 continue
             freq.update(tokens.keys())
-            hits.append((row["path"], line, sample, tuple(tokens), -priority(row)[0]))
+            hits.append((row["path"], line, sample, tuple(tokens), related))
     coverage["bytes_read"] += spent
     coverage["literal_prefixes"] = files
     task_hits.sort(key=lambda pair: -pair[0])
