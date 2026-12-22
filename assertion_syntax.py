@@ -14,10 +14,10 @@ _LEVEL = {
 }
 _FUNCTIONS = {"$signed", "$unsigned", "$stable", "$past"}
 # A single diagnostic after an assertion cannot change its sampled expression.
-# Refuse arbitrary action blocks, calls inside arguments and trailing statements.
+# Refuse action blocks, user calls, side effects and trailing statements.
 _DIAGNOSTIC = re.compile(
-    r'\)\s*else\s+\$error\s*\(\s*"(?:[^"@\\\r\n]|\\[^@\r\n])*"'
-    r'(?:\s*,\s*[a-zA-Z_][a-zA-Z_0-9]{0,63})*\s*\)\s*;\s*\Z'
+    r'\)\s*else\s+(?:\$(?:error|warning|info|display)\s*\(\s*|\$fatal\s*\(\s*[012]\s*,\s*)'
+    r'"(?:[^"@\\\r\n]|\\[^@\r\n])*"([^;@"\\]*)\)\s*;\s*\Z'
 )
 
 
@@ -26,7 +26,28 @@ def expression(text):
     # parse() still requires the named binding to match the local property.
     if re.match(r"\s*(?:(?:[a-zA-Z_]\w*\s*:\s*)?assert\s+property\b"
                 r"|property\s+[a-zA-Z_]\w*\s*;)", text):
-        return _DIAGNOSTIC.sub(");", text)
+        match = _DIAGNOSTIC.search(text)
+        if match and len(text) <= 1024:
+            # Validate a bounded list of side-effect-free arguments syntactically.
+            # Never replay these operands or request them as sampled inputs.
+            args = match[1].strip()
+            if args:
+                if not args.startswith(","):
+                    return text
+                try:
+                    p = _Parser(args)
+                    if {"$past", "$stable"}.intersection(p.tokens):
+                        return text
+                    for _ in range(16):
+                        p.need(",")
+                        p.expression()
+                        if not p.peek():
+                            break
+                    else:
+                        return text
+                except ValueError:
+                    return text
+            return text[:match.start()] + ");" + "\n" * match[0].count("\n")
     return text
 
 

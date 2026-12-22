@@ -6,6 +6,20 @@
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
+### 独立补充检查 · 断言使用局部 wire
+
+本分支在 0.42.0 基础上增加局部参考表达式的检查。它没有进入 0.42.0 发布包。单个代码块内的定宽 wire 声明和唯一连续赋值可参与后件复核。工具只展开一层，并按声明位宽和有符号性处理赋值。修改被引用的参考公式会触发修订差异。条件赋值、多驱动、引用环、跨块绑定和复杂动作块仍需单独核实。
+
+下面是独立的合成例子。若计数值为 40，8 位偏移为 0xff，数学预期是 39。把无符号计数直接与 8 位 $signed 偏移相加可能先发生零扩展。先将偏移明确扩为 16 位，再参与加法。
+
+```systemverilog
+wire [15:0] expected = count + {{8{delta[7]}},delta};
+assert property (@(posedge clk) disable iff (!rst_n)
+    enabled |-> result == expected);
+```
+
+把 wire 和断言原文一起放入 draft。为 healthy.pre 提供 count、delta、enabled、rst_n 和 result 的独立取值，省略 expected。负偏移合成样本只用于排查风险。需要核对输入约束、位宽及采样域，确认触发是否真实可达。
+
 <a id="review-042"></a>
 
 ### 0.42.0 从原始采样追到检查沿

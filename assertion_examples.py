@@ -29,7 +29,7 @@ def _key(node):
     raise ValueError
 
 
-def _operand(node, at):
+def _operand(node, at, *, result=False):
     """Find the source field under a cast, zero pad or replicated sign bit."""
     signed = False
     pad = 0
@@ -39,6 +39,8 @@ def _operand(node, at):
             node = node[1]
         elif node[0] == "cast":
             node = node[2]
+        elif result and node[0] == "$unsigned":
+            node = node[1]
         elif node[0] == "$signed":
             signed = True
             node = node[1]
@@ -156,7 +158,7 @@ def _arithmetic(t, dest, expr, at, checks, negative):
     out, width, low = _field(dest, t.shapes)
     if low:
         raise ValueError
-    expr, when, _, extra = _operand(expr, at)
+    expr, when, _, extra = _operand(expr, at, result=True)
     if expr[0] not in ("+", "-"):
         raise ValueError
     operands = []
@@ -202,7 +204,7 @@ def _plans(trigger, checks, at):
                 if expr[0] == "$past" and expr[1] == dest:
                     yield "hold", (dest,)
                 if dest[0] in ("name", "slice") and expr[0] in (
-                    "+", "-", "$past", "cast", "concat", "$signed"
+                    "+", "-", "$past", "cast", "concat", "$signed", "$unsigned"
                 ):
                     yield "negative_offset", (dest, expr)
                     yield "carry", (dest, expr)

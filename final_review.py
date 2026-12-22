@@ -8,6 +8,7 @@ import assertion_context
 import answer_consistency
 import assertion_syntax
 import assertion_timing
+import assertion_wires
 import draft_bits
 import draft_numbers
 import review_edits
@@ -54,13 +55,17 @@ def check(args, out, samples, rows, unit, *, project=None):
     candidate = _candidate(draft)
     text = explicit or candidate
     prepared = assertion_context.prepare(project, args) if text else None
-    candidates = assertion_candidates.review(
+    candidates, wires = assertion_candidates.review_with_wires(
         draft, args, project=project, samples=samples, prepared=prepared,
     )
     if candidates:
         out["candidates"] = candidates
-    binding = _binding(explicit, candidate)
     alternatives = candidates.get("total", 0) - candidates.get("excluded", 0)
+    wire = wires[0] if wires and alternatives == 1 else None
+    if wire and candidate and not wire.reason:
+        candidate = wire.original
+        text = explicit or candidate
+    binding = _binding(explicit, candidate)
     if (not candidate and _OPERATOR.search(draft)) or alternatives > 1:
         binding = "unverified"
     if timing:
@@ -77,9 +82,19 @@ def check(args, out, samples, rows, unit, *, project=None):
             if check and check["status"] == "conflict":
                 report["period_check"] = dict(check, scope="Monitor clock only. SVA clock unverified.")
     if text:
-        out.update(assertion_context.inspect(
-            project, args, text, samples=samples, prepared=prepared,
-        ))
+        if wire and (not explicit or binding in ("same_text", "same_expression")):
+            out.update(assertion_wires.inspect(wire, args, samples, prepared))
+        elif wires and explicit and any(
+            w.reason or any(re.search(rf"\b{name}\b", text) for name in w.names) for w in wires
+        ):
+            out.update(assertion_wires.inspect(
+                assertion_wires.Binding(text, "", (), "Ambiguous local wire binding."),
+                args, samples, prepared,
+            ))
+        else:
+            out.update(assertion_context.inspect(
+                project, args, text, samples=samples, prepared=prepared,
+            ))
         out["semantics"]["binding"] = binding
     elif "healthy" in args or "scope" in args or _OPERATOR.search(draft):
         out["semantics"] = {
@@ -342,6 +357,14 @@ def _revision_warnings(change):
 
 def _local_hints(result):
     """Bound trusted templates produced locally by the answer auditor."""
+    offsets = _locations(
+        item.get("line") for item in result.get("candidates", {}).get("items", [])
+        if item.get("scenario") == "negative_offset" and item.get("synthetic")
+        and item.get("local_wires") and not item.get("excluded")
+    )
+    if offsets:
+        yield ("答卷 " + offsets + " 的局部参考式有负偏移候选反例。"
+               "核实负值是否合法，检查混合运算前的符号扩展和位宽，勿当作实测失败。")
     for key, fallback in (
         ("mapping_hint", "核对日志标签与实际 RTL 端口或内部信号的对应关系，勿直接替换。"),
         ("packed_hint", "核实打包字段位宽与偏移后重算完整数值，分隔符不会补零。"),

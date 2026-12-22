@@ -6,6 +6,7 @@ from collections import Counter
 
 import assertion_context
 import assertion_syntax
+import assertion_wires
 
 
 _LIMIT = 8
@@ -161,27 +162,42 @@ def primary(draft):
     return text
 
 
-def _extract(draft):
+def _entries(draft):
     """Group local property declarations and simple references to the same property."""
     parts, unsafe = _parts(draft)
-    for first, _, code, matches, reason, _ in parts:
+    for first, _, code, matches, reason, fenced in parts:
+        local = code if fenced and not reason and re.search(r"\b(?:wire|assign)\b", code) else ""
         names = Counter(m[1] for m in matches if m[1])
         position = 0
         for m in matches:
             gap = code[position:m.start()]
-            yield from _loose(gap, first, reason)
+            for entry in _loose(gap, first, reason):
+                yield (*entry, local)
             first += gap.count("\n")
             body = m[0]
             ref = _NAMED.fullmatch(body)
             if m[1] in unsafe:
-                yield first, body, "Check the outer binding, clock and disable together."
+                yield first, body, "Check the outer binding, clock and disable together.", ""
             elif m[1] and names[m[1]] > 1:
-                yield first, body, "Ambiguous property declaration."
+                yield first, body, "Ambiguous property declaration.", ""
             elif not ref or names[ref[1]] != 1:
-                yield first, body, reason
+                yield first, body, reason, local
             first += body.count("\n")
             position = m.end()
-        yield from _loose(code[position:], first, reason)
+        for entry in _loose(code[position:], first, reason):
+            yield (*entry, local)
+
+
+def _extract(draft):
+    """Use independent inputs for flat replay. Keep assertion line numbers intact."""
+    remaining = _LIMIT
+    for line, text, reason, local in _entries(draft):
+        if local and remaining:
+            remaining -= 1
+            wire = assertion_wires.resolve(local, text)
+            yield line, wire.expression or text, wire.reason
+        else:
+            yield line, text, "Verify the local wire separately." if local else reason
 
 
 def _key(text):
@@ -189,7 +205,7 @@ def _key(text):
     return _CLOCK.findall(text), assertion_syntax.parse(text)
 
 
-def _inspect(line, text, reason, args, reference, samples, prepared):
+def _inspect(line, text, reason, args, reference, samples, prepared, wire=None):
     item = dict(line=line, status="unknown", healthy="unknown")
     if reason == _NEGATIVE:
         item["excluded"] = True
@@ -199,7 +215,11 @@ def _inspect(line, text, reason, args, reference, samples, prepared):
         item["sha256"] = hashlib.sha256(text.encode()).hexdigest()
         item["reason"] = reason or "Unsupported or incomplete SVA. Verify separately."
         return item
-    item["sha256"] = hashlib.sha256(repr((clock, parsed)).encode()).hexdigest()
+    identity = (clock, parsed)
+    if wire and wire.names:
+        identity += (assertion_syntax.parse(wire.expression),)
+        item["local_wires"] = list(wire.names)
+    item["sha256"] = hashlib.sha256(repr(identity).encode()).hexdigest()
     if reason:
         item["reason"] = reason
         return item
@@ -218,7 +238,10 @@ def _inspect(line, text, reason, args, reference, samples, prepared):
     local = args
     if not same_edge:
         local = {k: v for k, v in args.items() if k not in ("healthy", "assume_enabled")}
-    report = assertion_context.inspect(None, local, text, samples=samples, prepared=prepared)
+    if wire:
+        report = assertion_wires.inspect(wire, local, samples, prepared)
+    else:
+        report = assertion_context.inspect(None, local, text, samples=samples, prepared=prepared)
     semantics = report["semantics"]
     scope = report["assertion_scope"]
     examples = report["examples"]
@@ -239,13 +262,20 @@ def _inspect(line, text, reason, args, reference, samples, prepared):
         item["status"] = "counterexample"
     if report["inputs"]["status"] == "unknown":
         item.update(status="unknown", reason="Unsupported input, layout or history.")
+    if wire and semantics.get("reason") and item["healthy"] == "unknown":
+        item["reason"] = semantics["reason"]
     return item
 
 
 def review(draft, args=None, *, project=None, samples=(), prepared=None):
     """Report every recognized draft candidate, including explicit limits and gaps."""
+    return review_with_wires(draft, args, project=project, samples=samples, prepared=prepared)[0]
+
+
+def review_with_wires(draft, args=None, *, project=None, samples=(), prepared=None):
+    """Also return bounded local bindings for the primary semantic check."""
     if not _START.search(draft):
-        return {}
+        return {}, []
     args = args or {}
     explicit = args.get("assertion", {}).get("property_text")
     # Negative examples are visible for auditing but must not consume the
@@ -253,7 +283,7 @@ def review(draft, args=None, *, project=None, samples=(), prepared=None):
     selected = []
     other = []
     total = excluded = 0
-    for total, entry in enumerate(_extract(draft), 1):
+    for total, entry in enumerate(_entries(draft), 1):
         negative = entry[2] == _NEGATIVE
         excluded += int(negative)
         bucket = other if negative else selected
@@ -261,8 +291,8 @@ def review(draft, args=None, *, project=None, samples=(), prepared=None):
             bucket.append((total, entry))
     selected.extend(other[:_LIMIT - len(selected)])
     reference = None
-    items = []
-    for _, (line, text, reason) in sorted(selected):
+    items, wires = [], []
+    for _, (line, text, reason, code) in sorted(selected):
         if prepared is None and not reason:
             prepared = assertion_context.prepare(project, args)
         if reference is None and not reason:
@@ -271,10 +301,15 @@ def review(draft, args=None, *, project=None, samples=(), prepared=None):
             except ValueError:
                 if explicit:
                     reference = (None, None)
-        item = _inspect(line, text, reason, args, reference, samples, prepared)
+        wire = assertion_wires.resolve(code, text) if code else None
+        if wire:
+            wires.append(wire)
+        item = _inspect(line, text, reason, args, reference, samples, prepared, wire)
+        if wire and wire.reason:
+            item["sha256"] = hashlib.sha256((code + "\0" + text).encode()).hexdigest()
         items.append(item)
     if not items:
-        return {}
+        return {}, []
     counts = Counter(item["status"] for item in items)
     checked = len(items) - counts["unknown"]
     conflicts = counts["counterexample"]
@@ -286,4 +321,4 @@ def review(draft, args=None, *, project=None, samples=(), prepared=None):
         scope="Checked counts supported static reviews. Healthy replays assume the same "
               "sample context and a legal caller trace. Synthetic probes require an "
               "independent legality check. No inherited evaluation times.",
-    )
+    ), wires
