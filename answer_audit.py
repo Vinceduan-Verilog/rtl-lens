@@ -27,6 +27,7 @@ import evidence
 import final_review
 import review_edits
 import review_focus
+import review_checks
 import packed_recompute
 import signal_mapping
 import first_anomaly
@@ -159,7 +160,7 @@ def _check_text(text):
         raise ValueError("Expected 1..32768 characters of final answer text.")
 
 
-def _inspect(text, samples, check_registers, unit=None, rows=None, args=None):
+def _inspect(text, samples, check_registers, unit=None, rows=None, args=None, previous=None):
     _check_text(text)
     lines, properties, unclosed = _separate(text)
     claims, skipped, seen, table_refs = [], [], {}, set()
@@ -240,13 +241,19 @@ def _inspect(text, samples, check_registers, unit=None, rows=None, args=None):
         packed_hint = packed_hint or f"答卷 {refs} 的打包预测缺少完整位宽，逐段核算或标注未核实。"
     if packed_hint:
         result["packed_hint"] = packed_hint
+    review_checks.attach(result, text, samples, unit, rows, args, previous)
     review_preserve.anchor(result, lines)
     return result, lines, seen, table_refs
 
 
-def _identity(issue):
+def _identity(issue, candidates=None):
     """Ignore Markdown layout, but never merge distinct observed rows or bad values."""
+    sample = review_checks.sample_key(issue)
+    if sample is not None:
+        return sample
     body = {k: v for k, v in issue.items() if k not in ("line", "column")}
+    if candidates and body.get("candidate_line") in candidates:
+        body["candidate"] = candidates[body.pop("candidate_line")]
     if body.get("kind") == "register_address":
         return ("register", body["name"], register_review._address(body["claimed"]), body["actual"])
     if "quote" in body:
@@ -254,13 +261,22 @@ def _identity(issue):
     return json.dumps(body, sort_keys=True)
 
 
-def _difference(old, new, samples):
+def _candidates(report, text):
+    # Candidate positions are useful for navigation but change on an unrelated edit.
+    if not any("candidate_line" in issue for issue in report["issues"]):
+        return {}
+    return {line: " ".join(body.split())
+            for line, body, reason in assertion_candidates._extract(text) if not reason}
+
+
+def _difference(old, new, samples, previous, text):
     before, _, prior, _ = old
     after, _, current, _ = new
-    remaining = Counter(_identity(issue) for issue in before["issues"])
+    prior_blocks, blocks = _candidates(before, previous), _candidates(after, text)
+    remaining = Counter(_identity(issue, prior_blocks) for issue in before["issues"])
     additions = []
     for issue in after["issues"]:
-        key = _identity(issue)
+        key = _identity(issue, blocks)
         if remaining[key]:
             remaining[key] -= 1
         else:
@@ -268,13 +284,15 @@ def _difference(old, new, samples):
     lost = sorted(prior.keys() - current.keys())
     lost_primary = "primary" in before and "primary" not in after
     limited = any(v.get("omitted_issues") or v.get("witness", {}).get("omitted")
+                  or review_checks.incomplete(v)
                   or v["unclosed_fence"] or v["skipped_lines"] or v.get("index_claims", {}).get("limited")
                   for v in (before, after))
     # Truncation can hide prior occurrences of an issue. Never promote such
     # differences to confirmed additions or silently treat deletion as repair.
     guard = revision_guard.compare(before, after, prior, current, samples)
     review = (lost_primary or lost or guard["missing_matches"] or guard["added_candidates"]
-              or guard["removed_candidates"] or guard["limited"])
+              or guard["removed_candidates"] or guard["limited"]
+              or after.get("revision_delta", {}).get("missing"))
     status = "inconclusive" if limited else (
         "contradicted" if additions else "inspect" if review else "compared"
     )
@@ -296,13 +314,13 @@ def _difference(old, new, samples):
 def compare_drafts(previous, current, samples, check_registers, unit=None, rows=None, args=None,
                    project=None, current_index=None):
     old = _inspect(previous, samples, check_registers, unit, rows)
-    new = _inspect(current, samples, check_registers, unit, rows, args)
+    new = _inspect(current, samples, check_registers, unit, rows, args, previous)
     if project is not None:
         context = args or {}
         module = context.get("register_module", context.get("module", ""))
         review_focus.indexed(old[0], project, previous, samples, module)
         review_focus.record(new[0], current_index)
-    delta = _difference(old, new, samples)
+    delta = _difference(old, new, samples, previous, current)
     delta["edits"] = review_edits.changes(previous, current)
     return delta
 
@@ -352,7 +370,7 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
     _, rows, page = data
     samples = list(live.values())
     registers = register_review.for_drafts(samples=samples, **options)
-    current = _inspect(text, samples, registers, page["time_unit"], rows)
+    current = _inspect(text, samples, registers, page["time_unit"], rows, previous=previous)
     result, lines, seen, table_refs = current
     result["unverified_lines"] = sorted(seen.keys() - live.keys())[:32]
     result["window"] = dict(trusted=len(live), unit=page["time_unit"],
@@ -386,7 +404,7 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
         _indexed_checks(result, checker_db, text, rows if live else [], samples, previous, old,
                         options.get("module", ""))
     if old:
-        result["revision"] = _difference(old, current, samples)
+        result["revision"] = _difference(old, current, samples, previous, text)
         result["revision"]["edits"] = review_edits.changes(previous, text)
     review_edits.plan(result, text)
     if not capture.fresh():

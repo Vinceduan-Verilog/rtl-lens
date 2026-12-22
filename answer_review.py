@@ -18,6 +18,8 @@ import first_anomaly
 import register_review
 import review_edits
 import review_focus
+import review_checks
+import verification_plan
 from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
 from sample_check import _number
@@ -38,6 +40,7 @@ SCHEMA = {
     "minProperties": 1,
     "properties": {
         "edits": review_edits.SCHEMA,
+        "verification_plan": verification_plan.SCHEMA,
         "previous_draft": {"type": "string", "minLength": 1, "maxLength": 4096,
                            "description": "First submission, for comparing the revised draft on the same log."},
         "register_module": {"type": "string", "pattern": "^" + _FIELD + "$",
@@ -98,6 +101,8 @@ def validate(args):
     args, _ = review_edits.resolve(args)
     if not isinstance(args, dict) or not args or args.keys() - SCHEMA["properties"].keys():
         raise ValueError("Provide one or more answer_review properties.")
+    if "verification_plan" in args:
+        verification_plan.validate(args["verification_plan"])
     if "anchor" in args and not _line(args["anchor"]):
         raise ValueError("Use a positive physical anchor line.")
     if "first" in args:
@@ -282,7 +287,8 @@ def _bounded(out, maximum):
             return out
     for key in ("early_state", "cdc_identity", "index_claims", "examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
                 "assertion_scope", "chain", "registers", "revision", "candidates", "cdc_edges", "readback", "handoffs", "witness",
-                "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
+                "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first",
+                "verification_plan", "revision_delta", "assertion_edge"):
         if key not in out:
             continue
         part = out[key]
@@ -403,6 +409,8 @@ def review(capture, args, maximum=14500, *, project=None):
         mapping = registers(args["draft"])
         if mapping:
             out["registers"] = mapping
+    review_checks.attach(out, args.get("draft", ""), samples, page["time_unit"], rows, args,
+                         args.get("previous_draft"))
     final_review.check(args, out, samples, rows, page["time_unit"], project=project)
     out["partial"] = True
     out["window"] = {"rows": len(rows), "time_unit": page["time_unit"],

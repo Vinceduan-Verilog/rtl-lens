@@ -249,7 +249,7 @@ def _descriptions(mentions):
     return failures, changed
 
 
-def review(samples, draft=""):
+def review(samples, draft="", *, window_index=None):
     """Use trusted, unmapped samples only. Never stitch across missing physical rows."""
     if not samples:
         return {}
@@ -260,7 +260,7 @@ def review(samples, draft=""):
     for line, fields, phase in islice(onset._claims(text), 8):
         # Competing claims for one physical row need an explicit first.field.
         claims[line] = (fields, phase) if line not in claims else ({}, None)
-    groups = rev._window(deque(samples, maxlen=512))
+    groups = rev._window(deque(samples, maxlen=512)) if window_index is None else window_index
     previous = None
     leads = []
     for _, group in groups.values():

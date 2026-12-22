@@ -8,6 +8,10 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.41.0
+
+The [verification skill](skills/rtl-lens/SKILL.md) starts from a symptom, checks the actual consumer and checker, and asks for a falsifiable test. Install the matching skill in the project's `.claude/skills/rtl-lens/` directory and invoke `/rtl-lens` with the symptom. Review can now recompute aligned full-width write plans for independent dense frames, distinguish a trigger from an assertion check, and compare edited numeric claims against sampled evidence. These checks are conditional and do not run a simulator. [Worked example](GUIDE.md#review-041)
+
 ## Version 0.40.0
 
 Inspect FIFO identity across clocks, earlier state changes, packed offsets and physical array selectors. Review exact line replacements in memory with `answer_review.edits` or `review-answer --edits`. The optional Stop hook prioritizes concrete discrepancies. It cannot apply edits to a previous message or enforce a time limit on generation. [Examples and limits](GUIDE.md#review-040).

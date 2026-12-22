@@ -3,13 +3,16 @@
 import cdc_identity
 import early_state
 import index_claims
+import reverse_transaction
 
 
 def sample_checks(result, draft, samples):
     if not samples:
         return
+    # Use one per-request window. A global cache could mix captures or epochs.
+    window = reverse_transaction._window(samples) if len(samples) <= 512 else None
     for name, engine in (("cdc_identity", cdc_identity), ("early_state", early_state)):
-        report = engine.review(samples, draft)
+        report = engine.review(samples, draft, window_index=window)
         if report:
             result[name] = report
 

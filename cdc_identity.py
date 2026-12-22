@@ -240,9 +240,10 @@ def _state(probes, read):
     return state, "" if state.get("changed") else "state_delta_unobserved"
 
 
-def _epochs(samples):
+def _epochs(samples, window_index=None):
     previous = None
-    for _, window in rev._window(samples).values():
+    groups = rev._window(samples) if window_index is None else window_index
+    for _, window in groups.values():
         if previous is window:
             continue
         previous = window
@@ -284,7 +285,7 @@ def _select(paths, cited, ports):
     return states
 
 
-def review(samples, draft=""):
+def review(samples, draft="", *, window_index=None):
     """Inspect one unambiguous sampled path. Citations never resolve conflicting writes."""
     if not samples:
         return {}
@@ -293,7 +294,7 @@ def review(samples, draft=""):
         return {}
     if not isinstance(draft, str) or len(draft) > 32768:
         return {}
-    groups = list(_epochs(rows))
+    groups = list(_epochs(rows, window_index))
     paths = [(group, *path) for group in groups for path in _paths(group)]
     if not paths:
         return {}

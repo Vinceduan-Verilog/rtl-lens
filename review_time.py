@@ -23,7 +23,7 @@ def _decisive(result):
 def low_return(result):
     """Suppress a rewrite of a long answer for a standalone weak suggestion."""
     plan = result.get("edit_plan", {})
-    if plan.get("characters", 0) < 2048 or _decisive(result):
+    if plan.get("characters", 0) < 1200 or _decisive(result):
         return False
     if (final_review._visibility(result) or review_focus.earlier_gap(result)
             or result.get("index_claims", {}).get("conflicts")):

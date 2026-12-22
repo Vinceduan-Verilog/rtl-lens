@@ -1,6 +1,15 @@
-# EdgeWeave 0.40.0 测试与复现
+# EdgeWeave 0.41.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.41.0 验证流程回归
+
+在解压目录运行 `python3 -I -B -X utf8 selftest.py --all`。以下用例不依赖在线模型或私有工程。
+
+- `test_workflow41.py` 从 Skill 读取 JSON 原例，走 MCP 并故意篡改第二帧选通。对比插入空行与真正替换断言、十六进制与十进制等值重写。
+- `test_verification_plan41.py` 用独立逐字节推算核对对齐地址和有效 lane，覆盖负间隔、跨拍、4 KiB 边界、地址溢出及围栏里的反例。
+- `test_assertion_edge41.py` 区分同一次前件、早先触发、额外延迟、后态和否定表述。检查 MCP 和本地复核两条路径。
+- `test_revision_guard41.py` 检查表格引用、字段否认、局部修改、证据缺失及预算。结果为部分检查。模型输出质量、断言实测首报及会话耗时需要独立对照实验。
 
 ## 0.40.0 边界回归
 
