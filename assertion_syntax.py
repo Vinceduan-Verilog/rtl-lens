@@ -19,6 +19,15 @@ _DIAGNOSTIC = re.compile(
     r'\)\s*else\s+(?:\$(?:error|warning|info|display)\s*\(\s*|\$fatal\s*\(\s*[012]\s*,\s*)'
     r'"(?:[^"@\\\r\n]|\\[^@\r\n])*"([^;@"\\]*)\)\s*;\s*\Z'
 )
+# In a masked fence, a named reference can report sampled names. Arbitrary
+# calls or statements after the property cannot be ignored as diagnostics.
+_ID = _NAME.pattern
+_PRINT_NAME = rf"{_ID}(?:\s*\[\s*(?:{_ID}|[0-9]{{1,9}})\s*\]){{0,2}}"
+_PRINT_ARGS = rf'(?:\s*,\s*(?:{_PRINT_NAME}|\$past\s*\(\s*{_PRINT_NAME}\s*\))){{0,16}}'
+NAMED_ASSERTION = re.compile(
+    rf'assert\s+property\s*\(\s*({_ID})\s*\)\s*'
+    rf'(?:;?|else\s+\$error\s*\(\s*""{_PRINT_ARGS}\s*\)\s*;)'
+)
 
 
 def expression(text):
@@ -36,7 +45,11 @@ def expression(text):
                     return text
                 try:
                     p = _Parser(args)
-                    if {"$past", "$stable"}.intersection(p.tokens):
+                    if {"$past", "$stable"}.intersection(p.tokens) and not (
+                        re.match(r"\s*property\s+", text)
+                        and re.match(r"\)\s*else\s+\$error\s*\(", match[0])
+                        and re.fullmatch(_PRINT_ARGS, args)
+                    ):
                         return text
                     for _ in range(16):
                         p.need(",")
@@ -127,9 +140,12 @@ class _Parser:
         if not _NAME.fullmatch(t):
             raise ValueError
         node = ("name", t)
-        for _ in range(2):
+        # Two array indices and an optional final bit or packed slice.
+        for _ in range(3):
             if not self.accept("["):
                 break
+            if node[0] == "slice":
+                raise ValueError
             index = self.expression(depth + 1)
             if self.accept(":"):
                 low = self.pop()
@@ -149,6 +165,54 @@ class _Parser:
             op = self.pop()
             left = (op, left, self.expression(depth + 1, _LEVEL[op] + 1))
         return left
+
+
+def selection(node):
+    """Return the root, ordered subscript trees and optional packed range."""
+    part = None
+    if node[0] == "slice":
+        part = node[2:]
+        node = node[1]
+    indices = []
+    while node[0] == "bit":
+        indices.append(node[2])
+        node = node[1]
+    if node[0] != "name":
+        raise ValueError
+    return node[1], tuple(reversed(indices)), part
+
+
+def accesses(disable, gate, op, result):
+    """Dependencies on past, pre and next edges (0, 1, 2), subscripts first."""
+    target = 1 if op == "|->" else 2
+    seen = set()
+
+    def walk(node, at):
+        if not node or (node, at) in seen:
+            return
+        if at < 0:
+            raise ValueError
+        seen.add((node, at))
+        if node[0] == "name":
+            yield at, node[1], (), None
+        elif node[0] in ("bit", "slice"):
+            name, indices, part = selection(node)
+            for expr in indices:
+                yield from walk(expr, at)
+            yield at, name, indices, part
+        elif node[0] in ("$past", "$stable"):
+            yield from walk(node[1], at - 1)
+            if node[0] == "$stable":
+                yield from walk(node[1], at)
+        else:
+            for child in node[1:]:
+                if isinstance(child, tuple):
+                    yield from walk(child, at)
+
+    yield from walk(disable, 1)
+    yield from walk(disable, target)
+    yield from walk(gate, 1)
+    yield from walk(result, target)
 
 
 def parse(text):

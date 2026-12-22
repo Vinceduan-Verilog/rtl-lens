@@ -65,7 +65,7 @@ def attach(out, text, samples, unit, rows, args=None, previous=None):
     params = args or {}
     _store(out, "verification_plan", verification_plan.review(text, params.get("verification_plan")))
     _store(out, "assertion_edge", assertion_edge.review(
-        text, samples, unit, params, rows, witness=out.get("witness", {})))
+        text, samples, unit, params, rows, witness=out.get("witness", {}), diagnose=True))
     if not text:
         return
     _store(out, "revision_integrity", revision_integrity.review(text, samples, previous))

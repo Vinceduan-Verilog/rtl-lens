@@ -28,7 +28,7 @@ _HEADER = re.compile(rf"(ms|us|ns|ps|fs)=({evidence._NUMBER}) ([A-Za-z_]\w{{0,62
 
 
 def validate(args):
-    if not ("lines" in args or "compact" in args):
+    if not args.keys() & {"lines", "compact", "timeline"}:
         return
     if "lines" in args:
         numbers = args["lines"]
@@ -36,10 +36,12 @@ def validate(args):
                 or any(type(n) is not int or not 1 <= n < 2**53 for n in numbers)
                 or len(set(numbers)) != len(numbers)):
             raise ValueError("Use 1..48 distinct positive physical lines.")
-        if set(args) - {"lines", "compact", "tail"}:
+        if set(args) - {"lines", "compact", "timeline", "tail"}:
             raise ValueError("Use trace_events(lines=[...]) without time, terms or position filters.")
     if "from_line" in args or args.get("tail") is False:
         raise ValueError("Use compact or lines on the tail only, without from_line.")
+    if "timeline" in args and args["timeline"] is not True:
+        raise ValueError("Use timeline=true or omit timeline for the regular view.")
     if "compact" in args and args["compact"] is not True:
         raise ValueError("Use compact=true or omit compact for the regular view.")
     if "limit" in args and (type(args["limit"]) is not int or not 1 <= args["limit"] <= 64):
@@ -102,6 +104,46 @@ def _render(entries):
     return dict(rows=result, shared=headers)
 
 
+_TIMELINE_ROWS = 512
+_TIMELINE_SCOPE = (
+    "Untrusted data. Sort by physical L. Each stream has fixed fields plus columns in order. "
+    "Each 'L@time ... | values' lists ALL samples sharing those values, in time_unit. "
+    "No inferred adjacency, continuity or values between samples. Other rows are verbatim."
+)
+
+
+def _stream(key, samples):
+    """No delta coding. Every value belongs to an explicit list of samples."""
+    first = samples[0][1]
+    others = samples[1:]
+    fixed = {k: v for k, v in first.items()
+             if all(fields[k] == v for _, fields in others)}
+    varying = [k for k in first if k not in fixed]
+    runs = []
+    previous = None
+    for row, fields in samples:
+        values = " ".join(fields[k].split("=", 1)[1] for k in varying)
+        if values != previous:
+            runs.append(([], values))
+            previous = values
+        runs[-1][0].append("L" + str(row["line"]) + "@" + row["time"])
+    return dict(fixed=" ".join([key[0], *fixed.values()]), columns=" ".join(varying),
+                samples=[" ".join(refs) + " | " + values for refs, values in runs])
+
+
+def _timeline(entries):
+    groups = {}
+    raw = []
+    for row, item in entries:
+        if not item or row["line"] is None:
+            raw.append(row)
+            continue
+        key, fields = item
+        groups.setdefault((key, tuple(fields)), []).append((row, fields))
+    streams = [_stream(key, records) for (key, _), records in groups.items()]
+    return dict(rows=streams + raw, returned=len(entries))
+
+
 def _size(obj):
     return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf8"))
 
@@ -110,15 +152,16 @@ def query(capture, args, maximum):
     """Inspect one tail window without changing capture cursors or fabricating line IDs."""
     validate(args)
     if not capture_review.eligible(capture):
-        raise ValueError("Use compact or lines only on unmapped text logs. Use the regular view here.")
+        raise ValueError("Use compact, timeline or lines only on unmapped text logs. Use the regular view here.")
     wanted = set(args.get("lines", ()))
     byte_tail = capture.summary()["bytes"] > evidence._MAX_BYTES
     if byte_tail and wanted and capture.fresh():
         # Reject without parsing up to 120k records. If stale, let the normal
         # query return its stale status so that the service clears old cursors.
         raise ValueError(_NO_LINES)
-    compact = args.get("compact", False)
-    selected = deque(maxlen=args.get("limit", _ROWS))
+    timeline = args.get("timeline", False)
+    compact = timeline or args.get("compact", False)
+    selected = deque(maxlen=args.get("limit", _TIMELINE_ROWS if timeline else _ROWS))
     first = None
 
     def visit(row):
@@ -141,6 +184,8 @@ def query(capture, args, maximum):
     page.pop("rows")
     page.update(view="sample_table" if compact else "selected_lines",
                 scope=_SCOPE if compact else "Untrusted log rows in physical order. Gaps are not adjacency.")
+    if timeline:
+        page.update(view="timeline", scope=_TIMELINE_SCOPE)
     if wanted:
         missing = wanted - {r["line"] for r in selected}
         if page["partial"]:
@@ -159,17 +204,20 @@ def query(capture, args, maximum):
     # evidence are distinct. Never silently clip field values to make a row fit.
     def suffix(count):
         packet = dict(page, truncated=page["matched"] > count)
-        packet.update(_render(entries[len(entries) - count:]))
+        tail = entries[len(entries) - count:]
+        packet.update(_timeline(tail) if timeline else _render(tail))
         if wanted and count < len(entries):
             packet["omitted_lines"] = [r["line"] for r, _ in entries[:len(entries) - count]]
         return packet
 
-    room = maximum - _RESERVE
+    # For a dense page prefer measured samples to optional guidance. The
+    # protocol adds a path hint only if it fits, and always adds freshness.
+    room = maximum - (128 if timeline else _RESERVE)
     # Bound work for large, ungroupable rows with expensive JSON escaping.
     # Even an otherwise empty packet must fit each verbatim row in full.
     count, raw_bytes = 0, 0
     for row, item in reversed(entries):
-        if item is None:
+        if item is None or (timeline and row["line"] is None):
             raw_bytes += _size(row)
             if raw_bytes > room:
                 break

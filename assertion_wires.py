@@ -10,11 +10,11 @@ import assertion_syntax
 
 _ID = r"[A-Za-z_][A-Za-z_0-9]{0,63}"
 _DECL = re.compile(
-    rf"wire\b\s*(?:(signed|unsigned)\s*)?\[\s*([0-9]{{1,3}})\s*:\s*0\s*\]\s*"
+    rf"(wire|logic)\b\s*(?:(signed|unsigned)\b\s*)?(?:\[\s*([0-9]{{1,3}})\s*:\s*0\s*\]\s*)?"
     rf"({_ID})\s*(?:=\s*(.+))?", re.S,
 )
 _ASSIGN = re.compile(rf"assign\s+({_ID})\s*=\s*(.+)", re.S)
-_LABEL = re.compile(rf"\s*{_ID}\s*:\s*")
+_LABEL = re.compile(rf"^\s*{_ID}\s*:\s*")
 _UNSUPPORTED = "Verify the local wire's width, unique driver, scope and sampled inputs."
 _DERIVED = "Omit the derived wire from healthy. Supply its independent inputs instead."
 
@@ -31,7 +31,7 @@ def _drivers(code, text):
     shapes, drivers = {}, {}
     rest = code.strip()
     for _ in range(8):
-        if not re.match(r"(?:wire|assign)\b", rest):
+        if not re.match(r"(?:wire|logic|assign)\b", rest):
             break
         statement, sep, rest = rest.partition(";")
         if not sep:
@@ -39,8 +39,12 @@ def _drivers(code, text):
         rest = rest.lstrip()
         decl = _DECL.fullmatch(statement.strip())
         if decl:
-            sign, high, name, expr = decl.groups()
-            width = int(high) + 1
+            kind, sign, high, name, expr = decl.groups()
+            # A variable declaration initializer runs once. Only a separate
+            # continuous assignment can stand in for its value on each edge.
+            if kind == "logic" and expr is not None or kind == "wire" and high is None:
+                raise ValueError
+            width = int(high or "0") + 1
             if name in shapes or width > 256:
                 raise ValueError
             shapes[name] = (width, sign == "signed")
@@ -67,10 +71,10 @@ def _drivers(code, text):
     if (not before.strip() or _LABEL.fullmatch(before)) and after.strip() in ("", ";"):
         return shapes, drivers
     named = re.match(rf"property\s+({_ID})\s*;", text)
-    if named and not before.strip() and re.fullmatch(
-        rf"\s*(?:{_ID}\s*:\s*)?assert\s+property\s*\(\s*{named[1]}\s*\)\s*;?\s*", after
-    ):
-        return shapes, drivers
+    if named and not before.strip():
+        ref = assertion_syntax.NAMED_ASSERTION.fullmatch(_LABEL.sub("", after.strip(), count=1))
+        if ref and ref[1] == named[1]:
+            return shapes, drivers
     # Sibling candidates may share these drivers only if the remainder
     # contains bare, independently parseable assertions and no other code.
     siblings = rest.rstrip(";").split(";")
@@ -120,8 +124,9 @@ def resolve(code, text):
 def inspect(binding, args, samples, prepared):
     """A caller-supplied derived observation cannot certify its own definition."""
     source, (facts, arrays) = prepared
-    conflict = (binding.names and args.get("module") and not source.get("text")
-                or any(name in facts or name in arrays for name in binding.names))
+    identifiers = getattr(facts, "identifiers", None)
+    conflict = (binding.names and args.get("module") and (not source.get("text") or identifiers is None)
+                or any(name in (identifiers or facts) or name in arrays for name in binding.names))
     healthy = args.get("healthy") or {}
     frames = healthy.values() if isinstance(healthy.get("pre"), dict) else [healthy]
     supplied = any(key.split("[")[0] in binding.names for row in frames for key in row)

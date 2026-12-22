@@ -12,6 +12,7 @@ from itertools import islice
 import assertion_candidates as candidates
 import assertion_syntax
 import assertion_witness as replay
+import observation_gaps as gaps
 
 
 _LIMIT = 8
@@ -239,40 +240,47 @@ def _calculation(sentence, block, item, periods, unit, observed):
     return kind, False
 
 
-def _capture(block, samples, args, context, unit):
+def _capture(block, samples, args, context, unit, diagnose):
     """Replay across attempts in one reset epoch, without treating a selected
     trigger as the first possible one. Unobserved attempts can still be earlier.
     """
     context = samples if context is None else context
     spec = args.get("assertion", {})
-    if (not samples or len(samples) > 512 or len(context) > 512 or unit == "mixed"
-            or block[3][2] or spec.get("enable_after") or spec.get("delay")
-            or spec.get("operator", block[3][1][2]) != block[3][1][2]
-            or "[" in block[2]):
-        return None
-    if any(b["line"] != a["line"] + 1 for a, b in zip(context, context[1:])):
-        return None
-    units = {m[1] for row in context
-             if (m := re.match(r"([munpf]?s)=", row.get("text", "")))}
-    if unit is None and len(units) == 1:
-        unit = next(iter(units))
-    if unit not in replay._SCALE or units - {unit}:
-        return None
+    if spec.get("operator", block[3][1][2]) != block[3][1][2]:
+        return None, gaps.report("binding")
+    if block[3][2] or spec.get("enable_after") or spec.get("delay"):
+        return None, gaps.report("delay")
+    if "[" in block[2]:
+        return None, gaps.report("indexed_input", fields=gaps.inputs(block))
+    if unit == "mixed":
+        return None, gaps.report("unit")
+    if (len(samples) > 512 or len(context) > 512 or
+            any(b["line"] != a["line"] + 1 for a, b in zip(context, context[1:])) or
+            any(r.get(k) for r in context
+                for k in ("clipped", "truncated", "weak_time_field", "unterminated"))):
+        return None, gaps.report("window")
+    if not samples:
+        return None, gaps.report("pre_sample", "clock", "scope", fields=gaps.inputs(block))
+    unit = replay.timing._axis(context, unit)
+    if unit not in replay._SCALE:
+        return None, gaps.report("unit")
     records = list(replay._records(samples))
     selected = spec.get("line")
     # Validate the supplied line and domain before expanding the attempt set.
     raw = (*block[:3], "")
     ambiguous = list(replay._ambiguous(context, records))
+    reasons = {} if diagnose else None
     try:
         _, rows = replay._clocked(raw, records, args, ambiguous)
         pivot = rows[-1][1][0] if selected is None else next(
             rec[0] for row, rec in rows if row["line"] == selected)
         attempts, barriers = replay._attempts(
-            raw, records, {"scope": args.get("scope", {})}, context, {}, ambiguous)
+            raw, records, {"scope": args.get("scope", {})}, context, {}, ambiguous, gaps=reasons)
     except (ValueError, StopIteration):
-        return None
+        return None, gaps.unbound(block, samples, args, records, ambiguous) if diagnose else None
     if any(t < 0 or t == pivot for t in barriers):
-        return None
+        reset = args.get("scope", {}).get("reset")
+        return None, gaps.report("reset", fields=[reset] if reset else (), lines=[selected])
     low = max((t for t in barriers if t < pivot), default=Decimal(-1))
     high = min((t for t in barriers if t > pivot), default=Decimal("Infinity"))
     observed = {Decimal(a["trigger_time"]): a for a in attempts
@@ -282,7 +290,8 @@ def _capture(block, samples, args, context, unit):
     if first:
         first = dict(first, candidate_line=block[0], status="conditional", unit=unit,
                      basis="sampled_pre_edges")
-    return observed, first, low, high, unit
+    missing = gaps.within(block, rows, spec, attempts, low, high, reasons) if diagnose and not first else None
+    return (observed, first, low, high, unit), missing
 
 
 def _relation(sentence, ticks):
@@ -356,15 +365,23 @@ def _advice(item, sentence, ticks, proof):
     return None, False
 
 
-def review(draft, samples, unit=None, args=None, context=None, witness=None):
+def review(draft, samples, unit=None, args=None, context=None, witness=None, *, diagnose=False):
     """Keep arithmetic, observed attempts and simulator reports separate."""
     args = args or {}
     arithmetic = bool(("周期" in draft or samples) and _END.search(draft))
     automatic = args.get("assertion", {}).get("property_text")
-    if not (automatic or arithmetic or (_FAILURE.search(draft) and _PROPERTY.search(draft))):
+    diagnose = bool((automatic and samples) or
+                    (diagnose and (automatic or candidates._START.search(draft))))
+    if not (diagnose or automatic or arithmetic or (_FAILURE.search(draft) and _PROPERTY.search(draft))):
         return {}
     blocks = _blocks(draft, args)
     if not blocks:
+        if diagnose and (automatic or any(
+                not reason and candidates._OPERATOR.search(text)
+                and (candidates._WRAPPER.search(text) or candidates._CLOCK.search(text))
+                for _, text, reason in candidates._extract(draft))):
+            return dict(status="review_required", partial=True, checked=0, unchecked=0,
+                        conflicts=0, issues=[], items=[], observation_gaps=gaps.report("binding"))
         return {}
     if witness is None:
         witness = replay.review(draft, samples, unit, args, context)
@@ -373,18 +390,22 @@ def review(draft, samples, unit=None, args=None, context=None, witness=None):
               for q in witness.get("items", [])}
     prose = list(_prose(draft))
     periods = _periods(prose) if arithmetic else {}
-    first, observed = None, {}
-    wants_first = automatic or any(
+    first, observed, missing = None, {}, None
+    wants_first = diagnose or automatic or any(
         _FIRST.search(s) and _PROPERTY.search(s) and _FAILURE.search(s)
         and _timing_statement(s, blocks[0][3][0]) for _, s in prose)
     if len(blocks) == 1 and (wants_first or any(
             arithmetic and _END.search(s) and _timing_statement(s, blocks[0][3][0])
             and _anchors(s) for _, s in prose)):
-        capture = _capture(blocks[0], samples, args, context, unit)
+        capture, missing = _capture(blocks[0], samples, args, context, unit, wants_first)
         if capture:
             observed, first, low, high, unit = capture
             if not wants_first:
                 first = None
+        if not wants_first:
+            missing = None
+    elif len(blocks) > 1 and wants_first:
+        missing = gaps.report("binding")
     items, issues = [], []
     total = conflicts = matched = 0
     for line, sentence in prose:
@@ -429,7 +450,7 @@ def review(draft, samples, unit=None, args=None, context=None, witness=None):
         target = issues if conflict else items
         if len(target) < _LIMIT:
             target.append(item)
-    if not total and not first:
+    if not total and not first and not missing:
         return {}
     visible = (issues + items)[:_LIMIT]
     out = dict(status="contradicted" if issues else "review_required", partial=True,
@@ -438,6 +459,10 @@ def review(draft, samples, unit=None, args=None, context=None, witness=None):
                omitted_issues=conflicts-len(issues), unit=unit, scope=_NOTE)
     if first:
         out["first_sampled"] = first
+    elif missing:
+        out["observation_gaps"] = missing
+        if not total:
+            out.pop("scope")
     return out
 
 
@@ -471,4 +496,4 @@ def hint(report):
             return f"核对答卷 L{line}。同一复位段内已有更早的失败候选。{ref}未实测勿断定首报。"
         return (f"核对答卷 L{line}。以前件末沿为起点，本次后件在{when}求值。{ref}"
                 "区分前一笔失败和本次前件，沿后打印不能代替时钟沿。未实测勿写死首报时刻。")
-    return ""
+    return gaps.hint(report.get("observation_gaps"))

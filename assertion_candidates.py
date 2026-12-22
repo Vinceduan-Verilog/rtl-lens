@@ -19,10 +19,7 @@ _WRAPPER = re.compile(
     r"\bassert(?:\s*\(|\s+property\b)[^;]*(?:;|\Z)"
     r"|\bproperty\s+([a-zA-Z_]\w*)\s*;.*?(?:\bendproperty\b|\Z)", re.S | re.A
 )
-_NAMED = re.compile(
-    r'assert\s+property\s*\(\s*([a-zA-Z_]\w*)\s*\)'
-    r'(?:\s*else\s+\$error\s*\(\s*""(?:\s*,\s*[\w$\[\]().]+)*\s*\))?\s*;?'
-)
+_NAMED = assertion_syntax.NAMED_ASSERTION
 _CLOCK = re.compile(r"@\s*\(\s*(posedge|negedge)\s+(\w+)\s*\)")
 _EXAMPLE = re.compile(
     r"反例|错例|误写|错误写法|(?:不要|不能|不应|别)(?:写成|这样写|这么写|使用|用)"
@@ -166,7 +163,7 @@ def _entries(draft):
     """Group local property declarations and simple references to the same property."""
     parts, unsafe = _parts(draft)
     for first, _, code, matches, reason, fenced in parts:
-        local = code if fenced and not reason and re.search(r"\b(?:wire|assign)\b", code) else ""
+        local = code if fenced and not reason and re.search(r"\b(?:wire|logic|assign)\b", code) else ""
         names = Counter(m[1] for m in matches if m[1])
         position = 0
         for m in matches:
@@ -247,6 +244,8 @@ def _inspect(line, text, reason, args, reference, samples, prepared, wire=None):
     examples = report["examples"]
     item.update(healthy=semantics["healthy"], gate=scope.get("gate", "unverified"),
                 clock=scope.get("clock", "unverified"), status="review_required")
+    if "index_check" in semantics:
+        item["index_check"] = semantics["index_check"]
     if "healthy" in args and (not same_edge or item["clock"] == "mismatch"):
         item.update(healthy="unknown", reason="Verify the sampling clock before replay.")
     elif "conditional_healthy" in semantics:

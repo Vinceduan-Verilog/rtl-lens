@@ -6,6 +6,7 @@ period supplied by the caller is an assumption, never inferred from sparse logs.
 import re
 from decimal import Decimal, Inexact, localcontext
 
+import assertion_semantics as sem
 import assertion_syntax
 import reset_barrier
 from sample_check import _number
@@ -24,8 +25,8 @@ SCHEMA = {
         "units. Use enable_after=1 if the new enable is first sampled on the next edge. "
         "Without period, a unique same-clock cycle counter can identify the evaluation sample. "
         "delay is an extra fixed ##N. Optional field and expected test equality at evaluation. "
-        "Check period_check. A sparse gap cannot prove a period. Copy the actual primary "
-        "SVA implication into property_text for operator, width and healthy example checks."
+        "Check period_check. A sparse gap cannot prove a period. Supply property_text "
+        "or put one complete primary SVA in a separate sv fence in the draft."
     ),
     "properties": {
         "line": {"type": "integer", "minimum": 1, "maximum": _LIMIT},
@@ -105,6 +106,28 @@ def _pre(fields):
     return bool(phases) and all(p == "pre" for p in phases)
 
 
+def _axis(rows, unit):
+    """An explicit unit cannot override a reset or sample on another time axis."""
+    from evidence import _AmbiguousTime, _timestamp
+
+    for row in rows:
+        text = row.get("text", "")
+        if not isinstance(text, str):
+            continue
+        try:
+            _, label, weak = _timestamp(text, text.lstrip().startswith("{"))
+        except _AmbiguousTime:
+            return "mixed"
+        except (ValueError, RecursionError):
+            # Unparseable records are handled as gaps and potential barriers.
+            continue
+        if label and not weak:
+            if unit is not None and label != unit:
+                return "mixed"
+            unit = label
+    return unit
+
+
 def _cycles(samples, ref, offset, end):
     """Only use explicit cycle counts. Reject reused counters or contradictory edges."""
     start, identity = ref[:2]
@@ -158,13 +181,75 @@ def _barriers(rows, scope, start, first_line):
             event, fields = _columns(text)
         except (ValueError, RecursionError):
             event, fields = None, {}
-        if ((not event and reset_barrier.text_barrier(text))
+        malformed_reset = not event and (
+            reset_barrier.text_barrier(text)
+            or text.lstrip().startswith("{") and reset_barrier.plausible(text))
+        if (malformed_reset
                 or (event and reset_barrier.affects(fields.get("scope"), scope)
                     and reset_barrier.inhibited(event, fields))):
             if row.get("weak_time_field") or not stamp or not _DECIMAL.fullmatch(stamp):
                 yield start
             else:
                 yield Decimal(stamp)
+
+
+def _frame(fields, names):
+    values = {}
+    for name in names.intersection(fields):
+        try:
+            values[name] = sem._observation(fields[name])
+        except ValueError:
+            # X/Z on an irrelevant input cannot supply a value or rewrite an edge.
+            continue
+    return values
+
+
+def _disable_times(context, disable, scope):
+    """An asynchronous disable can cancel an attempt even between clock samples."""
+    from assertion_scope import _names
+    from consumption_review import _columns
+
+    if not disable:
+        return
+    names = set(_names(disable))
+    for row in context:
+        text = row.get("text", "")
+        if not any(name in text for name in names):
+            continue
+        try:
+            event, fields = _columns(text)
+        except (ValueError, RecursionError):
+            event, fields = None, {}
+        if not event:
+            yield Decimal(-1)
+            continue
+        if not names.intersection(fields) or not reset_barrier.affects(fields.get("scope"), scope):
+            continue
+        try:
+            sampled = sem._Replay([{}, _frame(fields, names), {}])
+            if sampled.word(disable, 1).bits == 0:
+                continue
+        except ValueError:
+            pass
+        tick = row.get("time")
+        if row.get("weak_time_field") or not isinstance(tick, str) or not _DECIMAL.fullmatch(tick):
+            yield Decimal(-1)
+        else:
+            yield Decimal(tick)
+
+
+def _cancellations(context, local, disable, scope, bound):
+    """Include explicitly named resets even if the property omitted disable iff."""
+    if disable:
+        yield from _disable_times(context, disable, scope)
+    if "reset" in bound:
+        if bound.get("reset_active") not in (0, 1):
+            raise ValueError
+        name = bound["reset"]
+        inactive = str(1 - bound["reset_active"])
+        cancel = ("!=", ("name", name), ("literal", inactive))
+        yield from _disable_times(context, cancel, scope)
+        yield from (rec[0] for _, rec in local if name not in rec[2])
 
 
 def _period_check(samples, ref, target, period, cycles):
@@ -200,7 +285,7 @@ def _period_check(samples, ref, target, period, cycles):
                 reason="Sparse prints only constrain a period. Verify clock settings or cycle counts.")
 
 
-def derive(rows, spec, unit, *, context=None):
+def derive(rows, spec, unit, *, context=None, scope=None):
     """Check timing separately from any claim of a property failure."""
     validate(spec)
     offset = spec.get("enable_after", 0) + int(spec["operator"] == "|=>") + spec.get("delay", 0)
@@ -208,7 +293,7 @@ def derive(rows, spec, unit, *, context=None):
            "unit": unit, "comparison": "unknown",
            "scope": ("Conditional on antecedent, continuous clock, stated enable timing and no "
                      "disable. A pre-edge value mismatch is not an observed assertion report.")}
-    declared_clock = None
+    declared_clock = disable = None
     if "property_text" in spec:
         text = assertion_syntax.expression(spec["property_text"])
         if any(token in text for token in ('"', "//", "/*", "*/", '`')):
@@ -236,11 +321,15 @@ def derive(rows, spec, unit, *, context=None):
             out.update(status="contradicted", reason="Extra delay is absent from property_text.")
             return out
         try:
-            assertion_syntax.parse(text)
+            disable = assertion_syntax.parse(text)[0]
         except ValueError:
             out["reason"] = "Unsupported SVA. Check temporal constructs and clocking in a simulator."
             return out
         declared_clock = re.search(r"@\s*\(\s*(posedge|negedge)\s+(\w+)\s*\)", text)
+    context = rows if context is None else context
+    if _axis(context, unit) == "mixed":
+        out["reason"] = "Verify time units before comparing clock and reset samples."
+        return out
     anchors = [row for row in rows if row.get("line") == spec["line"]]
     ref = _sample(anchors[0]) if len(anchors) == 1 else None
     if not ref or not _pre(ref[2]) or ref[3]:
@@ -258,11 +347,15 @@ def derive(rows, spec, unit, *, context=None):
     with localcontext() as ctx:
         ctx.prec = 64
         end = start + period * offset if period else None
-    barrier = min(_barriers(rows if context is None else context, identity[0], start, spec["line"]),
-                  default=None)
+    local = ((r, item) for r, item in samples if item[1] == identity and _pre(item[2]))
+    barriers = list(_barriers(context, identity[0], start, spec["line"]))
+    barriers.extend(start if t < 0 else t for t in
+                    _cancellations(context, local, disable, identity[0], scope or {})
+                    if t < 0 or t >= start)
+    barrier = min(barriers, default=None)
     if barrier is not None:
         if barrier == start or (end is not None and barrier <= end):
-            out["reason"] = "Reset or flush may cancel the property attempt."
+            out["reason"] = "Reset, flush or disable may cancel the property attempt."
             return out
         samples = [(r, item) for r, item in samples if item[0] < barrier]
     cycles = _cycles(samples, ref, offset, end) if offset else {}
@@ -273,7 +366,8 @@ def derive(rows, spec, unit, *, context=None):
     lag = spec.get("enable_after", 0)
     if offset and "period" not in spec:
         if offset not in cycles:
-            out["reason"] = "Provide a verified clock period. Sparse event rows are not consecutive ticks."
+            out["reason"] = ("Reset, flush or disable may cancel the property attempt." if barrier is not None
+                             else "Provide a verified clock period. Sparse event rows are not consecutive ticks.")
             return out
         trigger, target = cycles.get(lag), cycles[offset]
         out["basis"] = "Assumes cycle is a free-running counter of this sampling edge."

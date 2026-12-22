@@ -1,6 +1,16 @@
-# EdgeWeave 0.42.0 测试与复现
+# EdgeWeave 0.43.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.43.0 动态下标与采样边界
+
+在发布包根目录运行 `python3 -I -B -X utf8 selftest.py --all`。以下用例使用合成输入，不依赖远程模型。
+
+- `test_dynamic_arrays43.py`、`test_dynamic_alias43.py` 和 `test_assertion_wires42.py` 覆盖换槽同值、两级下标、历史取值、连续赋值及缺失布局。固定原槽和跟随新选择器分别作对照。
+- `test_width_arithmetic43.py` 比较扩位先后顺序、带符号边界、局部截断与不同字段片段。合成反例只能提示待核实的合法输入。
+- `test_observation_gaps43.py` 检查缺周期、混合单位、同名实例、前后态、跨复位、异步取消及显式时序与属性不一致。缺观测时不能从估算周期推出实测报警。
+- `test_timeline43.py` 反向展开每项采样并逐字段核对，检查物理顺序、跨时钟交错、重复值、超长行、窗口截断和文件替换。
+- `test_review_digest43.py` 比较精简与常规报告中的矛盾、实际引用、条件性失败时间和换槽提醒，检查弱提示与修订预算。传输量、输出 token、调用次数和模型端耗时应分别测量。
 
 ## 0.42.0 证据与修订回归
 

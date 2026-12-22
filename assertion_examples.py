@@ -1,8 +1,10 @@
 """Bounded two-state probes. No reachability inference or automatic legal verdict."""
 
 from collections import ChainMap
+from typing import NamedTuple, Optional
 
 import assertion_concurrency
+import assertion_declarations
 import assertion_semantics as sem
 import assertion_syntax
 
@@ -29,47 +31,61 @@ def _key(node):
     raise ValueError
 
 
-def _operand(node, at, *, result=False):
+def _operand(node, at, shapes):
     """Find the source field under a cast, zero pad or replicated sign bit."""
     signed = False
+    before_sign = 0
     pad = 0
     while True:
         if node[0] == "$past":
             at -= 1
             node = node[1]
         elif node[0] == "cast":
+            if signed and not before_sign:
+                before_sign = node[1]
             node = node[2]
-        elif result and node[0] == "$unsigned":
+        elif node[0] == "$unsigned":
             node = node[1]
         elif node[0] == "$signed":
             signed = True
+            before_sign = 0
             node = node[1]
         elif node[0] == "concat" and len(node) == 3:
             prefix, node = node[1:]
             if prefix[0] == "literal" and not _literal(prefix).bits:
+                # An outer signed cast of an explicitly zero-padded count does
+                # not, on its own, identify the inner count as signed.
+                signed = False
                 pad += _literal(prefix).width
             elif prefix[0] == "concat" and len(prefix) == 2 and prefix[1][0] == "repeat":
                 sign = prefix[1][2]
                 if sign[0] == "concat" and len(sign) == 2:
                     sign = sign[1]
-                if sign[0] != "bit" or node[0] != "slice" or (
-                    sign[1] != node[1] or _literal(sign[2]).bits != node[2]
-                ):
+                if node[0] == "slice":
+                    base, high = node[1:3]
+                else:
+                    base = node
+                    high = _field(node, shapes)[1]
+                    if not high:
+                        raise ValueError
+                    high -= 1
+                if sign[0] != "bit" or sign[1] != base or _literal(sign[2]).bits != high:
                     raise ValueError
                 signed = True
                 pad += prefix[1][1]
             else:
                 raise ValueError
         else:
-            return node, at, signed, pad
+            return node, at, signed, pad, before_sign
 
 
 class _Trial:
     """Pack small, explicit vectors. Replay filters conflicting constraints."""
 
-    def __init__(self, shapes, arrays):
+    def __init__(self, shapes, arrays, declared=None):
         self.shapes = ChainMap({}, shapes)
         self.arrays = arrays
+        self.declared = declared
         self.frames = [{}, {}, {}]
 
     def write(self, at, key, value, width=1, low=0, field=None):
@@ -77,6 +93,8 @@ class _Trial:
             raise ValueError
         root = key.split("[")[0]
         if self.arrays is not None:
+            if root in getattr(self.arrays, "inner", {}):
+                raise ValueError
             bounds = self.arrays.get(root)
             if bounds and (
                 root == key or not bounds[0] <= int(key[len(root) + 1:-1]) <= bounds[1]
@@ -153,61 +171,179 @@ def _field(node, shapes):
     return key, shapes.get(key.split("[")[0], shapes.get(key, (None,)))[0], 0
 
 
-def _arithmetic(t, dest, expr, at, checks, negative):
-    """Compute the proposed reference in unbounded integers, outside SV sizing."""
+class _Input(NamedTuple):
+    phase: int
+    key: Optional[str]
+    width: Optional[int]
+    low: int
+    signed: bool
+    pad: int
+    fixed: Optional[int]
+    widened: bool = False
+
+
+def _source(node, phase, shapes):
+    """Track the sign of the source field separately from the SVA cast order."""
+    node, phase, signed, pad, before_sign = _operand(node, phase, shapes)
+    if node[0] == "neg":
+        # A unary minus may itself be sized by the enclosing comparison.
+        # Keep the mathematical offset here and let replay apply that sizing.
+        word = _literal(node[1])
+        return _Input(phase, None, word.width, 0, True, pad, -word.number(word.signed))
+    if node[0] == "literal":
+        word = _literal(node)
+        signed = word.signed or (signed and before_sign <= word.width)
+        value = word._replace(signed=signed).number(signed)
+        return _Input(phase, None, word.width, 0, signed, pad, value)
+    key, width, low = _field(node, shapes)
+    _, sign, fixed = shapes.get(key.split("[")[0], shapes.get(key, (None, False, None)))
+    native = node[0] != "slice" and sign
+    widened = signed and not native and before_sign > (width or 0)
+    signed = native or (signed and not (fixed is not None and widened))
+    if fixed is not None:
+        sem._checked(low + width)
+        fixed = sem._Word(width, signed, (fixed >> low) % (1 << width)).number(signed)
+    return _Input(phase, key, width, low, signed, pad, fixed, widened)
+
+
+def _numbers(inputs, op, variant):
+    """Try -1, a second negative boundary, or a positive carry. Keep constants fixed."""
+    numbers = [x.fixed for x in inputs]
+    maxima = [(1 << (x.width - int(x.signed))) - 1 for x in inputs]
+    if variant == "carry":
+        if op != "+" or any(v is not None and v < 0 for v in numbers):
+            raise ValueError
+        for i in (0, 1):
+            if numbers[i] is None:
+                numbers[i] = maxima[i] if i == 0 or inputs[0].fixed is not None else 1
+                if not 0 < numbers[i] <= maxima[i]:
+                    raise ValueError
+        return numbers
+    # A narrow source is most likely to change when context supplies the width.
+    signs = sorted((i for i in (1, 0) if inputs[i].signed and numbers[i] is None),
+                   key=lambda i: inputs[i].width)
+    if any(n is not None and n < 0 for n in numbers):
+        if variant != "negative":
+            raise ValueError
+    elif signs:
+        if variant == "negative":
+            numbers[signs[0]] = -1
+        else:
+            if variant == "other" and len(signs) < 2:
+                raise ValueError
+            i = signs[1 if variant == "other" else 0]
+            magnitude = 1 << (inputs[i].width - 1)
+            if magnitude <= 1 and variant != "other":
+                raise ValueError
+            numbers[i] = -magnitude
+    else:
+        raise ValueError
+    for i, n in enumerate(numbers):
+        if n is None:
+            # Avoid manufacturing an unsigned address underflow if a larger
+            # legal base can exercise the same sign boundary.
+            n = max(2, 1 - numbers[1 - i]) if op == "+" else 2
+            numbers[i] = min(n, maxima[i])
+    return numbers
+
+
+def _arithmetic(t, dest, expr, variant, at, checks):
+    """Form a modular reference independently, then replay the original SV expression."""
     out, width, low = _field(dest, t.shapes)
     if low:
         raise ValueError
-    expr, when, _, extra = _operand(expr, at, result=True)
+    original = expr
+    expr, when, _, extra, _ = _operand(expr, at, t.shapes)
     if expr[0] not in ("+", "-"):
         raise ValueError
-    operands = []
-    for operand in expr[1:]:
-        node, phase, signed, pad = _operand(operand, when)
-        key, bits, shift = _field(node, t.shapes)
-        if node[0] == "name" and t.shapes.get(key, (None, False))[1]:
-            signed = True
-        operands.append((phase, key, bits, shift, signed, pad))
+    operands = [_source(node, when, t.shapes) for node in expr[1:]]
+    if all(x.key is None or x.fixed is not None for x in operands):
+        raise ValueError
+    if any(x.key == out and x.phase == at for x in operands):
+        raise ValueError
+    if t.declared is not None and any(
+        key and key.split("[")[0] not in t.declared for key in (out, *(x.key for x in operands))
+    ):
+        raise ValueError  # An unresolved RTL parameter must not acquire a guessed width.
     a, b = operands
-    if a[1] == b[1] or any(x[1] == out and x[0] == at for x in operands):
+    base = a.width or b.width or ((width - max(a.pad, b.pad)) if width else 8)
+    operands = [x._replace(width=sem._checked(x.width or base)) for x in operands]
+    # Next to an explicitly signed offset, $signed(W'(count)) may legitimately
+    # convert a zero-extended unsigned count. Do not invent a second offset.
+    if any(x.signed and x.fixed is None and not x.widened for x in operands):
+        operands = [x._replace(signed=False) if x.widened else x for x in operands]
+    a, b = operands
+    if (a.key == b.key and a.phase == b.phase
+            and max(a.low, b.low) < min(a.low + a.width, b.low + b.width)):
         raise ValueError
-    if negative != (a[4] or b[4]) or (negative and a[4] and b[4]):
-        raise ValueError
-    if not negative and expr[0] != "+":
-        raise ValueError
-    base = a[2] or b[2] or ((width - max(a[5], b[5])) if width else 8)
-    natural = max((x[2] or base) + x[5] for x in operands)
+    natural = max(x.width + x.pad for x in operands)
     # A split upper-zero/lower-sum check still has a single wide result.
     high = max((x[2] + 1 for check in checks if check[0] in ("==", "===")
                 for x in check[1:] if x[0] == "slice" and x[1] == ("name", out)), default=0)
     out_width = sem._checked(max(high, width or natural + extra))
-    numbers = []
-    for phase, key, bits, shift, signed, _ in operands:
-        n = sem._checked(bits or base)
-        if negative:
-            value = -1 if signed else min(2, (1 << n) - 1)
-        else:
-            value = (1 << n) - 1 if not numbers else 1
-        t.write(phase, key, value, n + shift, shift, n)
-        numbers.append(value)
+    numbers = _numbers(operands, expr[0], variant)
+    for x, value in zip(operands, numbers):
+        if x.key is not None:
+            storage = max(y.low + y.width for y in operands if y.key == x.key)
+            t.write(x.phase, x.key, value, storage, x.low, x.width)
+    if not width:
+        # A declared cast may widen the RHS beyond the guessed field widths.
+        # Never manufacture a failed carry by guessing a narrower destination.
+        rhs = sem._Replay(sem._frames(t.sample())).word(original, at)
+        out_width = sem._checked(max(out_width, rhs.lower_bound))
     x, y = numbers
     result = x + y if expr[0] == "+" else x - y
     t.write(at, out, result, out_width)
     return "Assume {} holds {} {} ({}) modulo its width.".format(out, x, expr[0], y)
 
 
-def _plans(trigger, checks, at):
+def _attributed(sample, at, checks, args):
+    """Do not attribute a different failed conjunct to an arithmetic probe."""
+    dest, expr, _ = args
+    replay = sem._Replay(sem._frames(sample))
+    if replay.word(("==", dest, expr), at).bits == 0:
+        return True
+    if dest[0] != "slice":
+        return False
+    # A separate expected-zero high slice can be the actual point of carry loss.
+    for term in checks:
+        if term[0] not in ("==", "==="):
+            continue
+        for upper, zero in (term[1:], term[:0:-1]):
+            if (upper[0] == "slice" and upper[1] == dest[1] and upper[3] == dest[2] + 1
+                    and zero[0] == "literal" and not _literal(zero).bits
+                    and replay.word(term, at).bits == 0):
+                return True
+    return False
+
+
+def _plans(trigger, checks, at, shapes):
     guards = list(_terms(trigger))
     for check in checks:
         if check[0] in ("==", "==="):
             for dest, expr in (check[1:], check[:0:-1]):
                 if expr[0] == "$past" and expr[1] == dest:
                     yield "hold", (dest,)
-                if dest[0] in ("name", "slice") and expr[0] in (
-                    "+", "-", "$past", "cast", "concat", "$signed", "$unsigned"
-                ):
-                    yield "negative_offset", (dest, expr)
-                    yield "carry", (dest, expr)
+                if dest[0] not in ("name", "slice"):
+                    continue
+                try:
+                    inner, when, _, _, _ = _operand(expr, at, shapes)
+                    if inner[0] not in ("+", "-"):
+                        continue
+                    inputs = [_source(x, when, shapes) for x in inner[1:]]
+                except ValueError:
+                    continue
+                # Reserve attempts for independent boundaries, without spending
+                # the bounded budget on negative probes of unsigned-only sums.
+                variables = sum(x.signed and x.fixed is None for x in inputs)
+                if variables or any(x.fixed is not None and x.fixed < 0 for x in inputs):
+                    yield "negative_offset", (dest, expr, "negative")
+                if variables:
+                    yield "negative_offset", (dest, expr, "boundary")
+                if variables > 1:
+                    yield "negative_offset", (dest, expr, "other")
+                if inner[0] == "+":
+                    yield "carry", (dest, expr, "carry")
         elif check[0] == "$stable":
             yield "hold", (check[1],)
         elif check[0] == "bit" and at == 1 and any(
@@ -237,7 +373,7 @@ def _apply(t, kind, args, at, checks):
         t.gate(args[0], at, 1)
         t.gate(args[1], at, 0)
         return "Assume independent channels, with one stalled while the other transfers."
-    return _arithmetic(t, *args, at, checks, kind == "negative_offset")
+    return _arithmetic(t, *args, at, checks)
 
 
 def review(property_text, healthy=None, declarations=None, *, scope=None):
@@ -270,11 +406,12 @@ def review(property_text, healthy=None, declarations=None, *, scope=None):
             out.update(status="candidate", scenario=pair["kind"], tried=2, triggered=2,
                        examples=[pair])
             return out
-    for kind, args in _plans(trigger, checks, at):
+    facts = declarations if isinstance(declarations, assertion_declarations.ModuleFacts) else None
+    for kind, args in _plans(trigger, checks, at, shapes):
         if out["tried"] >= 12:
             break
         out["tried"] += 1
-        t = _Trial(shapes, arrays)
+        t = _Trial(shapes, arrays, facts)
         try:
             t.gate(trigger, 1)
             if disable:
@@ -293,6 +430,12 @@ def review(property_text, healthy=None, declarations=None, *, scope=None):
         if result not in ("satisfied", "violated"):
             continue
         out["triggered"] += 1
+        if result == "violated" and kind in ("negative_offset", "carry"):
+            try:
+                if not _attributed(sample, at, checks, args):
+                    continue
+            except ValueError:
+                continue
         example = dict(kind=kind, result=result, sample=sample, assumption=assumption)
         if len(str(example)) > 1400:
             out["omitted_result"] = result
@@ -301,7 +444,8 @@ def review(property_text, healthy=None, declarations=None, *, scope=None):
                 out["examples"] = []
                 break
             continue
-        out["examples"] = [example]
+        if result == "violated" or not out["examples"]:
+            out["examples"] = [example]
         if result == "violated":
             out["status"] = "candidate"
             break

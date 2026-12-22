@@ -1,4 +1,4 @@
-# EdgeWeave（沿迹）使用指南 · 0.42.1 开发分支
+# EdgeWeave（沿迹）使用指南 · 0.43.0
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
@@ -6,9 +6,37 @@
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
 
-### 独立补充检查 · 断言使用局部 wire
+<a id="review-043"></a>
 
-本分支在 0.42.0 基础上增加局部参考表达式的检查。它没有进入 0.42.0 发布包。单个代码块内的定宽 wire 声明和唯一连续赋值可参与后件复核。工具只展开一层，并按声明位宽和有符号性处理赋值。修改被引用的参考公式会触发修订差异。条件赋值、多驱动、引用环、跨块绑定和复杂动作块仍需单独核实。
+### 0.43.0 跨沿数组、采样缺口和短答卷
+
+配套更新 [芯片验证 Skill](skills/rtl-lens/SKILL.md) 和 MCP。索引已就绪时从原始现象直接进 `debug_start`。以 8–10 次查询为典型目标，指引不会强制限制模型生成长度、思考量、费用或实际用时。
+
+**一次读取更多物理行。** 对没有映射的普通文本日志，先向 `trace_events` 传 `{"timeline":true}`。省略 limit 最多看尾部 512 条匹配采样，实际返回仍受 14,500 字节限制。事件、实例、时钟、边沿、采样相位和字段列表必须能一致分组。每组 fixed 是共有字段，columns 是其余字段名。例中两次观测都看到 valid=1、ready=0，第三次才看到 ready=1。
+
+```json
+{"fixed":"REQ scope=top.u clock=clk sample=pre","columns":"valid ready","samples":["L2@100 L4@110 | 1 0","L8@140 | 1 1"]}
+```
+
+按 L 后的物理行号还原各组顺序，@ 后的时刻以顶层 time_unit 为准。每个列值只适用于竖线前明确列出的采样。两次相等不能证明中间状态不变。无法可靠分组的记录保留原文。returned 统计采样数，rows 长度是组数加未分组行数。遇到 partial、truncated、混合单位或没有绝对行号的字节尾窗，不能推断最早异常。需要原文时，用 `{"lines":[2,4,8]}` 单独查有物理行号的记录。原来的 compact 和常规 trace_events 视图继续可用。
+
+**会换槽的断言。** 将下列合成输入交给已附加采样日志的 `transaction_chain`。两个采样沿之间，选择器从 bank=0、idx=1 切换为 bank=1、idx=2。样本只需列出实际相关元素。
+
+```json
+{"answer_review":{"brief":true,"draft":"~~~sv\nassert property (@(posedge clk) fire |=> $stable(cells[bank][idx]));\n~~~","healthy":{"pre":{"fire":1,"bank":0,"idx":1,"cells[0][1]":5},"next":{"bank":1,"idx":2,"cells[0][1]":7,"cells[1][2]":5}}}}
+```
+
+`semantics.healthy=satisfied` 表示附带的样本上表达式求值为真。这里新槽值 5 恰好等于旧值 5，但原槽内已变成 7。因此 `index_check.status=changed` 会和求值结果同时出现。若协议要求原槽保持，可把后件改成 `cells[$past(bank)][$past(idx)] == $past(cells[bank][idx])`，再用同一样本回放。这个例子没有证明哪种事务行为合法。same 只适用于给定的取值，unverified 需要补充证据。
+
+可复核一至两个动态下标、有限的历史选择及定宽元素的位选和切片。优先提供目标 module 与明确位宽。只按已支持的静态声明或样本展开的元素做二态检查，无法推断 `new[]` 的分配长度、队列生命周期或越界读取值。未知布局、历史不足、混用整字和矛盾元素都应检查 inputs 的 missing、unused_packed 和 warnings。不会从故障日志自动生成健康测试的结论。
+
+**首报和观测缺口。** `assertion_edge.first_sampled` 只说明当前观测窗口内、给定假设下可证的失败尝试。不能据此断言模拟器已报警。若缺连续周期、同一实例、明确边沿、使能、复位、历史或实际数组元素，先看 `observation_gaps` 的 codes、action 及可用的 fields、lines。trigger_line 只指已知的触发位置。earlier_change 只定位更早的状态变化。用原始信号名逐沿补采后再查。分别保留更新前采样、NBA 后打印与后件所需的下一采样。失效或不明确的复位段不用于证明一次跨沿失败。
+
+**控制重复输出。** `answer_review.brief=true` 合并普通检查计数，保留未查数量、关键冲突、观测缺口和下标风险。比较时检查 summaries、submission、window 和 reduced。太大的请求仍应按独立结论拆分。draft 仅放关键 L 行取值、结论、检查点和一条完整的 sv 围栏属性。若属性和所在模块可明确识别，无需在 assertion.property_text 再抄一遍。需要核对时钟时仍给出 assertion.line 和 operator。仅有下标重选的可能性时提供提示。样本已显示换槽或出现合成算术反例时，闭环可请求一次局部复核。运行 `review-answer --claude-stop` 时仍需显式启用 `--close-loop` 才能要求模型修订。
+
+### 0.42.1 分支合入的局部参考式
+
+同一 sv 代码块内的定宽 wire，以及定宽 logic 和唯一连续赋值可参与后件复核。工具只展开一层，并按声明位宽和有符号性处理赋值。修改被引用的参考公式会触发修订差异。条件赋值、多驱动、引用环、跨块绑定和复杂动作块仍需单独核实。
 
 下面是独立的合成例子。若计数值为 40，8 位偏移为 0xff，数学预期是 39。把无符号计数直接与 8 位 $signed 偏移相加可能先发生零扩展。先将偏移明确扩为 16 位，再参与加法。
 

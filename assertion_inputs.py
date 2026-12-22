@@ -1,5 +1,7 @@
 """Complete only caller-supplied healthy attempts. No observation or log access."""
 
+import re
+
 import assertion_declarations
 import assertion_semantics as sem
 import assertion_syntax
@@ -8,45 +10,6 @@ import assertion_syntax
 def declarations(source, module=""):
     """Map a name to (element width, signed, optional literal constant)."""
     return assertion_declarations.scan(source, module)[0]
-
-
-def _requests(parsed, elements, selects):
-    """Yield sample dependencies in the phase where each operand is evaluated."""
-    disable, gate, op, result = parsed
-    target = 1 if op == "|->" else 2
-    seen = set()
-
-    def walk(node, at):
-        if not node or (node, at) in seen:
-            return
-        if at < 0:
-            raise ValueError
-        seen.add((node, at))
-        if node[0] in ("bit", "slice"):
-            base = node[1]
-            if base[0] == "name":
-                selects.add((at, base[1]))
-            elif base[0] == "bit":
-                # The replay grammar requires an element key for a double select.
-                elements.add(base[1][1])
-        if node[0] == "name":
-            yield at, node[1], None
-        elif node[0] == "bit" and node[1][0] == "name":
-            yield from walk(node[2], at)
-            yield at, node[1][1], node[2]
-        elif node[0] in ("$past", "$stable"):
-            yield from walk(node[1], at - 1)
-            if node[0] == "$stable":
-                yield from walk(node[1], at)
-        else:
-            for child in node[1:]:
-                if isinstance(child, tuple):
-                    yield from walk(child, at)
-
-    yield from walk(disable, 1)
-    yield from walk(disable, target)
-    yield from walk(gate, 1)
-    yield from walk(result, target)
 
 
 def _literal(bits, width, signed):
@@ -60,6 +23,34 @@ def _size(key, raw, fact):
             or (const is not None and word.bits != const)):
         raise ValueError(f"{key} conflicts with its RTL width, sign or constant.")
     return raw if word.width else _literal(word.bits, width, signed)
+
+
+def _dimensions(arrays, name):
+    if name not in arrays:
+        return ()
+    inner = getattr(arrays, "inner", {}).get(name)
+    return (arrays[name], inner) if inner else (arrays[name],)
+
+
+def _fact(key, root, fact, dims):
+    """Validate the complete address, including cells not used in this attempt."""
+    indices = [int(v) for v in re.findall(r"\[(\d+)\]", key)]
+    if not dims:
+        if not indices:
+            return fact
+        if len(indices) != 1 or indices[0] >= fact[0] or fact[2] is not None:
+            raise ValueError(f"Use the complete vector {root}.")
+        return 1, False, None
+    if not indices and len(dims) == 1 and dims[0][2]:
+        width = fact[0] * (dims[0][1] + 1)
+        if width > 256:
+            raise ValueError(f"Use {root}[index] for a packed vector above 256 bits.")
+        return width, False, None
+    if len(indices) != len(dims):
+        raise ValueError(f"Use an explicit healthy element {root}" + "[index]" * len(dims) + ".")
+    if any(not lo <= value <= hi for value, (lo, hi, _) in zip(indices, dims)):
+        raise ValueError(f"{key} is outside the declared bounds.")
+    return fact
 
 
 def _enable(disable, facts):
@@ -81,11 +72,12 @@ def _fill(parsed, healthy, facts, arrays, assume_enabled, info):
         sem.validate(healthy)
         by_phase = healthy if isinstance(healthy.get("pre"), dict) else {"pre": healthy}
         frames = [dict(by_phase.get(p, {})) for p in sem._PHASES]
-    elements, selects = set(), set()
-    requests = list(_requests(parsed, elements, selects))
+    requests = list(assertion_syntax.accesses(*parsed))
     if isinstance(facts, assertion_declarations.ModuleFacts):
         # A sized observation gives a width but cannot establish dimension
         # order, index direction or the mapping from subscripts to bits.
+        selects = {(at, name) for at, name, idx, part in requests if idx or part}
+        elements = {name for _, name, idx, part in requests if len(idx) + bool(part) > 1}
         unresolved = sorted((at, name) for at, name in selects if name not in facts)
         if unresolved:
             info["unresolved_layout"] = sorted({name for _, name in unresolved})[:12]
@@ -95,7 +87,7 @@ def _fill(parsed, healthy, facts, arrays, assume_enabled, info):
                 name in elements and any(key.startswith(name + "[") for key in frame)
             ):
                 raise ValueError(f"Cannot select bits from {name} without a known RTL layout.")
-    used = {name for _, name, _ in requests}
+    used = {name for _, name, _, _ in requests}
     reset, enabled = _enable(parsed[0], facts) if assume_enabled else (None, None)
     if reset in arrays:
         reset = None
@@ -111,29 +103,17 @@ def _fill(parsed, healthy, facts, arrays, assume_enabled, info):
 
     # Type the same observation consistently on every edge, even if only one
     # edge is used by the property. Never change a caller-supplied sized value.
+    ranks = {}
     for at, frame in enumerate(frames):
         for key, raw in frame.items():
             root = key.split("[")[0]
+            ranks[root] = key.count("[")
             if root not in used or root not in facts:
                 continue
-            fact = facts[root]
-            if root in arrays:
-                low, high, packed = arrays[root]
-                if root == key:
-                    if not packed:
-                        raise ValueError(f"Use an explicit healthy element {root}[index].")
-                    fact = (fact[0] * (high + 1), False, None)
-                    if fact[0] > 256:
-                        raise ValueError(f"Use {root}[index] for a packed vector above 256 bits.")
-                elif not low <= int(key[len(root) + 1:-1]) <= high:
-                    raise ValueError(f"{key} is outside the declared bounds.")
-            elif root != key:
-                if int(key[len(root) + 1:-1]) >= fact[0] or fact[2] is not None:
-                    raise ValueError(f"Use the complete vector {root}.")
-                fact = (1, False, None)
+            fact = _fact(key, root, facts[root], _dimensions(arrays, root))
             put(at, key, _size(key, raw, fact))
 
-    for at, name, _ in requests:
+    for at, name, _, _ in requests:
         if name in frames[at]:
             continue
         width, signed, const = facts.get(name, (None, False, None))
@@ -155,41 +135,59 @@ def _fill(parsed, healthy, facts, arrays, assume_enabled, info):
     words = [{k: sem._observation(v) for k, v in frame.items()} for frame in frames]
     replay = sem._Replay(words)
     split = set()
-    for at, name, expr in requests:
+    for at, name, indices, part in requests:
         key = name
-        array = arrays.get(name)
-        if name in elements and name in facts and not array:
-            raise ValueError(f"Double select conflicts with the scalar/vector declaration of {name}.")
-        element = array or name in elements
-        if expr is None and array:
-            raise ValueError(f"Use {name}[index] for each array access.")
-        if expr is not None:
+        dims = _dimensions(arrays, name)
+        depth = len(dims)
+        if name in facts:
+            if len(indices) < depth or len(indices) + bool(part) > depth + 1:
+                raise ValueError(f"Selection conflicts with the declared dimensions of {name}.")
+            if part and not 0 <= part[1] <= part[0] < facts[name][0]:
+                raise ValueError(f"{name} slice is outside the declared width.")
+        else:
+            # Without RTL only explicit elements can establish nested reads.
+            depth = max(len(indices) + bool(part) - 1, ranks.get(name, min(2, len(indices))))
+        for pos, expr in enumerate(indices):
             idx = replay.word(expr, at)
             value = idx.number(idx.signed)
             if value is None:
-                if element or name not in frames[at]:
-                    missing.append(f"{sem._PHASES[at]}.{name}[?]")
+                if pos < depth:
+                    key += "[?]"
                 continue
-            if not 0 <= value <= 999999999 or (array and not array[0] <= value <= array[1]):
+            if not 0 <= value <= 999999999:
                 raise ValueError(f"{name} index outside supported bounds.")
-            if element or (name not in frames[at] and name not in facts):
-                key = f"{name}[{value}]"
-            if array and array[2] and name in frames[at]:
+            if pos < len(dims):
+                low, high, _ = dims[pos]
+                if not low <= value <= high:
+                    raise ValueError(f"{name} index outside declared bounds.")
+            elif name in facts and value >= facts[name][0]:
+                raise ValueError(f"{name} bit outside declared width.")
+            if pos < depth or (not pos and not dims and f"{name}[{value}]" in frames[at]):
+                key += f"[{value}]"
+            if not pos and len(dims) == 1 and dims[0][2] and name in words[at]:
                 # Only packed vectors with literal descending ranges have a
                 # known lane order. Never pack an unpacked array by convention.
                 width = facts[name][0]
                 elem = (words[at][name].bits >> (width * value)) % (1 << width)
+                frames[at].pop(name, None)
                 put(at, key, _literal(elem, width, False))
                 words[at][key] = sem._observation(frames[at][key])
                 replay = sem._Replay(words)
-                split.add((at, name))
-            elif name not in arrays and f"{name}[{value}]" in frames[at]:
-                key = f"{name}[{value}]"
+                split.add(name)
         if key not in frames[at]:
             missing.append(f"{sem._PHASES[at]}.{key}")
 
-    for at, name in split:
-        del frames[at][name]
+    # A packed word on an unused edge was already checked above. Do not mix
+    # that word with sparse elements or copy a selector from the other edge.
+    for at, frame in enumerate(frames):
+        for name in sorted(split.intersection(frame)):
+            del frame[name]
+            info.setdefault("unused_packed", []).append(f"{sem._PHASES[at]}.{name}")
+            if at == 1 and not frame:
+                # A pre frame is mandatory even for a literal trigger. Keep
+                # its observed low lane as data only, never as an index.
+                width = facts[name][0]
+                put(at, name + "[0]", _literal(words[at][name].bits % (1 << width), width, False))
     if healthy is None:
         return None
     result = {p: frame for p, frame in zip(sem._PHASES, frames) if frame}
@@ -205,12 +203,18 @@ def complete(property_text, healthy=None, source="", module="", *, assume_enable
         facts, arrays = assertion_declarations.scan(source, module) if scanned is None else scanned
         if (source or module) and not facts:
             info["warnings"].append("No unique supported module declarations within source limits.")
+            if not isinstance(facts, assertion_declarations.ModuleFacts) and any(
+                len(idx) + bool(part) > 1 for _, _, idx, part in assertion_syntax.accesses(*parsed)
+            ):
+                raise ValueError("Cannot verify nested selection without a unique requested module.")
         result = _fill(parsed, healthy, facts, arrays, assume_enabled, info)
         info["status"] = "partial" if info["missing"] or result is None else "complete"
     except ValueError as error:
         result = None
         info["warnings"].append(str(error) or "Unsupported property, sample or history depth.")
-    for key in ("filled", "missing", "assumptions"):
+    for key in ("filled", "missing", "assumptions", "unused_packed"):
+        if key not in info:
+            continue
         items = list(dict.fromkeys(info[key]))
         if len(items) > 12:
             info[key + "_omitted"] = len(items) - 12

@@ -12,7 +12,6 @@ import assertion_candidates as candidates
 import assertion_scope
 import assertion_semantics as sem
 import assertion_timing as timing
-import reset_barrier
 from sample_check import _number
 from consumption_review import _columns, _phases
 
@@ -164,51 +163,13 @@ def _clocked(block, records, args, ambiguous):
     return parsed, local
 
 
-def _frame(fields, names):
-    values = {}
-    for name in names.intersection(fields):
-        try:
-            values[name] = sem._observation(fields[name])
-        except ValueError:
-            # X/Z on an irrelevant input cannot supply a value or rewrite an edge.
-            continue
-    return values
-
-
-def _disable_times(context, disable, scope):
-    """An asynchronous disable can cancel an attempt even between clock samples."""
-    if not disable:
-        return
-    names = set(assertion_scope._names(disable))
-    for row in context:
-        text = row.get("text", "")
-        if not any(name in text for name in names):
-            continue
-        try:
-            event, fields = _columns(text)
-        except (ValueError, RecursionError):
-            event, fields = None, {}
-        if not event:
-            yield Decimal(-1)
-            continue
-        if not names.intersection(fields) or not reset_barrier.affects(fields.get("scope"), scope):
-            continue
-        try:
-            sampled = sem._Replay([{}, _frame(fields, names), {}])
-            if sampled.word(disable, 1).bits == 0:
-                continue
-        except ValueError:
-            pass
-        tick = row.get("time")
-        if row.get("weak_time_field") or not isinstance(tick, str) or not timing._DECIMAL.fullmatch(tick):
-            yield Decimal(-1)
-        else:
-            yield Decimal(tick)
-
-
-def _attempts(block, records, args, context, resets, ambiguous):
+def _attempts(block, records, args, context, resets, ambiguous, *, gaps=None):
     parsed, local = _clocked(block, records, args, ambiguous)
     disable, trigger, operator, check = parsed
+    spec = args.get("assertion", {})
+    if (spec.get("operator", operator) != operator or spec.get("enable_after") or spec.get("delay")
+            or spec.get("property_text") and candidates._key(spec["property_text"]) != candidates._key(block[2])):
+        raise ValueError
     names = set().union(*(set(assertion_scope._names(n)) for n in (trigger, disable, check)))
     # Metadata are not signal observations. A vector's index order and array
     # layout cannot be reconstructed from a flat log.
@@ -219,9 +180,10 @@ def _attempts(block, records, args, context, resets, ambiguous):
     scope = identity[0]
     if scope not in resets:
         resets[scope] = list(timing._barriers(context, scope, Decimal(-1), 0))
-    barriers = resets[scope] + list(_disable_times(context, disable, scope))
-    selected = args.get("assertion", {}).get("line")
-    frames = [_frame(rec[2], names) for _, rec in local]
+    barriers = resets[scope] + list(timing._cancellations(
+        context, local, disable, scope, args.get("scope", {})))
+    selected = spec.get("line")
+    frames = [timing._frame(rec[2], names) for _, rec in local]
     total = []
     for i, (row, rec) in enumerate(local):
         if rec[3] or (selected is not None and row["line"] != selected):
@@ -246,9 +208,13 @@ def _attempts(block, records, args, context, resets, ambiguous):
             if (number is None or number >= timing._LIMIT or cycles[number] != 1
                     or _number(target[2].get("cycle")) != number + 1
                     or cycles[number + 1] != 1 or target[3]):
+                if gaps is not None:
+                    gaps[row["line"]] = "reset" if target[3] else "cycle"
                 continue
             next_frame = frames[i + 1]
             if any(frame[k][:2] != next_frame[k][:2] for k in frame.keys() & next_frame.keys()):
+                if gaps is not None:
+                    gaps[row["line"]] = "width"
                 continue
             replay.frames[2] = next_frame
         if any(t < 0 or at <= t <= target[0] for t in barriers):
@@ -365,20 +331,16 @@ def review(draft, samples, unit=None, args=None, context=None):
         blocks = [(None, 0, explicit, "")]
     if not blocks:
         return {}
-    if unit is None:
-        labels = {m[1] for row in samples
-                  if (m := re.match(r"([munpf]?s)=", row.get("text", "")))}
-        if len(labels) == 1:
-            unit = labels.pop()
-        elif labels:
-            unit = "mixed"
+    context = samples if context is None else context
+    oversized = len(samples) > 512 or len(context) > 512
+    if not oversized:
+        unit = timing._axis(context, unit)
     claims = list(_claims(draft, unit, blocks[:_MAX]))
     if not claims:
         return {}
-    records = list(_records(samples))
-    context = samples if context is None else context
-    ambiguous = list(_ambiguous(context, records))
-    lines = [row["line"] for row in context]
+    records = [] if oversized else list(_records(samples))
+    ambiguous = [] if oversized else list(_ambiguous(context, records))
+    lines = [] if oversized else [row["line"] for row in context]
     gap = any(b != a + 1 for a, b in zip(lines, lines[1:]))
     items, issues, cache, resets = [], [], {}, {}
     for line, claim, raw, anchor, sentence in claims[:_MAX]:
@@ -397,10 +359,12 @@ def review(draft, samples, unit=None, args=None, context=None):
             continue
         if block not in cache:
             try:
-                if len(records) > 512 or (gap and "|=>" in block[2]):
+                if oversized or (gap and "|=>" in block[2]):
                     raise ValueError
-                # A primary clock override cannot bind an unclocked alternative.
-                local = args if len(blocks) == 1 else {}
+                # Share cancellation boundaries, never a primary clock override.
+                local = args if len(blocks) == 1 else {"scope": {
+                    k: v for k, v in args.get("scope", {}).items() if k in ("reset", "reset_active")
+                }}
                 cache[block] = _attempts(block, records, local, context, resets, ambiguous)
             except ValueError:
                 cache[block] = None

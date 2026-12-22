@@ -16,6 +16,7 @@ import draft_bits
 import final_review
 import first_anomaly
 import register_review
+import review_digest
 import review_edits
 import review_focus
 import review_checks
@@ -39,6 +40,7 @@ SCHEMA = {
     "additionalProperties": False,
     "minProperties": 1,
     "properties": {
+        "brief": {"type": "boolean", "description": "Summarize routine checks. Retain gaps and risks."},
         "edits": review_edits.SCHEMA,
         "verification_plan": verification_plan.SCHEMA,
         "previous_draft": {"type": "string", "minLength": 1, "maxLength": 4096,
@@ -101,6 +103,8 @@ def validate(args):
     args, _ = review_edits.resolve(args)
     if not isinstance(args, dict) or not args or args.keys() - SCHEMA["properties"].keys():
         raise ValueError("Provide one or more answer_review properties.")
+    if "brief" in args and (type(args["brief"]) is not bool or len(args) == 1):
+        raise ValueError("Use boolean brief with a review request.")
     if "verification_plan" in args:
         verification_plan.validate(args["verification_plan"])
     if "anchor" in args and not _line(args["anchor"]):
@@ -295,13 +299,17 @@ def _bounded(out, maximum):
         out[key] = {name: part[name] for name in (
             "status", "checked", "unchecked", "matched", "partial", "counts", "comparison",
             "offset_cycles", "evaluation_time", "conditional_failure_time", "claimed_time_matches",
-            "period_check", "first_sampled", "period_arithmetic", "reason", "operator_matches", "unresolved", "healthy",
+            "observation_gaps", "index_check", "binding", "period_check", "first_sampled", "period_arithmetic", "reason", "operator_matches", "unresolved", "healthy",
             "omitted_issues", "omitted", "unit", "trigger_time", "risks", "conflicts", "recommendation", "excluded",
             "check_lines", "conditional_healthy", "synthetic", "tried", "triggered", "total",
             "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
             "scenario", "expansion", "introduced", "retained", "no_longer_reported", "lost_primary",
             "missing_checker_count", "packed_unresolved", "missing_lines", "write", "consume", "limited",
         ) if name in part}
+        if key == "candidates":
+            risks = review_digest.candidate_risks(part)
+            if risks:
+                out[key]["items"] = risks
         out["reduced"].append(key)
         if fits():
             return out
@@ -478,7 +486,7 @@ def review(capture, args, maximum=14500, *, project=None):
         "time, pre-edge acceptance, next state and the first enabled checker. "
         "Correct conflicts and name unobserved steps. No automatic access to the final answer."
     )
-    return _bounded(out, maximum)
+    return _bounded(review_digest.shorten(out) if args.get("brief") else out, maximum)
 
 
 def supplement(capture, steps, result, maximum):

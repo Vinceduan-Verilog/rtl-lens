@@ -12,7 +12,7 @@ from typing import NamedTuple, Optional
 import assertion_syntax
 
 _LIMIT = (1 << 53) - 1
-_KEY = r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:\[(?:0|[1-9][0-9]{0,8})\])?"
+_KEY = r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:\[(?:0|[1-9][0-9]{0,8})\]){0,2}"
 _PHASES = ("past", "pre", "next")
 _FRAME = {
     "type": "object", "minProperties": 1, "maxProperties": 32,
@@ -27,7 +27,8 @@ HEALTHY_SCHEMA = {
     "description": (
         "One caller-certified legal example. Use {pre:{...},next:{...},past:{...}} "
         "on consecutive sampling edges, no intervening reset. For arithmetic give "
-        "exact SV vector literals such as 8'shff. Use bus[2] for an array element."
+        "exact SV vector literals such as 8'shff. Use bus[2] or buf[1][2] for an "
+        "array element on the edge where it is read. Supply indices separately."
     ),
     "anyOf": [
         _FRAME,
@@ -49,6 +50,11 @@ _MIXED = (
 _WIDTH = (
     "A value may wrap or truncate. Check the sized literal, cast and arithmetic width."
 )
+_CAST_ORDER = (
+    "The unsigned operand was widened before $signed. Check its original sign bit "
+    "and cast to signed before widening if negative offsets are legal."
+)
+_UNSIGNED_ORDER = "A mixed-sign comparison orders negative operands as unsigned values."
 
 
 class _Word(NamedTuple):
@@ -121,7 +127,7 @@ def _frames(healthy):
         healthy = {"pre": healthy}
     if healthy.keys() - set(_PHASES):
         raise ValueError
-    widths, frames = {}, []
+    widths, ranks, shapes, frames = {}, {}, {}, []
     for phase in _PHASES:
         frame = {}
         if phase in healthy:
@@ -134,9 +140,12 @@ def _frames(healthy):
                 word = frame[k] = _observation(v)
                 if widths.setdefault(k, word[:2]) != word[:2]:
                     raise ValueError
+                root, depth = k.split("[", 1)[0], k.count("[")
+                if ranks.setdefault(root, depth) != depth:
+                    raise ValueError  # No mixture of rows, elements and arrays.
+                if depth and word.width and shapes.setdefault(root, word[:2]) != word[:2]:
+                    raise ValueError
         frames.append(frame)
-    if any("[" in key and key.split("[")[0] in widths for key in widths):
-        raise ValueError
     return frames
 
 
@@ -147,19 +156,33 @@ def validate(healthy):
     except ValueError:
         raise ValueError(
             "Supply healthy pre and optional next/past maps with 1..32 fields each. "
-            "Use consistent, known values up to 256 bits, e.g. 8'shff."
+            "Use consistent, known values up to 256 bits, e.g. 8'shff. "
+            "For arrays use element keys such as buf[1][2], not nested lists."
         ) from None
 
 
-def _join(a, b, notes):
+def _join(a, b):
     """Natural common type for a binary arithmetic operation or comparison."""
     width = max(a.width, b.width) if a.width and b.width else None
     signed = False if False in (a.signed, b.signed) else a.signed and b.signed
-    for x, y in ((a, b), (b, a)):
-        if (x.signed and y.signed is False and (not x.width or y.lower_bound > x.width)
-                and (not x.width or x.bits is None or x.number(True) < 0)):
-            notes.add(_MIXED)
     return _Word(width, signed, minimum=max(a.lower_bound, b.lower_bound))
+
+
+def _context_sign(operands, shape, op, notes):
+    """Check after sizing, before conversion. A natural-width sum may look negative
+    even when the wider comparison preserved a positive carry.
+    """
+    if shape.signed is not False:
+        return
+    for operand in operands:
+        if not operand.signed:
+            continue
+        if operand.width and operand.bits is not None and operand.number(True) >= 0:
+            continue
+        if not operand.width or shape.lower_bound > operand.width:
+            notes.add(_MIXED)
+        elif op in ("<", "<=", ">", ">=") and operand.bits is not None:
+            notes.add(_UNSIGNED_ORDER)
 
 
 def _bool(bits):
@@ -173,31 +196,33 @@ class _Replay:
         self._cache = {}
 
     def select(self, node, at):
-        op, source = node[:2]
-        if source[0] == "bit" and source[1][0] == "name":
-            # In a double select, require an explicit outer array observation.
-            i = self.word(source[2], at)
-            key = f"{source[1][1]}[{i.number(i.signed)}]"
-            data = self.frames[at].get(key, _Word())
-        elif source[0] == "name":
-            data = self.word(source, at)
-        else:
-            raise ValueError
-        if op == "slice":
-            high, low = node[2:]
+        name, indices, part = assertion_syntax.selection(node)
+        key = name
+        for depth, expr in enumerate(indices, 1):
+            idx = self.word(expr, at)
+            value = idx.number(idx.signed)
+            if value is None:
+                return _Word()
+            if not 0 <= value <= 999999999:
+                raise ValueError
+            # An explicit key is a whole element. Only an observed parent
+            # vector may supply a final bit, never another edge or sibling.
+            element = f"{key}[{value}]"
+            if (key in self.frames[at] and depth == len(indices) and not part
+                    and element not in self.frames[at]):
+                part = (value, value)
+                break
+            key = element
+        data = self.frames[at].get(key, _Word())
+        if part:
+            high, low = part
             width = _checked(high - low + 1)
         else:
-            i = self.word(node[2], at)
-            low = high = i.number(i.signed)
-            if low is None:
-                return _Word(1, False)
-            if source[0] == "name":
-                key = f"{source[1]}[{low}]"
-                if key in self.frames[at]:
-                    return self.frames[at][key]
-            width = 1
+            return data
         if not 0 <= low <= high < (data.width or 256):
             raise ValueError
+        if "[" in key and data.width is None and high >= data.lower_bound:
+            return _Word(width, False)  # An unsized element cannot establish this bit exists.
         bits = None if data.bits is None else (data.bits >> low) % (1 << width)
         return _Word(width, False, bits)
 
@@ -268,6 +293,7 @@ class _Replay:
             # Size nested arithmetic before negation to preserve carries.
             if context is not None and node[1][0] in _CONTEXTUAL:
                 a = self.word(node[1], at, shape)
+            _context_sign((a,), shape, op, self.notes)
             n = a.number(shape.signed)
             value = (-n) % (1 << shape.width) if shape.width and n is not None else None
             return shape._replace(bits=value)
@@ -276,14 +302,24 @@ class _Replay:
             if a.bits is None or b.bits is None:
                 return _bool(None)
             return _bool(bool(a.bits and b.bits) if op == "&&" else bool(a.bits or b.bits))
-        common = _join(a, b, self.notes)
-        shape = context or common
+        if op in ("+", "-") and False in (a.signed, b.signed):
+            # The same cast can represent a valid widening wire assignment.
+            # Warn only for a potential offset in mixed arithmetic.
+            for arg, value in ((node[1], a), (node[2], b)):
+                if (arg[0] == "$signed" and arg[1][0] == "cast"
+                        and arg[1][2][0] not in _CONTEXTUAL):
+                    source = self.word(arg[1][2], at)
+                    if (source.signed is False and source.width and source.width < value.width
+                            and source.bits is not None and source.bits >> (source.width - 1)):
+                        self.notes.add(_CAST_ORDER)
+        shape = context or _join(a, b)
         # Context propagates through arithmetic but stops at concatenations,
         # comparisons, system functions and explicit casts.
         if node[1][0] in _CONTEXTUAL:
             a = self.word(node[1], at, shape)
         if node[2][0] in _CONTEXTUAL:
             b = self.word(node[2], at, shape)
+        _context_sign((a, b), shape, op, self.notes)
         x, y = a.number(shape.signed), b.number(shape.signed)
         if op in _CMP:
             return _bool(None if None in (x, y) else _CMP[op](x, y))
@@ -337,6 +373,56 @@ def _attempt(replay, disable, trigger, op, check):
     return "satisfied" if result else "violated"
 
 
+def _selector(node, at, phases):
+    """Keep operations and widths, recording the sample edge of each input."""
+    if node[0] == "$past":
+        return _selector(node[1], at - 1, phases)
+    if node[0] == "name":
+        phases.append(at)
+        return node
+    return tuple(_selector(part, at, phases) if isinstance(part, tuple) else part
+                 for part in node)
+
+
+def _index_check(replay, trigger, op, check):
+    """Check repeated selectors, independently of whether their data compare equal."""
+    groups = {}
+    result = None
+    for at, name, indices, _ in assertion_syntax.accesses(None, trigger, op, check):
+        if not indices:
+            continue
+        expressions, phases, values = [], [], []
+        for expr in indices:
+            word = replay.word(expr, at)
+            values.append(word.number(word.signed))
+            # $past(buf[i]) reads old data with the old selector. buf[$past(i)]
+            # reads new data with the same old selector. Neither advances i.
+            expressions.append(_selector(expr, at, phases))
+        if not phases:
+            continue
+        group = groups.setdefault((name, tuple(expressions)), {})
+        key = _PHASES[at] + "." + name + "".join(f"[{i if i is not None else '?'}]" for i in values)
+        times = tuple(phases)
+        for (prior, then), (old, previous) in group.items():
+            if then == times:
+                continue
+            if any(a != b for a, b in zip(old, values) if a is not None and b is not None):
+                status = "changed"
+            elif None in old or None in values:
+                status = "unverified"
+            else:
+                status = "same"
+            if not result or result["status"] == "same" or status == "changed":
+                # With $past only on a selector, both reads can use today's
+                # data. Keep the data-edge labels and order by selector age.
+                a, b = (previous, key) if (prior, then) < (at, times) else (key, previous)
+                result = {"status": status, "prior": a, "current": b}
+            if status == "changed":
+                return result
+        group[at, times] = values, key
+    return result
+
+
 def review(property_text, healthy=None):
     """Flag static risks and optionally replay one caller-certified healthy trace."""
     out = dict(status="unknown", warnings=[],
@@ -348,6 +434,15 @@ def review(property_text, healthy=None):
         result = _attempt(replay, disable, trigger, op, check)
         if op == "|->":
             _same_edge(replay.notes, trigger, check)
+        if result not in ("disabled", "vacuous"):
+            index = _index_check(replay, trigger, op, check)
+            if index:
+                out["index_check"] = index
+                if index["status"] != "same":
+                    replay.notes.add(
+                        "Dynamic selectors can compare different elements even when values match. "
+                        "For a same-slot check retain each original index, e.g. with $past."
+                    )
         out["warnings"] = sorted(replay.notes)
         if replay.notes:
             out["status"] = "risk"

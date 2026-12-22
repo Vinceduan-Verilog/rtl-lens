@@ -14,6 +14,7 @@ def validate(seconds, close_loop):
 
 def _decisive(result):
     if (result.get("conflicts") or result.get("mapping_hint")
+            or next(final_review._assertion_hints(result), None)
             or result.get("primary", {}).get("concurrency") or final_review._concurrent(result)):
         return True
     gaps = result.get("segments", {}).get("visibility", {}).get("gaps", [])
@@ -68,7 +69,7 @@ def decide(result, *, retry, remaining, seconds, started, hook):
     else:
         prefix += "补查失败也计入次数，切勿重复复核。"
     response["reason"] = (
-        prefix + "避免扩写和复述复核过程。"
+        prefix + "按证据就地纠错，不复述过程或重做推理。保留关键沿，删重复解释。"
         + response["reason"]
     )
     return response

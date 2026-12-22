@@ -68,10 +68,19 @@ def check(args, out, samples, rows, unit, *, project=None):
     binding = _binding(explicit, candidate)
     if (not candidate and _OPERATOR.search(draft)) or alternatives > 1:
         binding = "unverified"
-    if timing:
+    if timing and not explicit and binding == "unverified":
+        # A parameter-only implication must not inherit a draft's clock or
+        # failure time when the draft contains unresolved alternatives.
+        out["assertion"] = {
+            "status": "unknown", "line": timing["line"], "comparison": "unknown",
+            "reason": "Supply one complete primary SVA in its own sv fence, or pass property_text.",
+        }
+    elif timing:
         if candidate and not explicit:
             timing = dict(timing, property_text=candidate)
-        out["assertion"] = assertion_timing.derive(samples, timing, unit, context=rows)
+        out["assertion"] = assertion_timing.derive(
+            samples, timing, unit, context=rows, scope=args.get("scope")
+        )
         report = out["assertion"]
         if (report["status"] == "unknown" and "period_check" not in report and
                 timing.get("period") and timing.get("property_text")):
@@ -138,7 +147,7 @@ def summarize(args, out):
         issues.append("Inspect witness. Distinguish trigger, evaluation and actual failure on sampled edges.")
     sem = out.get("semantics", {})
     if sem.get("binding") in ("different_text", "unverified"):
-        issues.append("Draft differs from or cannot be linked to property_text. Recheck the actual SVA.")
+        issues.insert(0, "Draft differs from or cannot be linked to property_text. Recheck the actual SVA.")
     candidates = out.get("candidates", {})
     if candidates.get("unchecked"):
         issues.append("Review unsupported or omitted candidates separately. Submit one simple SVA at a time.")
@@ -158,6 +167,7 @@ def summarize(args, out):
         issues.append("Healthy result unknown. Check widths, sampled fields and disable conditions.")
     elif sem.get("healthy") == "not_supplied":
         issues.append("Try a legal trigger in healthy.pre and, for |=>, healthy.next.")
+    issues.extend(_assertion_hints(out, soft=True))
     if sem.get("warnings"):
         issues.extend(sem["warnings"][:2])
     if out.get("examples", {}).get("scenario") == "concurrent_nonmember" or _concurrent(out):
@@ -355,16 +365,33 @@ def _revision_warnings(change):
         yield "日志 " + lost + " 的引用或匹配字段可能遗漏，请对照首稿。"
 
 
-def _local_hints(result):
+def _assertion_hints(result, *, soft=False):
+    """Repeat only trusted diagnostics and validated draft line numbers."""
+    live = [item for item in result.get("candidates", {}).get("items", [])
+            if not item.get("excluded")]
+    for scenario, message in (
+        ("negative_offset", "有负偏移候选反例。先核负值是否合法。将偏移单独符号扩展到目标宽度，再与基址运算。"),
+        ("carry", "有进位候选反例。先核是否允许回绕，对照运算上下文和截断点，先扩宽再运算。"),
+    ):
+        refs = _locations(item.get("line") for item in live
+                          if item.get("synthetic") and item.get("scenario") == scenario)
+        if refs:
+            yield "答卷 " + refs + " " + message + "勿当作实测失败。"
+    for status, message in (
+        ("changed", "给定样本跨沿选择了不同元素。核对是否应跟踪前件同一事务。"),
+        ("unverified", "跨沿动态下标未核实。核对重选是否符合协议，勿假定选择器稳定。"),
+    ):
+        if status == "unverified" and not soft:
+            continue
+        refs = _locations(item.get("line") for item in live
+                          if item.get("index_check", {}).get("status") == status)
+        if refs:
+            yield "答卷 " + refs + " " + message + "区分 $past(整个读值) 与当前数组的历史下标。"
+
+
+def _local_hints(result, *, soft=False):
     """Bound trusted templates produced locally by the answer auditor."""
-    offsets = _locations(
-        item.get("line") for item in result.get("candidates", {}).get("items", [])
-        if item.get("scenario") == "negative_offset" and item.get("synthetic")
-        and item.get("local_wires") and not item.get("excluded")
-    )
-    if offsets:
-        yield ("答卷 " + offsets + " 的局部参考式有负偏移候选反例。"
-               "核实负值是否合法，检查混合运算前的符号扩展和位宽，勿当作实测失败。")
+    yield from _assertion_hints(result, soft=soft)
     for key, fallback in (
         ("mapping_hint", "核对日志标签与实际 RTL 端口或内部信号的对应关系，勿直接替换。"),
         ("packed_hint", "核实打包字段位宽与偏移后重算完整数值，分隔符不会补零。"),
@@ -433,7 +460,7 @@ def stop_decision(result, retry, close_loop=False, *, remaining=None):
     risk = _effect_hint(result)
     if risk:
         warnings.append("并发断言风险仍未排除，暂缓采用该断言。" + risk)
-    warnings.extend(_local_hints(result))
+    warnings.extend(_local_hints(result, soft=True))
     warnings.extend(review_checks.tips(result))
     warnings.extend(review_focus.guidance(result, soft=False))
     if change.get("edits", {}).get("broad"):

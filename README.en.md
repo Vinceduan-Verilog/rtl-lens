@@ -1,7 +1,5 @@
 # EdgeWeave
 
-> This development branch uses 0.42.1 for the unreleased local assertion wire checks. See [v0.42.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.42.0) for the tested release.
-
 **Trace signals across Verilog and SystemVerilog instances, inspect UVM connections, and navigate generated RTL from Claude Code.**
 
 [中文](README.md) · [Example design](example/) · [Detailed guide in Chinese](GUIDE.md) · [Benchmark methodology in Chinese](VALIDATION.md)
@@ -9,6 +7,10 @@
 EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files into a SQLite index and returns bounded results with file names and line numbers. Start with module locations, then add hierarchy or connectivity for individual files as the investigation progresses.
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
+
+## Version 0.43.0
+
+The [verification skill](skills/rtl-lens/SKILL.md) now reads a grouped timeline with explicit sample references and requests one concise review. Check whether a dynamic index switched elements even when the two values matched. Inspect sampling gaps before reporting a failure edge. This version includes the 0.42.1 local wire checks, plus negative-offset and carry probes for mixed-width arithmetic. Update the skill together with the server. [Examples and limits (Chinese)](GUIDE.md#review-043)
 
 ## Version 0.42.0
 

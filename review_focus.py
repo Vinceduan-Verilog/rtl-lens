@@ -3,6 +3,7 @@
 import cdc_identity
 import early_state
 import index_claims
+import observation_gaps
 import reverse_transaction
 
 
@@ -15,6 +16,7 @@ def sample_checks(result, draft, samples):
         report = engine.review(samples, draft, window_index=window)
         if report:
             result[name] = report
+    observation_gaps.attach_earlier(result, samples)
 
 
 def indexed(result, reader, draft, samples, module=""):

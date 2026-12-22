@@ -1,7 +1,5 @@
 # EdgeWeave · 沿迹
 
-> 本分支用 0.42.1 标识未发布的断言参考式修复。[使用指南](GUIDE.md) 说明了局部 wire 的支持范围。已发布的 [v0.42.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.42.0) 保持不变。
-
 **在 Claude Code 里读大型 Verilog / SystemVerilog 工程，沿实例追信号，查看 UVM 连接。**
 
 [English](README.en.md) · [使用指南与全部工具](GUIDE.md) · [性能测试与复现](VALIDATION.md) · [示例工程](example/)
@@ -9,6 +7,10 @@
 EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 调用记入 SQLite，让 AI 按问题查找相关的文件、行号和源码片段。生成代码特别多时，可以先只记录模块位置，等需要追线时再解析相关文件的端口连接。
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
+
+## 0.43.0 核对同一事务在下一拍读的是哪个元素
+
+[芯片验证 Skill](skills/rtl-lens/SKILL.md) 新增紧凑时间线和单次答卷复核流程。数组选择器换槽时，即使两次读值相同，也会单独报告选址变化。缺少初始状态、采样边沿或复位证据时，工具会列出需要补采的信号和位置。合入 0.42.1 的局部参考式检查，并增加负偏移、进位和混合位宽的合成反例。请一并更新 Skill 和 MCP。[示例与适用范围](GUIDE.md#review-043)
 
 ## 0.42.0 核对字段归属、首次违例和修订
 

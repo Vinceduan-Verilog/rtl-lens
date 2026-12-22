@@ -20,6 +20,19 @@ _SCOPE = {
 class ModuleFacts(dict):
     """Marks a unique module even if all of its declarations are unsupported."""
 
+    def __init__(self, valid=(), tokens=()):
+        super().__init__(valid)
+        # A local proposal must not shadow even an unsupported RTL object.
+        self.identifiers = {t for t in tokens if _NAME.fullmatch(t)}
+
+
+class ArrayBounds(dict):
+    """Outer bounds by name and optional second dimensions. No enumeration."""
+
+    def __init__(self):
+        super().__init__()
+        self.inner = {}
+
 
 def _module(source, name):
     if not isinstance(source, str) or len(source) > MAX_SOURCE:
@@ -71,6 +84,30 @@ def _range(ts):
     if (len(ts) >= 5 and ts[0] == "[" and ts[2] == ":" and ts[4] == "]"
             and all(t.isdigit() and len(t) <= 9 for t in (ts[1], ts[3]))):
         return int(ts[1]), int(ts[3])
+
+
+def _unpacked(ts):
+    """Literal [left:right] or fixed-size [size] after the declarator."""
+    pair = _range(ts)
+    if pair:
+        return (min(pair), max(pair), False), ts[5:]
+    if (len(ts) >= 3 and ts[0] == "[" and ts[2] == "]" and ts[1].isdigit()
+            and len(ts[1]) <= 9 and int(ts[1]) > 0):
+        return (0, int(ts[1]) - 1, False), ts[3:]
+    return None, []
+
+
+def _unsupported_name(tokens):
+    """Keep a conflicting declarator even if its width could not be parsed."""
+    depth, name = 0, None
+    for t in tokens:
+        if not depth:
+            if t == "=":
+                break
+            if _NAME.fullmatch(t):
+                name = t
+        depth += (t in ("(", "[", "{")) - (t in (")", "]", "}"))
+    return name
 
 
 def _type(ts, types):
@@ -142,7 +179,7 @@ def _enum(ts, types):
 
 
 def scan(source, module=""):
-    """Only literal zero-based packed widths and a single static array dimension."""
+    """Literal zero-based packed widths and up to two static array dimensions."""
     tokens = _module(source, module)
     if not tokens:
         return {}, {}
@@ -155,16 +192,19 @@ def scan(source, module=""):
             if not depth:
                 ports = ports[i + 1:]
                 break
-    found, arrays, types = {}, {}, {}
+    found, arrays, types = {}, ArrayBounds(), {}
 
-    def put(name, fact, bounds=None):
+    def put(name, fact, bounds=None, inner=None):
         if name in found:
             found[name] = None
             arrays.pop(name, None)
+            arrays.inner.pop(name, None)
         else:
             found[name] = fact
             if bounds:
                 arrays[name] = bounds
+            if inner:
+                arrays.inner[name] = inner
 
     def declare(row):
         if not row:
@@ -180,6 +220,7 @@ def scan(source, module=""):
         for part in _split(row):
             if not part:
                 continue
+            original = part
             if part[0] in _PORT:
                 shape, part = _type(part[1:], types)
                 # Bare ANSI names are scalar. An unresolved custom type or
@@ -187,11 +228,12 @@ def scan(source, module=""):
                 unsupported = not part or (len(part) > 1 and part[1] not in ("[", "="))
                 if not shape and not unsupported:
                     shape = (1, False, None)
-            elif unsupported:
-                continue
-            elif not shape:
+            elif not unsupported and not shape:
                 shape, part = _type(part, types)
             if unsupported or not part or not _NAME.fullmatch(part[0]):
+                name = _unsupported_name(original)
+                if name:
+                    put(name, None)
                 unsupported = True
                 continue
             name, tail = part[0], part[1:]
@@ -203,16 +245,29 @@ def scan(source, module=""):
             elif shape and not constant:
                 width, sign, outer = shape
                 bounds = None if outer is None else (0, outer, True)
+                inner = None
                 if tail[:1] == ["["]:
-                    pair = _range(tail)
-                    if not pair or bounds:
+                    # Unpacked indices precede any packed element index.
+                    inner = bounds
+                    bounds, tail = _unpacked(tail)
+                    if not bounds:
+                        put(name, None)
                         unsupported = True
                         continue
-                    bounds = min(pair), max(pair), False
-                    tail = tail[5:]
+                    if tail[:1] == ["["]:
+                        if inner:
+                            put(name, None)
+                            unsupported = True
+                            continue
+                        inner, tail = _unpacked(tail)
+                        if not inner:
+                            put(name, None)
+                            unsupported = True
+                            continue
                 if not tail or tail[0] == "=":
-                    put(name, (width, sign, None), bounds)
+                    put(name, (width, sign, None), bounds, inner)
                 else:
+                    put(name, None)
                     unsupported = True
 
     if ports[:1] == ["("] and ports[-1:] == [")"]:
@@ -235,4 +290,4 @@ def scan(source, module=""):
         elif (row[0] in _PORT or row[0] in _NET or row[0] in types
               or row[0] in {"localparam", "int", "integer"}):
             declare(row)
-    return ModuleFacts((k, v) for k, v in found.items() if v), arrays
+    return ModuleFacts(((k, v) for k, v in found.items() if v), tokens), arrays
