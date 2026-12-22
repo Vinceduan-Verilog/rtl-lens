@@ -16,6 +16,8 @@ import draft_bits
 import final_review
 import first_anomaly
 import register_review
+import review_edits
+import review_focus
 from channel_review import CHANNEL_PATTERN
 from evidence import on_final_edge
 from sample_check import _number
@@ -35,6 +37,7 @@ SCHEMA = {
     "additionalProperties": False,
     "minProperties": 1,
     "properties": {
+        "edits": review_edits.SCHEMA,
         "previous_draft": {"type": "string", "minLength": 1, "maxLength": 4096,
                            "description": "First submission, for comparing the revised draft on the same log."},
         "register_module": {"type": "string", "pattern": "^" + _FIELD + "$",
@@ -92,6 +95,7 @@ def _line(x):
 
 
 def validate(args):
+    args, _ = review_edits.resolve(args)
     if not isinstance(args, dict) or not args or args.keys() - SCHEMA["properties"].keys():
         raise ValueError("Provide one or more answer_review properties.")
     if "anchor" in args and not _line(args["anchor"]):
@@ -276,7 +280,7 @@ def _bounded(out, maximum):
         out["reduced"].append("signal_mapping")
         if fits():
             return out
-    for key in ("examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
+    for key in ("early_state", "cdc_identity", "index_claims", "examples", "coverage", "prose", "bits", "inputs", "segments", "consistency",
                 "assertion_scope", "chain", "registers", "revision", "candidates", "cdc_edges", "readback", "handoffs", "witness",
                 "numbers", "table", "reverse", "consumption", "semantics", "assertion", "first"):
         if key not in out:
@@ -290,7 +294,7 @@ def _bounded(out, maximum):
             "check_lines", "conditional_healthy", "synthetic", "tried", "triggered", "total",
             "missing", "anchor", "gate", "clock", "reset", "visibility", "earlier", "groups",
             "scenario", "expansion", "introduced", "retained", "no_longer_reported", "lost_primary",
-            "missing_checker_count", "packed_unresolved",
+            "missing_checker_count", "packed_unresolved", "missing_lines", "write", "consume", "limited",
         ) if name in part}
         out["reduced"].append(key)
         if fits():
@@ -328,6 +332,7 @@ def attach_checks(out, project, draft, rows):
 def review(capture, args, maximum=14500, *, project=None):
     from answer_numbers import check
 
+    args, receipt = review_edits.resolve(args)
     validate(args)
     data = _read(capture)
     if data is None:
@@ -343,6 +348,8 @@ def review(capture, args, maximum=14500, *, project=None):
     cited = sorted(set(refs) | {x["line"] for x in claims + values}
                    | ({anchor} if anchor else set()) | ({timing["line"]} if timing else set()))
     out = _evidence(data, cited, claims)
+    if receipt:
+        out["edit_receipt"] = receipt
     tail = page.get("confidence", {}).get("unterminated")
     reliable = not page["partial"] and page["time_unit"] != "mixed"
     live = trusted(data)
@@ -418,6 +425,9 @@ def review(capture, args, maximum=14500, *, project=None):
     elif set(cited).difference(r["line"] for r in rows):
         out["window"]["reason"] = "Some citations are outside the last 512 rows or missing."
     if reliable and not (hasattr(capture, "chain_rules") or hasattr(capture, "event_rules")):
+        from answer_audit import _separate
+        visible = "\n".join(_separate(args.get("draft", ""))[0])
+        review_focus.sample_checks(out, visible, samples)
         first = first_anomaly.review(rows, samples, args, limited=out["window"]["limited"])
         if first:
             out["first"] = first
@@ -434,11 +444,14 @@ def review(capture, args, maximum=14500, *, project=None):
             followup = chain_followup.plan(samples, args, out, raw=rows)
             if followup:
                 out["followup"] = followup
+    review_focus.indexed(out, project, args.get("draft", ""), samples,
+                         args.get("register_module", args.get("module", "")))
     if "previous_draft" in args:
         from answer_audit import compare_drafts
 
         out["revision"] = compare_drafts(
             args["previous_draft"], args["draft"], samples, registers, page["time_unit"], rows, args,
+            project, out.get("index_claims"),
         )
     if project and samples:
         import signal_mapping

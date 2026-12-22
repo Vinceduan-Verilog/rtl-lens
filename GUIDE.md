@@ -1,10 +1,42 @@
-# EdgeWeave（沿迹）0.39.0 使用指南
+# EdgeWeave（沿迹）0.40.0 使用指南
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
 在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
 
 托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+
+<a id="review-040"></a>
+
+### 0.40.0 从采样到局部修订
+
+附加文本或 JSONL 观测后，调用 `transaction_chain` 的 `answer_review`。读以下报告时，先看行号对应的原始采样。可信样本窗口最多 512 行。对缺行、混合时间单位、复位和歧义保留不确定性。下面的日志是合成示例。
+
+```text
+ns=1 WRITE scope=u.q clock=a sample=pre wp=2 header=13 detail=55 valid=1 ready=1
+ns=2 READ scope=u.q clock=b sample=pre rp=2 header=13 detail=55 valid=0 ready=1 empty=1
+ns=3 READ scope=u.q clock=b sample=pre rp=2 header=13 detail=55 valid=1 ready=1 empty=0
+ns=3.1 STATE scope=u clock=b sample=post record3=55
+```
+
+- `cdc_identity` 联合检查同一 FIFO 的写入、阻塞时可见的载荷、读握手及邻近的状态观测。这里 L2 不能算读成功。L4 只能提供较晚观察到的匹配候选。需要另查落账使能、实际指针编码和复用关系。多条路径时在草稿引用目标读握手行。
+- `early_state` 查找较早的实测与期望差异、阻塞时的状态变化、启动附近的同值和装载候选。确认后续错误确实源于该状态，并排除合法并发。缺采样时不能证明找到了全局首错。
+- `index_claims` 核对显式字段布局、声明宽度、数组边界及简单读写选择。例子是 `word[8:4] = tag` 和 `L7 写入 fifo[1]`。寄存器模块可用 `register_module` 指定。复杂宏、条件赋值、动态拼接或重名范围可能无法确认。只检查少量明确声明和直接拼接，需区分向量局部切片与整个寄存器布局。
+- `edit_receipt` 给出原稿、修改稿的 SHA-256 和原稿行号。用下列参数局部替换，核对 `revision` 和新问题后再交卷。也可继续用原来的 `previous_draft` 加 `draft` 方式。
+
+```json
+{"answer_review":{"previous_draft":"L1 写入。\nL2 已接纳。","edits":[{"line":2,"old":"L2 已接纳。","new":"L2 数据可见，empty=1，未接纳。L3 才握手。"}]}}
+```
+
+每次可给 1 至 8 项替换。行号从 1 开始，基于同一份原稿。旧行必须逐字匹配（不带换行符）。每个新值最多 8 行，原值和新值各最多 2048 个字符。重复行号、过期原文或超限时整批拒绝。MCP 的原稿与结果分别限 4096 字符。工具只在内存重建文本并重新复核，调用方负责采用修改。
+
+本地用法如下。将上例中的数组单独存为 `changes.json`，原稿存为 `first.md`，日志存为 `run.log`。命令行支持 32768 字符的完整答卷，输出还包含 `edited_draft`，不会改写文件。
+
+```bash
+python3 -I -B lens.py review-answer --capture run.log --edits changes.json first.md
+```
+
+Claude Code 的 Stop 事件需要模型提交完整答卷。钩子只指出原稿中的待核位置，要求保留其余证据，无法代替客户端修改历史消息。`--review-seconds` 剩余不足 150 秒时，对至少 2048 字符的长稿，单独出现位宽不明的预测或已有检查器引用时的另一个静态候选，通常只提示人工复核。明确冲突、并发风险和可核对的握手缺口优先。第二次 Stop 不再要求生成。剩余额度、调用数和 0.39.0 的时间分档继续适用。
 
 <a id="review-039"></a>
 

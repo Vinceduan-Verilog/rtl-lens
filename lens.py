@@ -16,6 +16,7 @@ def _run():
     review.add_argument("answer", nargs="?", default="-", help="UTF-8 answer file, or - for stdin")
     review.add_argument("--capture", required=True, help="Completed operator-selected text or JSONL log")
     review.add_argument("--previous", help="Compare a revision with this saved first draft on the same evidence")
+    review.add_argument("--edits", help="Apply exact line replacements from JSON in memory to the answer")
     review.add_argument("--checker-db", help="Search an existing trusted index for static checker candidates")
     review.add_argument("--remaining-calls", type=int, help="Remaining tool calls for this --close-loop review")
     review.add_argument("--review-seconds", type=int,

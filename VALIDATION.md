@@ -1,6 +1,17 @@
-# EdgeWeave 0.39.0 测试与复现
+# EdgeWeave 0.40.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.40.0 边界回归
+
+运行 `python3 -I -B -X utf8 selftest.py --all`。新测试全用合成输入。
+
+- `tests/test_cdc_identity40.py` 对照多次写入、指针复用、阻塞和真正接纳、跨域寄存器更新。
+- `tests/test_early_state40.py` 对照回退到较早观测、复位、缺行、启动、冲突和已解释的候选。
+- `tests/test_index_claims40.py` 覆盖字段错位、局部切片、数组范围、采样使能、条件编译和旧索引。
+- `tests/test_review40.py` 通过 MCP 和命令行核对局部编辑、原文变化、复核成本控制、跨代次同值样本和新引入的矛盾。
+
+见[样例与证据限制](GUIDE.md#review-040)。这些回归只验证工具行为，无法估算模型定位真实故障的成功率。
 
 <a id="checks-038"></a>
 

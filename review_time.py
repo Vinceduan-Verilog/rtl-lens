@@ -3,6 +3,7 @@
 import time
 
 import final_review
+import review_focus
 
 
 def validate(seconds, close_loop):
@@ -19,12 +20,34 @@ def _decisive(result):
     return any(g.get("code") in ("conflicting_wait", "conflicting_accept") for g in gaps)
 
 
+def low_return(result):
+    """Suppress a rewrite of a long answer for a standalone weak suggestion."""
+    plan = result.get("edit_plan", {})
+    if plan.get("characters", 0) < 2048 or _decisive(result):
+        return False
+    if (final_review._visibility(result) or review_focus.earlier_gap(result)
+            or result.get("index_claims", {}).get("conflicts")):
+        return False
+    gaps = list(final_review._gaps(result))
+    if not gaps:
+        return bool(result.get("packed_unresolved"))
+    # A static location alone does not overturn a cited checker. Keep the warning.
+    return bool(len(gaps) == 1 and final_review._checker(result)
+                and result.get("checker_anchors", {}).get("lines")
+                and not result.get("packed_hint"))
+
+
 def decide(result, *, retry, remaining, seconds, started, hook):
     """Use actual local elapsed time. Never authorize a third submission."""
     validate(seconds, True)
     if seconds is None or not retry:
         return hook(result, retry, True, remaining=remaining)
     left = seconds - max(0.0, time.monotonic() - started)
+    if left < 150 and low_return(result):
+        warning = hook(result, False, True, remaining=remaining)
+        warning["systemMessage"] = (warning.get("systemMessage", "") +
+                                    " 仅有待查提示，保留首稿，不请求整篇重写。").strip()
+        return warning
     if left < 15 or (left < 60 and not _decisive(result)):
         warning = hook(result, False, True, remaining=remaining)
         if warning or final_review.feedback(result, remaining=remaining):
@@ -45,7 +68,7 @@ def decide(result, *, retry, remaining, seconds, started, hook):
     else:
         prefix += "补查失败也计入次数，切勿重复复核。"
     response["reason"] = (
-        prefix + "请合并重复叙述，保持原有证据行及断言，勿复述复核过程。"
+        prefix + "避免扩写和复述复核过程。"
         + response["reason"]
     )
     return response

@@ -10,6 +10,8 @@ import assertion_syntax
 import assertion_timing
 import draft_bits
 import draft_numbers
+import review_edits
+import review_focus
 
 _OPERATOR = re.compile(r"\|[-=]>")
 _CHECKER_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,59}\.(?:svh?|vh?)", re.ASCII | re.I)
@@ -101,6 +103,13 @@ def check(args, out, samples, rows, unit, *, project=None):
 def summarize(args, out):
     """Keep actionable caveats even when optional evidence details are reduced."""
     issues = []
+    if out.get("cdc_identity"):
+        issues.append("Check cdc_identity against the write, stalled reads, acceptance and post state. "
+                      "Compare the pointer and the entire payload, including detail.")
+    if out.get("early_state", {}).get("missing_lines"):
+        issues.append("Backtrack early_state before choosing the first external failure.")
+    if out.get("index_claims", {}).get("status") in ("contradicted", "inconclusive"):
+        issues.append("Check index_claims. Verify packed offsets and the sampled physical selector.")
     if out.get("registers", {}).get("fields", {}).get("unchecked"):
         issues.append("Verify base, offset and low/high words in the read decoder or checker. "
                       "Equal read values cannot identify a field.")
@@ -177,7 +186,7 @@ def summarize(args, out):
     if out.get("assertion_scope", {}).get("status") == "risk":
         issues.append("Inspect assertion_scope. Separate the first violation from the target transaction.")
     conflicts = [k for k in ("assertion", "numbers", "table", "consumption", "prose", "bits",
-                              "consistency", "first", "registers", "revision", "readback", "witness")
+                              "consistency", "first", "registers", "revision", "readback", "witness", "index_claims")
                  if out.get(k, {}).get("status") == "contradicted"]
     if any(v["status"] == "contradicted" for v in out.get("values", [])):
         conflicts.append("values")
@@ -359,8 +368,10 @@ def feedback(result, *, remaining=None):
             parts.append(visibility)
     if not uncertain and remaining != 0:
         parts.extend(_gaps(result))
+    focus = review_focus.guidance(result, soft=not uncertain)
     if not parts and not local:
-        return ""
+        if not (focus and not uncertain and remaining != 0 and review_focus.earlier_gap(result)):
+            return ""
     earlier = _locations(p.get("line") for p in result.get("first", {}).get("earlier", []))
     if earlier and not uncertain:
         parts.append("日志 " + earlier + " 曾见同值，核实是否同一事务及首次异常。")
@@ -370,9 +381,8 @@ def feedback(result, *, remaining=None):
         budget = "查询预算已用完。只复用已有证据，不再调用工具。"
     else:
         budget = SPARE_CALL
-    return ("请一次提交完整中文修订稿。只改待核处，保留有据的根因、修复、验证方法和关键时刻。"
-            "若原稿含断言，仍需给出完整可检验的断言。"
-            + "".join(parts[:4]) + local + _protection(result) + retain + budget + "缺证据处标为未知。")
+    return (review_edits.prompt(result) + "".join(parts[:4]) + "".join(focus)
+            + local + _protection(result) + retain + budget + "缺证据处标为未知。")
 
 
 def stop_decision(result, retry, close_loop=False, *, remaining=None):
@@ -397,6 +407,9 @@ def stop_decision(result, retry, close_loop=False, *, remaining=None):
     if risk:
         warnings.append("并发断言风险仍未排除，暂缓采用该断言。" + risk)
     warnings.extend(_local_hints(result))
+    warnings.extend(review_focus.guidance(result, soft=False))
+    if change.get("edits", {}).get("broad"):
+        warnings.append("过半原稿行有变动，请对照首稿核实改写范围。")
     losses = list(_revision_warnings(change))
     warnings.extend(losses)
     if (change.get("status") == "inconclusive" or change.get("guard", {}).get("limited")

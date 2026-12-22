@@ -8,6 +8,10 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Version 0.40.0
+
+Inspect FIFO identity across clocks, earlier state changes, packed offsets and physical array selectors. Review exact line replacements in memory with `answer_review.edits` or `review-answer --edits`. The optional Stop hook prioritizes concrete discrepancies. It cannot apply edits to a previous message or enforce a time limit on generation. [Examples and limits](GUIDE.md#review-040).
+
 ## Version 0.39.0
 
 Compare a revision with its first draft to flag omitted checks and changed comparisons. Review sampled labels against indexed RTL ports, and recompute packed integers from explicit widths. The optional `--review-seconds` allowance limits when a Claude Code Stop hook requests a rewrite. It cannot interrupt model generation. [Examples and limits](GUIDE.md#review-039).

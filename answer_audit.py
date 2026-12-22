@@ -25,6 +25,8 @@ import draft_bits
 import draft_numbers
 import evidence
 import final_review
+import review_edits
+import review_focus
 import packed_recompute
 import signal_mapping
 import first_anomaly
@@ -266,7 +268,7 @@ def _difference(old, new, samples):
     lost = sorted(prior.keys() - current.keys())
     lost_primary = "primary" in before and "primary" not in after
     limited = any(v.get("omitted_issues") or v.get("witness", {}).get("omitted")
-                  or v["unclosed_fence"] or v["skipped_lines"]
+                  or v["unclosed_fence"] or v["skipped_lines"] or v.get("index_claims", {}).get("limited")
                   for v in (before, after))
     # Truncation can hide prior occurrences of an issue. Never promote such
     # differences to confirmed additions or silently treat deletion as repair.
@@ -291,12 +293,21 @@ def _difference(old, new, samples):
     return delta
 
 
-def compare_drafts(previous, current, samples, check_registers, unit=None, rows=None, args=None):
-    return _difference(_inspect(previous, samples, check_registers, unit, rows),
-                       _inspect(current, samples, check_registers, unit, rows, args), samples)
+def compare_drafts(previous, current, samples, check_registers, unit=None, rows=None, args=None,
+                   project=None, current_index=None):
+    old = _inspect(previous, samples, check_registers, unit, rows)
+    new = _inspect(current, samples, check_registers, unit, rows, args)
+    if project is not None:
+        context = args or {}
+        module = context.get("register_module", context.get("module", ""))
+        review_focus.indexed(old[0], project, previous, samples, module)
+        review_focus.record(new[0], current_index)
+    delta = _difference(old, new, samples)
+    delta["edits"] = review_edits.changes(previous, current)
+    return delta
 
 
-def _indexed_checks(result, path, text, rows, samples):
+def _indexed_checks(result, path, text, rows, samples, previous=None, old=None, module=""):
     """Optional, operator-selected index. An unavailable index must not hide numeric conflicts."""
     import sqlite3
     import time
@@ -320,6 +331,9 @@ def _indexed_checks(result, path, text, rows, samples):
                 if hint:
                     result["mapping_hint"] = hint
             answer_review.attach_checks(result, reader, text, rows)
+            review_focus.indexed(result, reader, text, samples, module)
+            if old:
+                review_focus.indexed(old[0], reader, previous, samples, module)
         finally:
             reader.db.close()
     except (sqlite3.Error, OSError, ValueError, KeyError):
@@ -343,10 +357,10 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
     result["unverified_lines"] = sorted(seen.keys() - live.keys())[:32]
     result["window"] = dict(trusted=len(live), unit=page["time_unit"],
                             limited=bool(page.get("partial") or page["matched"] > len(live)))
-    if previous is not None:
-        result["revision"] = _difference(
-            _inspect(previous, samples, registers, page["time_unit"], rows), current, samples
-        )
+    old = (_inspect(previous, samples, registers, page["time_unit"], rows)
+           if previous is not None else None)
+    if not (hasattr(capture, "chain_rules") or hasattr(capture, "event_rules")):
+        review_focus.sample_checks(result, "\n".join(lines), samples)
     if live and (seen or result.get("witness")):
         handoffs = edge_handoffs.review(rows, samples, seen, result.get("witness"), seen)
         if handoffs:
@@ -369,7 +383,12 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
         if route:
             result["segments"] = route
     if checker_db is not None:
-        _indexed_checks(result, checker_db, text, rows if live else [], samples)
+        _indexed_checks(result, checker_db, text, rows if live else [], samples, previous, old,
+                        options.get("module", ""))
+    if old:
+        result["revision"] = _difference(old, current, samples)
+        result["revision"]["edits"] = review_edits.changes(previous, text)
+    review_edits.plan(result, text)
     if not capture.fresh():
         raise ValueError("The capture changed during review.")
     return result
@@ -434,6 +453,9 @@ def main(args):
         raise ValueError("Use --remaining-calls 0..10000 with --claude-stop --close-loop.")
     if args.claude_stop and args.answer != "-":
         raise ValueError("--claude-stop reads only stdin.")
+    edits_path = getattr(args, "edits", None)
+    if edits_path is not None and (args.previous or args.claude_stop):
+        raise ValueError("Use --edits with the original answer, without --previous or --claude-stop.")
     try:
         if args.answer == "-":
             raw = sys.stdin.buffer.read(1048577)
@@ -461,7 +483,13 @@ def main(args):
                            module=args.register_module or "")
         if args.previous:
             options["previous"] = _bound_file(args.previous, 4 * _MAX + 4)
+        if edits_path is not None:
+            edits = json.loads(_bound_file(edits_path, 262144), object_pairs_hook=evidence._unique)
+            options["previous"] = text
+            text, receipt = review_edits.apply(text, edits, maximum=_MAX)
         result = audit(text, evidence.Source(args.capture), **options)
+        if edits_path is not None:
+            result.update(edited_draft=text, edit_receipt=receipt)
         if args.claude_stop:
             retry = (args.retry or args.close_loop) and event.get("stop_hook_active") is False
             unavailable = result.get("final_checks", {}).get("status") == "unavailable"

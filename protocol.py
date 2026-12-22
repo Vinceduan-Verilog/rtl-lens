@@ -516,7 +516,7 @@ for tool, (title, description, properties, required) in wave_tools.SPECS.items()
     register(tool, description, properties, required, wave=True)
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INFO = {"name": "rtl-lens", "version": "0.39.0"}
+INFO = {"name": "rtl-lens", "version": "0.40.0"}
 MAX_BYTES = 14500
 DEBUG_INSTRUCTIONS = (
     "EdgeWeave (rtl-lens). Check freshness and coverage. Start with debug_start using the original symptom, "
@@ -539,7 +539,8 @@ DEBUG_INSTRUCTIONS = (
     "Review all candidates including inline alternatives. "
     "Use call_budget to reserve a final verification. Reuse verified facts and only query gaps. "
     "Compare segments.cdc_edges pre/post by log line. Never infer an NBA from the next sample. "
-    "On revision send previous_draft and draft together. Check revision.guard and recommendation. "
+    "For revision use previous_draft + edits or draft. Check revision.guard and recommendation. "
+    "Check cdc_identity, early_state and index_claims before assuming first onset or ownership. "
     "Distinguish earliest observation from first propagation. In segments.visibility report the "
     "pre-edge bus data even during a stall, its blocking gate, and the later acceptance. "
     "Read segments and prioritize unresolved followup.items. Trace the payload beyond the local fault "
