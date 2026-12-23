@@ -8,7 +8,7 @@ EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
-## 开发分支的复核修正
+## 0.45.1 开发分支的复核修正
 
 仅本分支提供以下补充，v0.45.0 离线包保持原样。合查使用 `snippet(..., windows=[...], cap_context=true)` 可把 25–512 行的上下文裁到每侧 24 行。默认严格校验。核对 `context_adjustments` 和截断状态。逐拍表里的 `same_time_lines` 只指向同一采样时刻的独立记录。`cdc_identity.routes` 分列多条候选路径，仍需按实例与载荷逐条确认。
 

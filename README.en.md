@@ -8,7 +8,7 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
-## Follow-up branch
+## Version 0.45.1 development branch
 
 These changes are separate from the v0.45.0 archive. With `snippet(windows=[...], cap_context=true, ...)`, contexts from 25 to 512 lines are limited to 24 per side. Check `context_adjustments` and truncation. Strict validation is the default. The beat table links independent samples via `same_time_lines`. Verify each `cdc_identity.routes` entry separately.
 
