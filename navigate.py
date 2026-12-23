@@ -410,13 +410,19 @@ class Reader:
             return "multiple", full
         return "unique", full
 
-    def _drivers(self, m, s, readers, limit):
+    def _drivers(self, m, s, readers, limit, probe_clips=False):
         if readers:
             # Check the whole local scope before capping the matches.
+            # A clipped RHS or guard may hide the requested name entirely.
+            extra = (
+                " OR substr(f.detail,-3)='...' OR instr(f.controls,'...\"')>0"
+                if probe_clips
+                else ""
+            )
             drivers = self.facts(
                 "f.scope=? AND f.kind='driver' AND "
                 "((instr(f.detail,?)>0 AND has_net(f.detail,?)) OR (f.controls IS NOT NULL "
-                "AND instr(f.controls,?)>0 AND uses_control(f.controls,?)))",
+                "AND instr(f.controls,?)>0 AND uses_control(f.controls,?))" + extra + ")",
                 [m, s, s, s, s],
                 limit + 1,
             )
@@ -424,12 +430,35 @@ class Reader:
             drivers = self.facts("f.scope=? AND f.kind='driver' AND f.name=?", [m, s], limit + 1)
         return drivers
 
+    def _opposite_fanout(self, m, s, readers, direction):
+        """Skip the per-site joins only for a complete, entirely opposite fanout."""
+        if not self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_groups'"
+        ).fetchone():
+            return False
+        groups = self.db.execute(
+            "SELECT child,formal,hits FROM wire_groups WHERE scope=? AND net=? LIMIT 17", (m, s)
+        ).fetchall()
+        if not groups or len(groups) > 16:
+            return False
+        opposite = {"output" if readers else "input"}
+        if not all(direction(child, formal) == opposite for child, formal, _ in groups):
+            return False
+        # Even one unsummarized site could be the only driver. Read the live
+        # port directions above, since a child file may have changed alone.
+        total = self.db.execute(
+            "SELECT count(*) FROM wiring WHERE scope=? AND net=?", (m, s)
+        ).fetchone()[0]
+        return total == sum(hits for _, _, hits in groups)
+
     def _child_ports(self, m, s, readers, limit, notes, direction):
         """Follow local nets to child formals, retaining the actual instance."""
         if self.db.execute(
             "SELECT 1 FROM wiring WHERE scope=? AND net='*' LIMIT 1", (m,)
         ).fetchone():
             notes.add("Wildcard ports in " + m + " need manual review")
+        if self._opposite_fanout(m, s, readers, direction):
+            return
         refs = self.facts(
             "f.id IN (SELECT w.site FROM wiring w JOIN fact b ON b.id=w.site "
             "JOIN fact i ON i.id=b.owner WHERE w.scope=? AND w.net=? AND "
@@ -619,14 +648,91 @@ class _SignalWalk:
         self.notes, self.steps = set(), []
         self.modules, self.directions = {}, {}
         self.definition_paths = {}
+        self.stops, self.branches = set(), {}
+        self.wide_index = self.r.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_wide_actual'"
+        ).fetchone()
+
+    def _active(self, row, inst=None):
+        """Use the same filelist state as find(), keeping unknown arms visible."""
+        states = set()
+        for site in (row, inst) if inst else (row,):
+            key = site["file"], site["line"]
+            if key not in self.branches:
+                item = dict(kind=site["kind"], file=key[0], line=key[1])
+                sv_semantics.enrich(self.r, [item])
+                self.branches[key] = item.get("config_state")
+            states.add(self.branches[key])
+        if "disabled" in states:
+            self.stops.add("disabled_branch")
+            self.notes.add("Skipped disabled preprocessor branches per indexed configuration.")
+            return False
+        if "unknown" in states:
+            row["config_state"] = "unknown"
+            self.notes.add("Conditional source has unresolved defines. Verify the active branch.")
+        elif "enabled" in states:
+            row["config_state"] = "enabled"
+        return True
+
+    def _drivers(self, m, s, limit):
+        # Probe inside the scoped search. Once disclosed, the walk can use
+        # ordinary exact lookups for all remaining nodes.
+        if "clipped_expression" in self.stops:
+            return self.r._drivers(m, s, self.readers, limit)
+        rows = self.r._drivers(m, s, self.readers, limit, probe_clips=self.readers)
+        matches = []
+        for row in rows:
+            exprs = [row.get("detail", "")] + [v for _, v in row.get("controls", ())]
+            if any(expr.endswith("...") for expr in exprs):
+                if "clipped_expression" not in self.stops:
+                    self.stops.add("clipped_expression")
+                    self.notes.add(
+                        "Driver at %s:%d has a clipped RHS or guard. Check search_file for omissions."
+                        % (row["file"][-100:], row["line"])
+                    )
+                if self.readers:
+                    # A probe must never become a fabricated edge or crowd out
+                    # a real match. Retry once only when the page filled up.
+                    if len(rows) > limit:
+                        return self.r._drivers(m, s, True, limit)
+                    if not any(s in identifiers(expr) for expr in exprs):
+                        continue
+            matches.append(row)
+        return matches
+
+    def _fan_in(self, expr, cap, depth):
+        refs = names(expr)
+        if len(refs) > cap and depth + 1 < self.depth:
+            self.stops.add("fan_in_limit")
+            self.notes.add("Only the first %d names in an expression were followed." % cap)
+        return refs[:cap]
 
     def _module(self, name):
         if name not in self.modules:
             self.modules[name] = self.r._check_module(name, self.notes, self.definition_paths)
+            if self.wide_index:
+                # With no ANALYZE statistics SQLite can prefer ix_scope,
+                # scanning every binding in a generated million-site module.
+                wide = self.r.db.execute(
+                    "SELECT s.path, f.first FROM fact AS f INDEXED BY ix_wide_actual "
+                    "JOIN src s ON s.id=f.fid WHERE f.scope=? AND f.kind='bind' "
+                    "AND length(f.detail)=500 LIMIT 1", (name,)
+                ).fetchone()
+                if wide:
+                    self.stops.add("clipped_binding")
+                    self.notes.add(
+                        "Port expression at %s:%d reached the 500-character limit. "
+                        "Check the original connection." % (wide[0][-100:], wide[1])
+                    )
+            else:
+                self.notes.add("Refresh this older index to detect clipped port expressions.")
         return self.modules[name]
 
     def _direction(self, m, n):
         if (m, n) not in self.directions:
+            # A direction used only to exclude a high fanout must still
+            # contribute its source path to the freshness check.
+            self._module(m)
             self.directions[m, n] = {
                 r[0]
                 for r in self.r.db.execute(
@@ -681,7 +787,13 @@ class _SignalWalk:
     def _visit(self, point):
         m, s, d, stack = point
         self._module(m)
-        for row in self.r._drivers(m, s, self.readers, self.limit):
+        drivers = self._drivers(m, s, self.limit)
+        if len(drivers) > self.limit:
+            self.stops.add("limit")
+            self.notes.add("Source walk capped; narrow the query")
+        for row in drivers:
+            if not self._active(row):
+                continue
             controls, clock = [], []
             for kind, value in row.pop("controls", ()):
                 (clock if kind == "event" else controls).append(value)
@@ -694,13 +806,15 @@ class _SignalWalk:
             if self.readers:
                 self._next(m, row["name"], d, stack)
             elif not clock and row.get("target") not in ("always_ff", "initial"):
-                for sig in names(row.get("detail", ""))[:8]:
+                for sig in self._fan_in(row.get("detail", ""), 8, d):
                     if sig != s:
                         self._next(m, sig, d, stack)
 
         for b, inst, owner, dirs in self.r._child_ports(
             m, s, self.readers, self.limit, self.notes, self._direction
         ):
+            if not self._active(b, inst):
+                continue
             b["child"] = inst["target"]
             simple = self._record(b, point, inst, dirs)
             if dirs:
@@ -712,9 +826,11 @@ class _SignalWalk:
         dirs = self._direction(m, s)
         if dirs.intersection({"inout", "ref", "output" if self.readers else "input"}):
             for b, inst, parent in self.r._parent_ports(m, s, stack, self.notes):
+                if not self._active(b, inst):
+                    continue
                 b["parent"] = parent
                 self._record(b, point, inst, dirs)
-                for sig in names(re.sub(r"\[[^]]*\]", "", b.get("detail", "")))[:6]:
+                for sig in self._fan_in(re.sub(r"\[[^]]*\]", "", b.get("detail", "")), 6, d):
                     self._next(parent, sig, d, stack[:-1])
                 if len(self.steps) >= self.limit:
                     return
@@ -760,11 +876,16 @@ class _SignalWalk:
             self._visit(point)
         if len(self.steps) >= self.limit or len(seen) >= 48:
             self.notes.add("Source walk capped; narrow the query")
+            self.stops.add("limit")
+        if any(n.startswith(("Further bindings", "Only first 100 parent sites",
+                             "Traversal queue limited")) for n in self.notes):
+            self.stops.add("limit")
         return {
             "direction": "readers" if self.readers else "drivers",
             "status": self._status(module, signal),
             "steps": self.steps,
             "notes": sorted(self.notes),
+            "truncated": bool(self.stops - {"disabled_branch"}),
             "depth": self.depth,
             "boundary": "Status describes the seed in indexed sources. Named ports, base signals, no bit resolution. Upstream stops at explicit clock edges and always_ff. Absence is inconclusive. wave_path is an LHS or child formal relative to a wave_root type. Verify actual hierarchy and indices.",
         }

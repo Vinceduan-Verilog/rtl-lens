@@ -12,7 +12,8 @@ from navigate import _LITERAL, names
 # query starts below the top, the original occurrence acquires a longer path
 # every time we climb above our previous root.
 _Node = namedtuple("_Node", "module signal stack origin")
-_LIMITS = {"depth", "limit", "node_limit", "query_timeout", "output_limit"}
+_LIMITS = {"depth", "limit", "node_limit", "query_timeout", "output_limit",
+           "clipped_expression", "clipped_binding"}
 _BOUNDARIES = {"clock_or_storage", "initial_or_final"}
 _UNKNOWN_EXPR = re.compile(r"[\x60\\\[\].]|::")
 _BOUNDARY = (
@@ -103,8 +104,10 @@ class _Path:
 
     def _local(self, node):
         m, s = node.module, node.signal
-        for row in self.r._drivers(m, s, self.readers, self.walk.limit - self.examined):
+        for row in self.walk._drivers(m, s, self.walk.limit - self.examined):
             self._charge()
+            if not self.walk._active(row):
+                continue
             refs = self._dependencies(row)
             if self.readers:
                 refs = {row["name"]: refs[s]} if s in refs else {}
@@ -127,10 +130,13 @@ class _Path:
                         line=row["line"],
                         basis=dict(definition="unique", relation=role),
                         detail=expr,
+                        **({"config_state": row["config_state"]} if "config_state" in row else {}),
                     ),
                 )
 
     def _binding(self, inst, owner, row, directions):
+        if not self.walk._active(row, inst):
+            return None
         child, parent = inst["target"], inst["scope"]
         if not self._ready(child) or not self._ready(parent):
             return None
@@ -151,12 +157,15 @@ class _Path:
             return None
         if self._parameter(parent, row["detail"]):
             return None
-        # Textually duplicated sites can come from alternate preprocessor arms.
+        # Check a single alternate preprocessor arm. More copies remain ambiguous.
+        others = self.r.facts(
+            "f.scope=? AND f.kind='instance' AND f.name=? AND f.id<>?",
+            [parent, inst["name"], owner],
+            2,
+        )
         if (
-            self.r.db.execute(
-                "SELECT 1 FROM fact WHERE scope=? AND kind='instance' AND name=? AND id<>? LIMIT 1",
-                (parent, inst["name"], owner),
-            ).fetchone()
+            len(others) > 1
+            or any(self.walk._active(other) for other in others)
             or self.r.db.execute(
                 "SELECT 1 FROM fact WHERE owner=? AND kind='bind' AND target=? LIMIT 1 OFFSET 1",
                 (owner, row["target"]),
@@ -169,6 +178,7 @@ class _Path:
             instance=inst["name"],
             file=row["file"],
             line=row["line"],
+            **({"config_state": row["config_state"]} if "config_state" in row else {}),
             basis=dict(
                 definition="unique",
                 peer_definition="unique",
@@ -281,6 +291,7 @@ class _Path:
                 raise
             self.stops.add("query_timeout")
 
+        self.stops.update(self.walk.stops)
         if any(n.startswith(("Positional port", "Wildcard ports")) for n in self.walk.notes):
             self.stops.add("non_named_binding")
         if any(n.startswith("Further bindings") for n in self.walk.notes):

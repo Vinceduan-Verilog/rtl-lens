@@ -28,6 +28,10 @@ def identifiers(expr):
     """Return only ordinary identifiers from a rendered SV expression."""
     if IDENT.fullmatch(expr):
         return [expr]
+    if expr.endswith("..."):
+        # The clipped suffix may bisect an identifier. Never turn that
+        # prefix into evidence for another real net with the shorter name.
+        expr = expr[:-3].rstrip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
     return [m["name"] for m in _expr_word.finditer(expr) if m["name"] is not None]
 
 

@@ -35,6 +35,18 @@ SKIP = {
     "work.lib++",
 }
 SCHEMA = "7"
+_WIRE_GROUPS = (
+    # Old schema-7 writers did not distinguish exactly 500 from truncated
+    # actuals. Index only these exceptional sites, including existing rows.
+    "CREATE INDEX IF NOT EXISTS ix_wide_actual ON fact(scope) "
+    "WHERE kind='bind' AND length(detail)=500",
+    "CREATE TABLE IF NOT EXISTS wire_groups(fid INTEGER, scope TEXT, net TEXT, "
+    "child TEXT, formal TEXT, hits INTEGER)",
+    "CREATE INDEX IF NOT EXISTS ix_wire_net ON wire_groups(scope,net)",
+    "CREATE INDEX IF NOT EXISTS ix_wire_file ON wire_groups(fid)",
+    "CREATE TRIGGER IF NOT EXISTS wire_drop AFTER DELETE ON src "
+    "BEGIN DELETE FROM wire_groups WHERE fid=OLD.id; END",
+)
 HEADER_INDEX = """CREATE INDEX IF NOT EXISTS ix_header_outline ON fact(fid,first)
     WHERE kind IN ('module','interface','program','package','class','method','script_def','define',
                    'typedef','enum_member','parameter','localparam','include','type_ref','macro_ref','undef','ifdef','ifndef','elsif','else','endif','undefineall','dynamic_include')"""
@@ -70,6 +82,7 @@ CREATE INDEX IF NOT EXISTS ix_parent ON repeat_sites(parent);
 CREATE INDEX IF NOT EXISTS ix_child ON repeat_sites(child);
 CREATE INDEX IF NOT EXISTS ix_sites_file ON repeat_sites(fid);
 """
+    + ";\n".join(_WIRE_GROUPS) + ";\n"
 )
 
 
@@ -108,6 +121,8 @@ def write_facts(db, fid, source):
     # Flush in small batches so even a very broad port list has bounded insert buffers.
     serial = db.execute("SELECT coalesce(max(id),0) FROM fact").fetchone()[0]
     parent = None
+    child = None
+    fanout = {}
     rows, wires, guards, groups = [], [], [], {}
 
     def flush():
@@ -140,10 +155,19 @@ def write_facts(db, fid, source):
         serial += 1
         if k == "instance":
             parent = serial
+            child = t[:256]
             groups.setdefault((s[:256], t[:256]), [serial, 0])[1] += 1
         if k == "bind":
-            nets = set(lex_sv.identifiers(d[:500])) if t != "*" else {"*"}
-            wires.extend((s[:256], net, serial) for net in nets)
+            if len(d) > 500:
+                d = d[:497] + "..."
+            nets = set(lex_sv.identifiers(d)) if t != "*" else {"*"}
+            for net in nets:
+                wires.append((s[:256], net, serial))
+                # A bounded accelerator for repeated formals. Rare and late
+                # groups may be omitted. Readers always check the total.
+                key = (s[:256], net, child, t[:256])
+                if child and (len(fanout) < 4096 or key in fanout):
+                    fanout[key] = fanout.get(key, 0) + 1
         rows.append(
             [
                 serial,
@@ -162,6 +186,11 @@ def write_facts(db, fid, source):
     if guards:
         rows[-1][-1] = encode_controls(tuple(guards))
     flush()
+    if fanout:
+        db.executemany(
+            "INSERT INTO wire_groups VALUES(?,?,?,?,?,?)",
+            ((fid, *key, count) for key, count in fanout.items() if count >= 64),
+        )
 
 
 _INPUT_OPTIONS = {"-f", "-F", "-v", "-I", "-D", "-y"}
@@ -513,6 +542,8 @@ def _prepare_index(db, root, profile, focus):
     if focus and meta.get("state") != "ready":
         raise ValueError("Run index_refresh before selecting files.")
     sv_semantics.prepare(db)
+    for statement in _WIRE_GROUPS:
+        db.execute(statement)
     prior = db.execute("SELECT sql FROM sqlite_master WHERE name='ix_header_outline'").fetchone()
     if not prior or "macro_ref" not in prior[0]:
         db.execute("DROP INDEX IF EXISTS ix_header_outline")
