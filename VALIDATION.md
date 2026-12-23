@@ -1,6 +1,20 @@
-# EdgeWeave 0.44.0 测试与复现
+# EdgeWeave 0.44.1 开发分支测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="fanout-check"></a>
+## 独立分支的大扇出复现
+
+从本分支仓库根目录运行。程序在临时目录生成两份 RTL，通过真实 stdio MCP 先建 units，再将叶模块和顶层升到 full。第一轮跟踪输出经过最后一个实例回到共享输入。第二轮把共享线改成由最后一个实例单独驱动，只改一个文件。两轮均验证三步路径、返回值和新鲜度。输出中计时含协议往返，建库、刷新和查询分开列出。
+
+```bash
+python3 -I -B -X utf8 dev/bench_fanout.py --instances 4096 --samples 5
+python3 -I -B -X utf8 dev/bench_fanout.py --instances 500000 --samples 11
+```
+
+后者顶层 2,000,002 行。新建的 full 文件最多累计 4,096 组网络与子端口，每组至少 64 个连接才持久化。仅当不超过 16 组、数量与 wiring 全部相符且子端口当前方向均不适用时，才跳过逐条连接匹配。仍需统计该网的索引项。混合方向、未识别端口、旧库、缺失摘要或单个例外均回退到原查询。耗时取决于主机、缓存和实际连接分布。不能由单一输入网推算整库检索或问答耗时。
+
+`tests/test_fanout_groups.py` 检查反向查询、尾项、更新后新鲜度与旧库回退。`tests/test_path_limits_followup.py` 覆盖禁用分支、同名实例、长表达式和递归上限。`tests/test_caller_context.py`、`tests/test_wave_clock_default.py`、`tests/test_assertion_preflight.py` 和 `tests/test_compact_feedback.py` 分别验证调用点、采样沿、断言结构和短时复核。波形覆盖使用合成读取器。
 
 ## 0.44.0 跨阶段取证与复核
 

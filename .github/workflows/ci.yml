@@ -50,6 +50,8 @@ jobs:
           PY
       - name: Verify managed refresh and promotion
         run: python -I -B -X utf8 mcp_bench.py --instances 10000 --files 30
+      - name: Check full fanout and the single late driver after refresh
+        run: python -I -B -X utf8 dev/bench_fanout.py --instances 4096 --samples 3
 
   native-and-kit:
     runs-on: ubuntu-24.04

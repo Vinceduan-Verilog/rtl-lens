@@ -8,6 +8,10 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## 0.44.1 development branch
+
+Use [v0.44.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.44.0) to reproduce the release. This branch adds high-fanout pruning, truncation warnings, caller ranking, advisory checks of clock and generate structure, and precise log-time hints. Refresh an old index to detect long connections. Rebuild selected full sources in a separate database to benefit from fanout summaries. [Reproduce the fanout check](VALIDATION.md#fanout-check).
+
 ## Version 0.44.0
 
 Update the [verification skill](skills/rtl-lens/SKILL.md) and MCP server together. Small timelines can point to changes during a stall, independent transfer gates and FIFO samples. Check the actual caller, its argument defaults and the enabled comparison in source. A write test can check endpoint masks, overlaps and untouched bytes. The revision check flags lost pre-edge timestamps. This release includes the 0.43.1 conditional array, argument and citation fixes. [Examples and limits in Chinese](GUIDE.md#review-044)
