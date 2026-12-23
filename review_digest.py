@@ -7,10 +7,11 @@ def candidate_risks(section):
     for item in section.get("items", ()):
         if item.get("excluded"):
             continue
-        if (item.get("index_check") or item.get("synthetic") or item.get("status") == "risk"
+        if (item.get("index_check") or item.get("live_delta_gate")
+                or item.get("synthetic") or item.get("status") == "risk"
                 or item.get("healthy") == "violated"):
             keys = ("line", "status", "index_check", "synthetic", "scenario", "healthy",
-                    "gate", "clock")
+                    "gate", "clock", "live_delta_gate")
             items.append({k: item[k] for k in keys if k in item})
     return items
 

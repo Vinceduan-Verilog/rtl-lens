@@ -19,8 +19,9 @@ from reset_barrier import affects
 
 _CAP = 1800
 MAX_PEERS = 32
-SCOPE = ("L@time sample clock scope event. Selected fields. Pre gates use go=open, "
-         "wait=blocked, off=inactive, ?=check. Verify RTL, identity and timing. No joins.")
+SCOPE = ("L@time phase clk scope event. Pre per port: go=open wait=blocked off=inactive ?=check. "
+         "No joins. Don't count pre/post as edges. No period from gaps/GCD.")
+_CONTEXT = rev._FIFO_CONTEXT | {"edge", "cycle"}
 _ID = re.compile(r"(?:inst(?:ance)?(?:_id)?|cycle|wp|rp|r_?ptr|w_?ptr|beat|frame)", re.I)
 _DATA = re.compile(r"(?:aw|ar|w|r|b|p|pw|pr)?_?(?:addr|strb|data|resp|last)|"
                    r"state|status|busy|done|error|actual|expected|got|payload|detail|header|hdr|"
@@ -153,8 +154,8 @@ def _point(p, phase):
     return f"L{p.line}@{p.row['time']} {phase} {p.fields.get('clock', '?')} {p.scope} {p.label}"
 
 
-def project(samples, window, invalid=None, *, visible=None):
-    """Group only for disqualification. Never borrow a peer's evidence.
+def project(samples, window, invalid=None, *, visible=None, coordinates=None):
+    """Keep time references separate from gate checks. Never borrow a peer's evidence.
 
     A missing signature denotes a reference to the raw line rather than a
     confirmed probe. The full view keeps one reference per selected record.
@@ -214,6 +215,10 @@ def project(samples, window, invalid=None, *, visible=None):
             flags["?" if counts[domain, p.tick, name] > 1 else status].append(name)
         tags = [key + ":" + ",".join(names) for key, names in flags.items()]
         text = " ".join([point, *tags, *(ids + high + data)[:7]])
+        if coordinates is not None and p.scope and p.clock:
+            context = tuple(sorted((k, v) for k, v in p.fields.items() if k.lower() in _CONTEXT))
+            if all(rev._known(v) for _, v in context):
+                coordinates[p.line] = (p.unit, p.tick, p.clock, p.scope, context), phase
         yield p.line, (domain, tuple(tags)), text
 
 
@@ -232,16 +237,33 @@ def _size(data):
     return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf8"))
 
 
+def attach_times(table, coordinates, lines, capacity):
+    """Index displayed lines at identical coordinates, never transactions or edges."""
+    groups = defaultdict(dict)
+    for line in lines:
+        if line in coordinates:
+            key, phase = coordinates[line]
+            groups[key].setdefault(phase, []).append(line)
+    refs = [group for group in groups.values() if "pre" in group
+            and ("post" in group or len(group["pre"]) > 1)]
+    # Either include all these references or none. Never evict a measured row.
+    if refs and _size(table) + len(',"same_time_lines":') + _size(refs) <= capacity:
+        table["same_time_lines"] = refs
+
+
 def attach(hints, samples, window, capacity, invalid=None):
     """Spend spare bytes only. Count omitted samples separately from raw truncation."""
-    budget = min(_CAP, capacity - _size(hints) - len(',"beats":'))
-    if budget < 260:
+    available = capacity - _size(hints) - len(',"beats":')
+    room = min(_CAP, available)
+    if room < 260:
         return
-    candidates = [row for row in project(samples, window, invalid) if row[1]]
+    coordinates = {}
+    projected = project(samples, window, invalid, coordinates=coordinates)
+    candidates = [row for row in projected if row[1]]
     if not candidates:
         return
     table = dict(scope=SCOPE, omitted=len(samples), rows=[])
-    budget -= _size(table)
+    budget = room - _size(table)
     # Prefer endpoints of each distinct gate pattern and interesting raw
     # observations, then recent samples. Never re-order returned rows by rank.
     endpoints = {}
@@ -261,5 +283,10 @@ def attach(hints, samples, window, capacity, invalid=None):
             budget -= cost
             selected[line] = text
     if selected:
-        table.update(rows=[selected[k] for k in sorted(selected)], omitted=len(samples) - len(selected))
+        lines = sorted(selected)
+        table.update(rows=[selected[k] for k in lines], omitted=len(samples) - len(selected))
+        # The timeline checks a standalone {"landmarks": ...} object, one
+        # byte larger than the added member. Empty hints already saved a comma.
+        index_room = min(_CAP, available - (1 if hints else 0))
+        attach_times(table, coordinates, lines, index_room)
         hints["beats"] = table

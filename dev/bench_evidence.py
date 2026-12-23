@@ -63,10 +63,38 @@ def transfers(client):
     rows = result["rows"]
     expected = (("L1@10", "wait:aw", "go:w"), ("L2@20", "go:aw", "off:w"), ("L3@20", "post"))
     if (result["truncated"] or len(rows) != 3
+            or result.get("same_time_lines") != [dict(pre=[2], post=[3])]
             or any(not set(tags) <= set(row.split()) for row, tags in zip(rows, expected))
             or "go:" in rows[2]):
         raise RuntimeError("Check independent AW/W gates and post sample: " + repr(rows))
     return rows
+
+
+def feedback(client):
+    """Two offline checks for a clipped window and a back-to-back transfer."""
+    args = dict(file=SITES[0][0], line=SITES[0][1], context=0,
+                windows=[dict(file=SITES[1][0], line=SITES[1][1], context=42)])
+    err = client.rpc("tools/call", {"name": "snippet", "arguments": args}, 60)
+    if not err.get("isError") or "cap_context" not in err["content"][0]["text"]:
+        raise RuntimeError("Expected a recoverable window error")
+    data = client.call("snippet", cap_context=True, **args)
+    aux = data["sources"][0]
+    change, = aux["context_adjustments"]
+    if not (aux["truncated"] and change["requested"] == 42 and change["applied"] == 24
+            and aux["file"] == SITES[1][0] and change["line"] == SITES[1][1]):
+        raise RuntimeError("Missing adjustment for the second source")
+    # A stall at E holds data at E+1, even if E+1 accepts the word.
+    flags = []
+    for expr in ("out_ready", "$past(out_ready)"):
+        prop = PROP.replace("out_valid && $stable(out_data)",
+                            "out_data == $past(out_data) + (" + expr + " ? 1 : 0)")
+        draft = dict(brief=True, module="byte_stage", draft="~~~sv\n" + prop + "\n~~~")
+        response = client.call("transaction_chain", answer_review=draft)
+        item, = response["candidates"]["items"]
+        flags.append(item.get("live_delta_gate", False))
+    if flags != [True, False]:
+        raise RuntimeError("Check the sampled delta risk in the brief review")
+    return dict(context=change, live_then_sampled=flags)
 
 
 def compile_examples(client, required):
@@ -106,6 +134,7 @@ def main():
                 report["medians"] = windows(client, args.samples)
                 report["beats"] = transfers(client)
                 report["sva"] = compile_examples(client, args.require_compiler)
+                report["feedback"] = feedback(client)
                 print(json.dumps(report, indent=2))
             finally:
                 client.close()

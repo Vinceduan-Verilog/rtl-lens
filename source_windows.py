@@ -6,9 +6,16 @@ from pathlib import Path, PureWindowsPath
 
 from source_search import _check, _path_stat
 
+MAX_RADIUS = 24
+CONTEXT_SCHEMA = {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 512,
+    "description": "Lines per side. With windows use 0..24 unless cap_context=true.",
+}
 WINDOWS_SCHEMA = {
     "type": "array",
-    "description": "Other locations. Omitted file/context inherit the primary values. No also.",
+    "description": "Other locations. Inherit primary file/context if omitted. Use 0..24. No also.",
     "minItems": 1,
     "maxItems": 7,
     "items": {
@@ -16,7 +23,7 @@ WINDOWS_SCHEMA = {
         "properties": {
             "file": {"type": "string", "minLength": 1, "maxLength": 512},
             "line": {"type": "integer", "minimum": 1, "maximum": 200000000},
-            "context": {"type": "integer", "minimum": 0, "maximum": 24},
+            "context": CONTEXT_SCHEMA,
         },
         "required": ["line"],
         "additionalProperties": False,
@@ -24,20 +31,28 @@ WINDOWS_SCHEMA = {
 }
 
 
-def validate_windows(args):
+def _invalid_path(file):
+    return any(p.anchor or ".." in p.parts for p in (Path(file), PureWindowsPath(file)))
+
+
+def validate_windows(args, hint=None):
     """Validate the entire request before any source read or argument repair."""
     if "also" in args:
         raise ValueError("Choose windows or also. Use {\"line\":n} inside windows for this file.")
+    if set(args) - {"file", "line", "context", "windows", "cap_context"}:
+        raise ValueError("Use file, line, windows and optional context and cap_context only.")
+    if type(args.get("cap_context", False)) is not bool:
+        raise ValueError("Expected a boolean for cap_context.")
     windows = args.get("windows")
     if type(windows) is not list or not 1 <= len(windows) <= 7:
         raise ValueError("Expected windows with 1..7 additional locations. Split larger requests.")
-    for item in [args, *windows]:
-        if type(item) is not dict or (
-            item is not args and set(item) - {"file", "line", "context"}
-        ):
+    locations = []
+    exceeded = []
+    for i, item in enumerate([args, *windows]):
+        if type(item) is not dict or (i and set(item) - {"file", "line", "context"}):
             raise ValueError("Each window needs line and optional file and context only.")
         file = item.get("file", args.get("file"))
-        line, context = item.get("line"), item.get("context", 3)
+        line, context = item.get("line"), item.get("context", args.get("context", 3))
         if (
             type(file) is not str
             or not file.strip()
@@ -46,16 +61,41 @@ def validate_windows(args):
             or any(0xD800 <= ord(c) <= 0xDFFF for c in file)
         ):
             raise ValueError("Use exact indexed file paths of 1..512 characters in windows.")
+        if _invalid_path(file):
+            raise ValueError("Path is not in the source index")
         if type(line) is not int or not 1 <= line <= 200000000:
             raise ValueError("Expected a line number in 1..200000000 for each location.")
-        if type(context) is not int or not 0 <= context <= 24:
-            raise ValueError("Use context in 0..24 for all locations with windows.")
+        field = f"windows[{i - 1}].context" if i else "context"
+        if type(context) is not int or not 0 <= context <= CONTEXT_SCHEMA["maximum"]:
+            raise ValueError(f"Expected integer {field} in 0..24 (0..512 with cap_context=true).")
+        if context > MAX_RADIUS and "context" in item:
+            exceeded.append(f"{field}={context}")
+        locations.append((file, line, context, field, "context" not in item))
+    if exceeded and not args.get("cap_context"):
+        message = (
+            "Use context in 0..24 for all locations with windows. Got " + ", ".join(exceeded)
+            + ". Retry with these set to 24 or set cap_context=true. "
+            "Use separate single locations to keep larger radii."
+        )
+        if hint is None:
+            raise ValueError(message)
+
+        def capped(item):
+            fixed = dict(item)
+            if fixed.get("context", 0) > MAX_RADIUS:
+                fixed["context"] = MAX_RADIUS
+            return fixed
+
+        retry = capped(args)
+        retry["windows"] = [capped(item) for item in windows]
+        raise hint(message, retry)
+    return locations
 
 
 def source_info(reader, file):
     """Record identity for the duration of the entire multi-file query."""
     row = reader.db.execute("SELECT * FROM src WHERE path=?", (file,)).fetchone()
-    if not row or any(p.anchor or ".." in p.parts for p in (Path(file), PureWindowsPath(file))):
+    if not row or _invalid_path(file):
         raise ValueError("Path is not in the source index")
     path = reader.root / file
     before = _path_stat(path, reader.root)
@@ -185,7 +225,7 @@ def _select(rows, windows, budget):
         budget -= row[1]
     # Never jump an unaffordable gap to include disconnected rows. An overlapping
     # window can still reach them from the other end, within its own radius.
-    for distance in range(1, 25):
+    for distance in range(1, MAX_RADIUS + 1):
         for side in (-1, 1):
             for file, line, radius in anchors:
                 if distance > radius:
@@ -269,17 +309,26 @@ def combine(reader, file, line, context, also, total, lang):
 _PACKET = 13600
 
 
-def _package(groups, rows, selected):
+def _package(groups, rows, selected, adjustments):
     pieces = [
         _render(file, sorted(wanted), rows[file], selected[file], detail=True)
         for file, wanted in groups.items()
     ]
+    for piece in pieces:
+        if piece["file"] in adjustments:
+            piece["context_adjustments"] = adjustments[piece["file"]]
+            piece["truncated"] = True
     result = pieces[0]
     if len(pieces) > 1:
         result["sources"] = pieces[1:]
     if any(piece["truncated"] for piece in pieces):
         result["truncated"] = True
         hints = []
+        if adjustments:
+            hints.append(
+                "See each file's context_adjustments. Read wider locations separately. "
+                "omitted_ranges cover only the applied windows."
+            )
         if any(piece["missing_lines"] for piece in pieces):
             hints.append("Check missing_lines against the file length.")
         if any(piece["omitted_lines"] for piece in pieces):
@@ -293,11 +342,11 @@ def _package(groups, rows, selected):
     return result
 
 
-def _bounded(groups, rows):
+def _bounded(groups, rows, adjustments):
     # Avoid encoding the complete packet when the numbered lines alone exceed the cap.
     cost = sum(row[1] for lines in rows.values() for row in lines.values())
     if cost <= _PACKET:
-        result = _package(groups, rows, rows)
+        result = _package(groups, rows, rows, adjustments)
         if _cost(result) <= _PACKET:
             return result, rows
     count = sum(map(len, groups.values()))
@@ -312,7 +361,7 @@ def _bounded(groups, rows):
     margin = 64
     while True:
         selected = _select(rows, groups, budget)
-        result = _package(groups, rows, selected)
+        result = _package(groups, rows, selected, adjustments)
         over = _cost(result) - _PACKET
         if over <= 0:
             return result, selected
@@ -324,14 +373,20 @@ def _bounded(groups, rows):
         margin *= 2
 
 
-def bundle(reader, file, line, context, windows):
+def bundle(reader, file, line, context, windows, cap_context=False):
     """Union up to eight independent requests. Never assign other files to the primary."""
-    validate_windows(dict(file=file, line=line, context=context, windows=windows))
-    groups = {file: {line: context}}
-    for item in windows:
-        wanted = groups.setdefault(item.get("file", file), {})
-        n = item["line"]
-        wanted[n] = max(wanted.get(n, 0), item.get("context", context))
+    locations = validate_windows(
+        dict(file=file, line=line, context=context, windows=windows, cap_context=cap_context)
+    )
+    groups, adjustments = {}, {}
+    for path, n, radius, field, inherited in locations:
+        if radius > MAX_RADIUS:
+            change = dict(path=field, line=n, requested=radius, applied=MAX_RADIUS)
+            if inherited:
+                change["inherited"] = True
+            adjustments.setdefault(path, []).append(change)
+        wanted = groups.setdefault(path, {})
+        wanted[n] = max(wanted.get(n, 0), min(radius, MAX_RADIUS))
 
     # Validate the full set before opening any file, even for out-of-range anchors.
     info = {path: source_info(reader, path) for path in groups}
@@ -346,7 +401,7 @@ def bundle(reader, file, line, context, windows):
             if n <= total
         )
         rows[path] = read_rows(reader, row, before, _merge(intervals))
-    result, selected = _bounded(groups, rows)
+    result, selected = _bounded(groups, rows, adjustments)
     for piece in [result, *result.get("sources", ())]:
         path = piece["file"]
         if info[path][0]["lang"] == "sv":

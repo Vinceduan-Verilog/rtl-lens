@@ -84,6 +84,7 @@ jobs:
           suite = unittest.defaultTestLoader.loadTestsFromNames([
               "test_assertion_compile45.RealCompiler",
               "test_compile_review45.IndexedCompiler",
+              "test_compile_scope45",
           ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped or not result.testsRun:

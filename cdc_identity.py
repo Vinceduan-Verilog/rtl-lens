@@ -298,6 +298,28 @@ def _select(paths, cited, ports):
     return states
 
 
+def _routes(selected):
+    """Keep the sampled leads separate, without assigning ownership or post state."""
+    routes = []
+    for _, write, waits, read, alternatives, _, gaps in selected[:4]:
+        route = dict(read=read.line)
+        if alternatives or gaps:
+            route["unresolved"] = True
+        else:
+            route["write"] = write.line
+            if waits:
+                # Only endpoints and the count. Physical lines in between can
+                # be from unrelated streams, and ticks may have been omitted.
+                route["blocked"] = dict(first=waits[0].line, last=waits[-1].line, samples=len(waits))
+        routes.append(route)
+    result = dict(status="ambiguous", partial=True, gaps=["multiple_paths"],
+                  reads=[r["read"] for r in routes], total=len(selected), routes=routes,
+                  scope="Separate sampled leads only. Check instance, reuse and destination enable.")
+    if len(selected) > len(routes):
+        result["omitted_routes"] = len(selected) - len(routes)
+    return result
+
+
 def review(samples, draft="", *, window_index=None):
     """Inspect one unambiguous sampled path. Citations never resolve conflicting writes."""
     if not samples:
@@ -317,8 +339,7 @@ def review(samples, draft="", *, window_index=None):
     if not selected:
         return {}
     if len(selected) != 1:
-        return dict(status="ambiguous", partial=True, gaps=["multiple_paths"],
-                    reads=[item[3].line for item in selected[:4]], total=len(selected))
+        return _routes(selected)
     group, w, waits, r, opts, basis, gaps = selected[0]
     if gaps:
         return dict(status="ambiguous" if opts else "inconclusive", partial=True,
@@ -351,6 +372,19 @@ def hint(report):
     if not isinstance(report, dict) or not report:
         return ""
     if report.get("status") == "ambiguous":
+        routes = report.get("routes")
+        for route in routes[:4] if isinstance(routes, list) else ():
+            if not isinstance(route, dict) or route.get("unresolved"):
+                continue
+            wait = route.get("blocked")
+            if not isinstance(wait, dict):
+                continue
+            w, r = route.get("write"), route.get("read")
+            a, b = wait.get("first"), wait.get("last")
+            if all(rev._line(v) for v in (w, r, a, b)) and w < a <= b < r:
+                stops = f"L{a}" if a == b else f"L{a}、L{b}"
+                return (f"CDC 有多条候选。分开核对 L{w} 写、{stops} 位值可见但阻塞、"
+                        f"L{r} 读握手与其他路径，勿凭载荷认定归属。")
         return "CDC 有多条候选，请分实例核对指针、载荷和实际握手，勿凭相同数据认定归属。"
     if report.get("status") == "inconclusive":
         return "CDC 身份证据不足，请逐沿核对指针、header 和 detail，勿凭单一载荷认定归属。"

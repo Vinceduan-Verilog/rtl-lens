@@ -17,6 +17,8 @@ _RISK = {"IndexOOB", "RangeOOB", "RangeWidthOOB", "CannotIndexScalar", "MultiBit
 _INCOMPLETE = {"UnknownModule", "UnknownPackage", "UnknownInterface", "UnknownClassOrPackage",
                "HierarchicalRefUnknownModule", "MaxGenerateStepsExceeded",
                "ConstEvalExceededMaxSteps", "TooManyErrors"}
+_SYMBOL = {"UndeclaredIdentifier", "TypoIdentifier", "NotAValue"}
+_ERROR_LIMIT = 32
 
 
 def _windows_limit():
@@ -101,7 +103,7 @@ def _compile(sl, tree, module, start, end, dependencies):
     cfg.maxInstanceDepth = cfg.maxConstexprDepth = 32
     cfg.maxConstexprSteps = 65536
     cfg.maxEnumValues = 4096
-    cfg.errorLimit = 32
+    cfg.errorLimit = _ERROR_LIMIT
     if module:
         cfg.topModules = {module}
     comp = sl.ast.Compilation(sl.Bag([cfg]))
@@ -137,7 +139,94 @@ def _compile(sl, tree, module, start, end, dependencies):
     return diagnostics, len(sites), (comp, analysis)
 
 
-def _check(sl, block, module, context, dependencies, complete):
+def _symbol(diagnostic, raw, start):
+    """Use the original token, never the suggested spelling or a formatted message."""
+    loc = diagnostic.location
+    args, spans = diagnostic.args, diagnostic.ranges
+    if (not args or not isinstance(args[0], str)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,39}", args[0])
+            or len(spans) != 1 or spans[0].start != loc or spans[0].end.buffer != loc.buffer):
+        return {}
+    offset, stop = loc.offset - start, spans[0].end.offset - start
+    if not 0 <= offset < stop <= len(raw) or raw[offset:stop] != args[0].encode("ascii"):
+        return {}
+    # Columns are one-based Unicode character positions within the proposed line.
+    prefix = raw[raw.rfind(b"\n", 0, offset) + 1:offset]
+    return dict(identifier=args[0], column=1 + len(prefix.decode("utf8")))
+
+
+def _action_locals(sl, tree, sites):
+    """Match a direct property invocation and a unique declaration in the same scope."""
+    kind = sl.syntax.SyntaxKind
+
+    def check(node):
+        action = node.action.sourceRange
+        hits = [item for pos, item in sites if action.start.offset <= pos < action.end.offset]
+        if not hits or node.parent.kind != kind.ConcurrentAssertionMember:
+            return
+        expr = node.propertySpec.expr
+        if expr.kind != kind.SimplePropertyExpr or expr.expr.kind != kind.SimpleSequenceExpr:
+            return
+        ref = expr.expr.expr
+        if ref.kind == kind.InvocationExpression:
+            ref = ref.left
+        if ref.kind != kind.IdentifierName:
+            return
+        declarations = [member for member in getattr(node.parent.parent, "members", ())
+                        if member.kind == kind.PropertyDeclaration
+                        and member.name.rawText == ref.identifier.rawText]
+        if len(declarations) != 1:
+            return
+        names = {d.name.rawText for var in declarations[0].variables
+                 for d in var.declarators if d.kind == kind.Declarator}
+        for item in hits:
+            if item["identifier"] in names:
+                item["scope"] = "property_local_action"
+
+    tree.root.visit(lookup_table={kind.AssertPropertyStatement: check})
+
+
+def _loop_context(sl, tree, module, context, names, path=None):
+    """Find one existing nested loop chain containing every unresolved name."""
+    kind = sl.syntax.SyntaxKind
+    head, tail = context
+    raw = head[:-1].encode("utf8")
+    loops = {name: [] for name in names}
+    if path is not None and (len(path) != len(names) or {i for _, i in path} != names):
+        return None
+    requested = {i: label for label, i in path or ()}
+
+    def collect(node):
+        name = node.identifier.rawText
+        if name not in loops or node.sourceRange.start.offset >= len(raw):
+            return
+        owner = node.parent
+        while owner is not None and owner.kind != kind.ModuleDeclaration:
+            owner = owner.parent
+        if owner is None or owner.header.name.rawText != module:
+            return
+        block = node.block
+        if requested and (block.kind != kind.GenerateBlock or not block.beginName
+                          or block.beginName.name.rawText != requested[name]):
+            return
+        span = None
+        if block.kind == kind.GenerateBlock and not block.end.isMissing:
+            span = (block.sourceRange.start.offset, block.end.location.offset)
+        loops[name].append(span)
+
+    tree.root.visit(lookup_table={kind.LoopGenerate: collect})
+    if not all(len(spans) == 1 and spans[0] for spans in loops.values()):
+        return None
+    spans = [matches[0] for matches in loops.values()]
+    if path and [loops[index][0] for _, index in path] != sorted(spans):
+        return None
+    offset = min(end for _, end in spans)
+    if max(begin for begin, _ in spans) >= offset or not raw.startswith(b"end", offset):
+        return None
+    return raw[:offset].decode() + "\n", "\n" + raw[offset:].decode() + tail[1:]
+
+
+def _check(sl, block, module, context, dependencies, complete, *, probe=False):
     code = block["text"]
     if block["standalone"]:
         mode, head, tail = "module", "", "\n"
@@ -147,7 +236,8 @@ def _check(sl, block, module, context, dependencies, complete):
         mode, head, tail = "fragment", "module rtl_lens_snippet;\n", "\nendmodule\n"
     tree = _tree(sl, head + code + tail)
     start = len(head.encode("utf8"))
-    end = start + len(code.encode("utf8"))
+    raw = code.encode("utf8")
+    end = start + len(raw)
     indexed = mode == "indexed"
     diagnostics, analyzed, _owners = _compile(
         sl, tree, module if indexed else "", start, end, dependencies if indexed else ()
@@ -155,7 +245,7 @@ def _check(sl, block, module, context, dependencies, complete):
     sm = tree.sourceManager
     buffer = tree.root.sourceRange.start.buffer
     engine = sl.DiagnosticEngine(sm)
-    errors, context_errors, warnings = [], [], []
+    errors, context_errors, warnings, sites = [], [], [], []
     gap = analyzed != block["count"] or mode == "fragment" and bool(module)
     source_gap = indexed and not complete
     first = block["first"]
@@ -187,6 +277,10 @@ def _check(sl, block, module, context, dependencies, complete):
         entry = dict(where=where, line=max(1, line), code=name, message=message,
                      severity="error" if fail else "warning")
         if fail:
+            if candidate and name in _SYMBOL:
+                entry.update(_symbol(diagnostic, raw, start))
+                if "identifier" in entry:
+                    sites.append((loc.offset, entry))
             if (where == "source" or name in _INCOMPLETE
                     or mode == "fragment" and name in (
                         "UndeclaredIdentifier", "TypoIdentifier", "AssertionNoClock",
@@ -206,10 +300,21 @@ def _check(sl, block, module, context, dependencies, complete):
     context_errors.sort(key=lambda x: x["code"] != "AssertionNoClock")
     status = ("failed" if errors else "inconclusive"
               if gap or source_gap or context_errors else "passed")
-    return mode, status, analyzed, errors, context_errors, warnings
+    alternate = None
+    if errors and sites and not any(d.isError() for d in tree.diagnostics):
+        _action_locals(sl, tree, sites)
+        # Invalid action arguments can prevent analysis of the original assertion.
+        # Only a complete, warning-free analysis at the new site can resolve that gap.
+        if (probe and indexed and analyzed <= block["count"] and not context_errors and not warnings
+                and len(errors) == len(sites) < _ERROR_LIMIT and not _owners[0].hasFatalErrors
+                and all("scope" not in item for _, item in sites)):
+            alternate = _loop_context(sl, tree, module, context,
+                                      {item["identifier"] for _, item in sites},
+                                      block.get("loop_path"))
+    return mode, status, analyzed, errors, context_errors, warnings, alternate
 
 
-def _batch(sl, payload):
+def _batch(sl, payload, *, checkpoint=None):
     module = payload["module"]
     context = _context(sl, module, payload["source"])
     dependencies = payload["dependencies"]
@@ -219,12 +324,14 @@ def _batch(sl, payload):
     conditional = any(_COND.search(s) for s in (payload["source"], *dependencies))
     modes, states, errors, gaps, warnings = set(), [], [], [], []
     count = analyzed = 0
+    alternate = None
     for block in payload["blocks"]:
         if not _safe(block["text"]):
             continue
         conditional |= bool(_COND.search(block["text"]))
-        mode, status, sites, invalid, external, notes = _check(
-            sl, block, module, context, dependencies, complete
+        mode, status, sites, invalid, external, notes, alternate = _check(
+            sl, block, module, context, dependencies, complete,
+            probe=complete and not conditional and len(payload["blocks"]) == 1,
         )
         modes.add(mode)
         states.append(status)
@@ -253,7 +360,31 @@ def _batch(sl, payload):
             result["reason"] = "Provide the indexed module or a complete self-contained checker."
         else:
             result["reason"] = "Check dependencies, warnings and inactive generate branches."
+    if alternate:
+        # Keep the full module-end failure if the optional probe hits a worker limit.
+        if checkpoint:
+            checkpoint(result)
+        _, trial, trial_sites, _, _, trial_warnings, _ = _check(
+            sl, payload["blocks"][0], module, alternate, dependencies, complete
+        )
+        if trial == "passed" and trial_sites == count:
+            result["binding_scope_analyzed"] = trial_sites
+            if trial_warnings:
+                result["binding_scope_warnings"] = dict(
+                    count=len(trial_warnings),
+                    codes=sorted({item["code"] for item in trial_warnings})[:3],
+                )
+            else:
+                result["binding_scope_only"] = True
+            for item in errors:
+                item["scope"] = "generate_index"
     return result
+
+
+def _checkpoint(result):
+    data = json.dumps(result, ensure_ascii=True).encode("ascii")
+    sys.stdout.buffer.write(b"failed:" + data + b"\n")
+    sys.stdout.buffer.flush()
 
 
 def _main():
@@ -265,7 +396,7 @@ def _main():
             raise ImportError
     except (ImportError, OSError, AttributeError):
         return dict(status="unavailable", reason="Optional pyslang 11 unavailable.")
-    return _batch(sl, json.loads(payload))
+    return _batch(sl, json.loads(payload), checkpoint=_checkpoint)
 
 
 if __name__ == "__main__":

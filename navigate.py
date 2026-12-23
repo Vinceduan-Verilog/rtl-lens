@@ -292,14 +292,18 @@ class Reader:
             "meaning": "Definitions visited once. source_sites counts textual instances by type, before generate expansion.",
         }
 
-    def snippet(self, file, line, context=3, also=None, _capture=None, windows=None):
+    def snippet(
+        self, file, line, context=3, also=None, _capture=None, windows=None, cap_context=False
+    ):
         from source_search import _path_stat, _check
         from source_windows import bundle, combine, read_rows, source_info, _cost
 
         if windows is not None:
             if also is not None:
                 raise ValueError("Choose windows or also.")
-            return bundle(self, file, line, context, windows)
+            return bundle(self, file, line, context, windows, cap_context)
+        if cap_context is not False:
+            raise ValueError("Use cap_context only with windows.")
         if type(line) is not int or line < 1 or type(context) is not int or not 0 <= context <= 512:
             raise ValueError("Expected a positive line and context in 0..512")
         row, before = source_info(self, file)

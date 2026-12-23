@@ -13,8 +13,9 @@ def validate(seconds, close_loop):
 
 
 def _decisive(result):
+    compiler = result.get("compilation", {})
     if (result.get("conflicts") or result.get("mapping_hint")
-            or result.get("compilation", {}).get("status") == "failed"
+            or (compiler.get("status") == "failed" and compiler.get("binding_scope_only") is not True)
             or result.get("assertion_preflight", {}).get("risks")
             or next(final_review._assertion_hints(result), None)
             or result.get("primary", {}).get("concurrency") or final_review._concurrent(result)):
@@ -116,6 +117,18 @@ def decide(result, *, retry, remaining, seconds, started, hook):
     if seconds is None or not retry:
         return hook(result, retry, True, remaining=remaining)
     left = seconds - max(0.0, time.monotonic() - started)
+    # If the exact check elaborated in an alternate generate scope, retain
+    # the failed module-end result but price other findings independently.
+    compiler = result.get("compilation", {})
+    if (left < 150 and compiler.get("status") == "failed"
+            and compiler.get("binding_scope_only") is True and not _decisive(result)
+            and not final_review.feedback(dict(result, compilation={}), remaining=remaining)):
+        warning = hook(result, False, True, remaining=remaining)
+        warning["systemMessage"] = (
+            warning.get("systemMessage", "") +
+            " 模块末绑定失败。另一个生成作用域已静态通过，保留首稿并人工核实插入位置。"
+        ).strip()
+        return warning
     advisory = _advisory_only(result, left)
     if advisory:
         warning = hook(result, False, True, remaining=remaining)
