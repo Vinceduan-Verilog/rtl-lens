@@ -23,6 +23,9 @@ from transaction_selfcheck import _POLARITY, _clock, _literal
 from transaction_trace import _MAX_INTEGER
 
 _TAGS = ("txn", "token", "tag")
+_FIFO_CONTEXT = frozenset(("epoch", "generation", "epoch_id", "generation_id",
+                           "inst", "instance", "inst_id", "instance_id"))
+_CANCEL = frozenset(("abort", "abort_i", "aborted", "cancel", "cancel_i", "canceled", "cancelled"))
 _WRITES = {"WRITE", "PUSH", "ENQUEUE", "PUT"}
 _READS = {"READ", "POP", "DEQUEUE", "TAKE", "CONSUME"}
 _WRITE_GATES = {"wvalid": "rvalid", "wready": "rready", "w_valid": "r_valid",
@@ -156,16 +159,44 @@ def _window(rows):
     return groups
 
 
+def _fifo_fences(probes):
+    """Keep explicit context changes on non-port observations, even A -> B -> A.
+
+    The Boolean marks an unusable tick. An ordinary change of generation
+    starts a new history and may itself carry the first valid write.
+    """
+    last = {}
+    for p in probes:
+        hard = p.phase == "@barrier" or p.label.lower() in _CANCEL
+        changed = False
+        for name, raw in p.fields.items():
+            key = name.lower()
+            if key in _CANCEL and p.get(name) != 0:
+                hard = True
+            if key in _FIFO_CONTEXT:
+                value = _literal(raw)
+                prev = last.get((p.scope, key))
+                if value is None or isinstance(raw, str) and _UNKNOWN_TAG.fullmatch(raw):
+                    hard = True
+                if prev is not None and prev[0] != value:
+                    changed = True
+                    hard |= prev[1] == p.tick
+                last[p.scope, key] = value, p.tick
+        if hard or changed:
+            yield p, hard
+
+
 def _epoch(probes, target):
     """Reject crossings of a scoped boundary on either side of the selected edge."""
-    barriers = [b for b in probes if b.phase == "@barrier"]
+    barriers = list(_fifo_fences(probes))
     if not barriers:
         return probes
     return [
         p for p in probes if p.phase != "@barrier" and not any(
-            min(p.tick, target.tick) <= b.tick <= max(p.tick, target.tick)
+            (hard or min(p.tick, target.tick) < b.tick)
+            and min(p.tick, target.tick) <= b.tick <= max(p.tick, target.tick)
             and (affects(b.scope, target.scope) or affects(b.scope, p.scope))
-            for b in barriers
+            for b, hard in barriers
         )
     ]
 
@@ -428,7 +459,7 @@ def trace(rows, lines, *, anchor=None):
     out.update(anchor=target.at(), unit=target.unit)
     probes = _epoch(probes, target)
     if not any(p is target for p in probes):
-        out["gaps"].append("Reset or flush at the selected edge. Check the transaction epoch.")
+        out["gaps"].append("Reset, flush, cancellation or unclear identity at the selected edge. Check the epoch.")
         return _finish(out, cited)
     read = _consume(probes, target, cited, out)
     if read is not None:

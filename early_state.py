@@ -9,10 +9,12 @@ import chain_coverage
 import channel_review
 import first_anomaly as onset
 import reverse_transaction as rev
+import stalled_state
 from reset_barrier import affects, marker
 
 
 _EXPECTED = re.compile(r"(?:expected|exp|golden)(?:_(.+))?|(.+)_(?:expected|exp|golden)")
+_INSTANCE = re.compile(r"inst(?:ance)?(?:_id)?", re.I | re.ASCII)
 _SKIP = onset._TIME | onset._TASK | {
     "t", "ts", "scope", "sample", "phase", "clock", "clk", "domain", "edge", "event",
     "time_ps", "time_ns", "time_fs", "time_us", "time_ms", "time_s", "launch", "go", "advance",
@@ -29,7 +31,6 @@ _NEGATED = re.compile(
     r"\b(?:no|unchanged|normal)\b", re.I | re.ASCII,
 )
 _LAUNCH = {"go", "launch"}
-_ACCEPT = re.compile(r"(?:([a-z][a-z0-9_]{0,63})_)?accept", re.ASCII)
 _NOTE = ("Independent sampled leads only. Check expected-field semantics, ownership, skipped "
          "edges and RTL enables. A later post may be delayed. Neither a global first error, "
          "same-edge update nor a link to an external failure is established.")
@@ -37,7 +38,17 @@ _NOTE = ("Independent sampled leads only. Check expected-field semantics, owners
 
 def _context(p):
     owner, start, end = onset._context(p, "", {})
-    flags = {p.get(k) for k in p.fields if k.lower() in _LAUNCH}
+    # Shared monitors may name the producer separately from the probe scope.
+    flags = set()
+    for key, raw in p.fields.items():
+        if key.lower() in _LAUNCH:
+            flags.add(p.get(key))
+        elif owner is not None and _INSTANCE.fullmatch(key):
+            value = onset._number_of(raw)
+            if value is None and (not rev._known(raw) or raw[:1].isdigit()):
+                owner = None
+            else:
+                owner[key] = raw if value is None else value
     if p.label.lower() in _LAUNCH:
         flags.add(1)
     if len(flags) > 1 or not flags <= {0, 1}:
@@ -116,49 +127,34 @@ def _mismatch(p):
         return pairs[0]
 
 
-def _blocked(p):
-    # Normalize only exact, consistently prefixed valid/accept pairs.
-    fields = dict(p.fields)
-    names = {name.lower() for name in fields}
-    for name, value in p.fields.items():
-        match = _ACCEPT.fullmatch(name.lower())
-        if match:
-            prefix = match[1] + "_" if match[1] else ""
-            if prefix + "ready" in names or prefix + "valid" not in names:
-                return False
-            fields[prefix + "ready"] = value
-            names.add(prefix + "ready")
-    channels = channel_review.groups(fields)
-    if len(channels) != 1:
-        return False
-    bits = next(iter(channels.values()))
-    return (bits.get("valid") == 1 and bits.get("ready") == 0 and bits.get("fire", 0) == 0
-            and not bits.keys() - {"valid", "ready", "fire"})
-
-
 @lru_cache(maxsize=512)
 def _state_field(field):
     return not (field.lower() in _SKIP or onset._IDENTITY.fullmatch(field)
-                or onset._CONTROL.fullmatch(field) or _EXPECTED.fullmatch(field) or marker(field)
-                or _ACCEPT.fullmatch(field.lower()) or channel_review.groups({field: 0}))
+                or _INSTANCE.fullmatch(field) or onset._CONTROL.fullmatch(field)
+                or _EXPECTED.fullmatch(field) or marker(field)
+                or stalled_state.ACCEPT.fullmatch(field.lower()) or channel_review.groups({field: 0}))
 
 
 def _blocked_change(p, q):
-    if p.phase != "pre" or not _blocked(p):
+    gate = stalled_state.offer(p)
+    if not gate or gate[1] or q.phase not in ("pre", "post") or onset._task_marker(q):
         return
     if q.phase == "pre" and ("cycle" in p.fields) != ("cycle" in q.fields):
         return
-    change = None
+    changes = {}
     for field in p.fields.keys() & q.fields.keys():
         if len(field) > 64 or not _state_field(field):
             continue
         old, new = _observed(p, field), _observed(q, field)
         if old is not None and new is not None and old != new:
-            if change:
+            changes[field] = old, new
+            if len(changes) > 3:
                 return
-            change = dict(field=field, before=hex(old), value=hex(new), before_line=p.line,
-                          timing="same_tick" if p.tick == q.tick else "later_sample")
-    return change
+    field = stalled_state.primary(changes, p, q, gate[0])
+    if field:
+        old, new = changes[field]
+        return dict(field=field, before=hex(old), value=hex(new), before_line=p.line,
+                    timing="same_tick" if p.tick == q.tick else "later_sample")
 
 
 def _earlier(batch, claims):
@@ -188,6 +184,22 @@ def _earlier(batch, claims):
             yield hits[0]
 
 
+def _following_post(batch, i, item):
+    if i + 1 >= len(batch) or batch[i + 1].phase != "post" or (
+            i + 2 < len(batch) and batch[i + 2].phase == "post"):
+        return
+    post = batch[i + 1]
+    if item["kind"] == "blocked_change" and not stalled_state.related_post(
+            batch[i - 1], post, item["field"]):
+        return
+    return post
+
+
+def _rank(change):
+    turns = change.get("turns", {})
+    return "decrease" in turns, "changed_choice" in turns, "single_to_many" in turns
+
+
 def _leads(batch, claims, cited, failures):
     if cited and not any(p.line in cited for p in batch):
         return
@@ -195,16 +207,14 @@ def _leads(batch, claims, cited, failures):
     last_failure = max((p.line for p in batch if p.line in failures), default=batch[-1].line)
     found = {}
 
-    def add(i, kind, detail):
+    def add(i, kind, detail, key=None):
         p = batch[i]
         item = dict(kind=kind, sample=p.phase, **p.at(), **detail)
         if launch:
             item["start_line"] = batch[0].line
         if p.phase == "post":
             item["post_line"] = p.line
-        elif i + 1 < len(batch) and batch[i + 1].phase == "post" and (
-                i + 2 == len(batch) or batch[i + 2].phase != "post"):
-            post = batch[i + 1]
+        elif post := _following_post(batch, i, item):
             item["post_line"] = post.line
             if _observed(post, item["field"]) is not None:
                 item["post_value"] = hex(_observed(post, item["field"]))
@@ -213,8 +223,9 @@ def _leads(batch, claims, cited, failures):
                 if later.line in failures and later.tick > p.tick:
                     item["later_line"] = later.line
                     break
-        found[kind] = item
+        found[key or kind] = item
 
+    resume, secondary = 1, None
     for i, p in enumerate(batch):
         if p.line > last_failure:
             break
@@ -222,11 +233,20 @@ def _leads(batch, claims, cited, failures):
             diff = _mismatch(p)
             if diff:
                 add(i, "sampled_difference", diff)
-        if i and "blocked_change" not in found and not (
+        if i >= resume and not (
                 p.phase == "post" and i + 1 < len(batch) and batch[i + 1].phase == "post"):
             change = _blocked_change(batch[i - 1], p)
             if change:
-                add(i, "blocked_change", change)
+                turns, resume = stalled_state.turns(batch, i - 1, change["field"], last_failure, cited)
+                if turns:
+                    change["turns"] = turns
+                if "blocked_change" not in found:
+                    add(i, "blocked_change", change)
+                elif secondary is None or _rank(change) >= _rank(secondary[1]):
+                    # Keep a separate witness. Prefer a later decrease with competition.
+                    secondary = i, change
+    if secondary:
+        add(secondary[0], "blocked_change", secondary[1], key="later_stall")
     for i, detail in _earlier(batch, claims):
         if not any(x["line"] == batch[i].line and x["field"] == detail["field"]
                    for x in found.values()):
@@ -271,7 +291,16 @@ def review(samples, draft="", *, window_index=None):
             leads.extend(_leads(batch, claims, mentions, failures))
     if not leads:
         return {}
-    items = sorted(leads, key=lambda x: x["line"])[:3]
+    leads.sort(key=lambda x: x["line"])
+    items = leads[:3]
+    if not text and len(leads) > 3:
+        # Give the initial timeline a later witness even across separate tasks.
+        stalls = [x for x in leads if x["kind"] == "blocked_change"]
+        if len(stalls) >= 2:
+            latest = max(stalls[1:], key=lambda x: (_rank(x), x["line"]))
+            others = [x for x in leads if x is not stalls[0] and x is not latest]
+            extra = next((x for x in others if x["kind"] == "sampled_difference"), others[0])
+            items = sorted((stalls[0], latest, extra), key=lambda x: x["line"])
     missing = sorted({item["line"] for item in items if item["line"] not in failures
                       and not (item["kind"] == "blocked_change" and item["line"] in changed)})
     return dict(status="inspect", partial=True, items=items, missing_lines=missing,
@@ -280,13 +309,20 @@ def review(samples, draft="", *, window_index=None):
 
 def hint(report):
     """Only positive physical line numbers enter Stop feedback."""
+    notes = []
     for item in report.get("items", ()):
         n = item.get("line")
-        if not rev._line(n) or n not in report.get("missing_lines", ()):
+        turns = item.get("turns", {})
+        if not rev._line(n) or (n not in report.get("missing_lines", ()) and not turns.get("missing")):
             continue
         lead = f"日志 L{n}"
         before = item.get("before_line")
         later = item.get("later_line")
+        if notes:
+            if item.get("kind") == "blocked_change" and rev._line(before):
+                notes.append(f"另查日志 L{before} 阻塞后 L{n} 的变化" + stalled_state.hint(turns))
+                break
+            continue
         if item.get("kind") == "blocked_change" and rev._line(before):
             lead = f"日志 L{before} 阻塞，L{n} 采到变化，核实保持条件和采样间隔"
         elif item.get("kind") == "earlier_value" and rev._line(later):
@@ -300,5 +336,5 @@ def hint(report):
             lead += f"，核对沿后 L{post}"
         if rev._line(later) and item.get("kind") != "earlier_value":
             lead += f"，对照答卷所述 L{later}"
-        return lead + "。区分潜在偏离与后续外部失败，勿据此断定根因。"
-    return ""
+        notes.append(lead + stalled_state.hint(turns))
+    return "。".join(notes) + "。区分潜在偏离与后续外部失败，勿据此断定根因。" if notes else ""

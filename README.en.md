@@ -1,7 +1,5 @@
 # EdgeWeave
 
-> This development branch uses 0.43.1 for unreleased checks of conditional array updates and fixes to MCP arguments and evidence checks. See [v0.43.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.43.0) for the tested release.
-
 **Trace signals across Verilog and SystemVerilog instances, inspect UVM connections, and navigate generated RTL from Claude Code.**
 
 [中文](README.md) · [Example design](example/) · [Detailed guide in Chinese](GUIDE.md) · [Benchmark methodology in Chinese](VALIDATION.md)
@@ -9,6 +7,10 @@
 EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files into a SQLite index and returns bounded results with file names and line numbers. Start with module locations, then add hierarchy or connectivity for individual files as the investigation progresses.
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
+
+## Version 0.44.0
+
+Update the [verification skill](skills/rtl-lens/SKILL.md) and MCP server together. Small timelines can point to changes during a stall, independent transfer gates and FIFO samples. Check the actual caller, its argument defaults and the enabled comparison in source. A write test can check endpoint masks, overlaps and untouched bytes. The revision check flags lost pre-edge timestamps. This release includes the 0.43.1 conditional array, argument and citation fixes. [Examples and limits in Chinese](GUIDE.md#review-044)
 
 ## Version 0.43.0
 

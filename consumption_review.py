@@ -18,6 +18,7 @@ from transaction_selfcheck import _FIELDS_ONLY, _POLARITY, _clock, _literal
 from transaction_trace import _LABEL, _MAX_INTEGER, _NAME, _reference, _resolve
 
 _SUPPORTED = "supported_on_samples"
+_COLUMN_NAME = re.compile(_NAME)
 _UNKNOWN = "unknown"
 _CONFLICT = "contradicted"
 _PAIR = re.compile(r"(r_?)?(valid|ready)")
@@ -41,7 +42,7 @@ def _columns(text):
         return None, {}
     if text.lstrip().startswith("{"):
         fields = json.loads(text, parse_int=str, object_pairs_hook=_unique)
-        if not isinstance(fields, dict) or any(not re.fullmatch(_NAME, k) for k in fields):
+        if not isinstance(fields, dict) or any(not _COLUMN_NAME.fullmatch(k) for k in fields):
             return None, {}
     else:
         fields = {}
@@ -53,7 +54,7 @@ def _columns(text):
                 key, value = "event", word
             if len(fields) >= 80 or not value or "=" in value or key in fields:
                 return None, {}
-            if not re.fullmatch(_NAME, key):
+            if not _COLUMN_NAME.fullmatch(key):
                 return None, {}
             fields[key] = value
     event = fields.get("event", _FIELDS_ONLY)

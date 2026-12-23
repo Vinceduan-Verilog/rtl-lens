@@ -1,6 +1,18 @@
-# EdgeWeave 0.43.0 测试与复现
+# EdgeWeave 0.44.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+## 0.44.0 跨阶段取证与复核
+
+在发布包根目录运行 `python3 -I -B -X utf8 selftest.py --all`。这些测试使用合成输入。它们能发现取证或计算错误，无法据此估算真实项目的诊断成功率。
+
+- `tests/test_landmarks44.py` 验证每行可复原，响应空间不足时只省略可选提示。身份不齐、时序倒退、截断和复位都有反例。
+- `tests/test_stalled_state44.py` 对比同一选择、改选、指针下降、单候选与多候选。跨实例、通道、稀疏窗口和取消时检查拒判。
+- `tests/test_edge_handoffs44.py` 区分内部接纳、独立总线握手、FIFO 弹出及沿后观测。覆盖未知值、换代、否定句和多行引文。
+- `tests/test_checker_args44.py` 核对检查任务的参数顺序、默认值、条件编译、同名声明以及中文症状排序。静态命中仍需运行证据。
+- `tests/test_verification_plan44.py` 测试正负步距、单拍和跨拍写入、重叠区与保护区，另查长帧及边界拆包提示。
+- `tests/test_review_guard44.py` 保留引用和值却改掉时刻，检查两种复核入口能否提醒。等价单位、拆开采样行、预测段和代码块作对照。
+- `tests/test_review_times44.py` 复核带时钟域表头和阶段后缀的时刻。先写正确记录、再追加同一行的错误时刻，确保旧记录没有掩盖新错误。
 
 ## 0.43.0 动态下标与采样边界
 

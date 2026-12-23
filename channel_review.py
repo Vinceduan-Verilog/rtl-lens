@@ -8,6 +8,7 @@ CHANNEL_PATTERN = r"[A-Za-z][A-Za-z0-9_]{0,63}"
 _NAMED = re.compile(rf"({CHANNEL_PATTERN})_(valid|ready|pop|empty|fire|paired)")
 _COMPACT = re.compile(r"(aw|ar|b|r|w)(valid|ready|pop|empty|fire)")
 _BARE = {"valid", "ready", "pop", "empty", "fire"}
+_SUFFIXES = ("valid", "ready", "pop", "empty", "fire", "paired")
 
 
 def normalize(channel):
@@ -28,6 +29,8 @@ def groups(fields):
         if name in _BARE:
             channel, gate, style = "default", name, "bare"
         else:
+            if not name.endswith(_SUFFIXES):
+                continue
             match = _NAMED.fullmatch(name) or _COMPACT.fullmatch(name)
             if not match or match[1] == "default":
                 continue

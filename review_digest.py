@@ -57,10 +57,16 @@ def shorten(report):
                        if k in section}
         if name == "final_checks" and section.get("sites"):
             sites = section["sites"]
-            section = dict(section, sites=[
-                {k: site[k] for k in ("file", "line", "condition_line", "scope") if k in site}
+            compact = [
+                {k: site[k] for k in ("file", "line", "condition_line", "scope", "task_line") if k in site}
                 for site in sites[:3]
-            ], omitted=section.get("omitted", 0) + max(0, len(sites) - 3))
+            ]
+            # Retain where a default mattered, without duplicating source excerpts.
+            defaults = [{k: c[k] for k in ("file", "line", "defaulted") if k in c}
+                        for c in sites[0].get("callers", ()) if c.get("defaulted")]
+            if defaults:
+                compact[0]["callers"] = defaults[:2]
+            section = dict(section, sites=compact, omitted=section.get("omitted", 0) + max(0, len(sites) - 3))
         if name == "candidates" and "items" in section:
             section = dict(section, items=[
                 {k: v for k, v in item.items() if k != "sha256"} for item in section["items"]

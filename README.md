@@ -1,7 +1,5 @@
 # EdgeWeave · 沿迹
 
-> 此开发分支用 0.43.1 标识尚未发布的数组条件更新检查、MCP 参数和证据复核修复。正式发布和对照测试使用 [v0.43.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.43.0)。
-
 **在 Claude Code 里读大型 Verilog / SystemVerilog 工程，沿实例追信号，查看 UVM 连接。**
 
 [English](README.en.md) · [使用指南与全部工具](GUIDE.md) · [性能测试与复现](VALIDATION.md) · [示例工程](example/)
@@ -9,6 +7,10 @@
 EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 调用记入 SQLite，让 AI 按问题查找相关的文件、行号和源码片段。生成代码特别多时，可以先只记录模块位置，等需要追线时再解析相关文件的端口连接。
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
+
+## 0.44.0 从等待中的状态变化追到实际比较
+
+[芯片验证 Skill](skills/rtl-lens/SKILL.md) 和 MCP 请配套更新。先看时间线标出的阻塞、回绕和独立接口采样，再对照检查任务的实参与默认值。复测可按帧验算首尾地址、掩码、重叠和保护字节。修订时会提示可能丢失的沿前时刻。合入 0.43.1 的条件数组更新、参数及引用修复。[使用示例和限制](GUIDE.md#review-044)
 
 ## 0.43.0 核对同一事务在下一拍读的是哪个元素
 

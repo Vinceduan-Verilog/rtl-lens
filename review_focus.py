@@ -16,49 +16,68 @@ from sample_check import _number
 from sampled_cdc import _DECIMAL
 
 
-def _time_cell(header, cells):
-    """Require a single explicit time and a pair of log references in one row."""
-    refs, times = [], []
+def _time_cell(header, cells, *, single=False):
+    """Require a single explicit time with no competing source or phase."""
+    refs, times, phases = [], [], set()
     for label, (_, cell) in zip(header, cells):
         key = label.replace(" ", "")
         if table._LINE.fullmatch(key) or key.lower() in table._CITATION:
             if key.lower() in table._CITATION and not re.match(r"[Ll#第]", cell):
                 return
             refs.append(table._references(cell))
-        elif (match := table._TIME.fullmatch(re.sub(r"/(?:时钟)?域$", "", key))):
+        elif (match := table._time_header(key)):
             unit = next((u for u in match.groups() if u), "")
-            stamp = table._STAMP.fullmatch(re.sub(r"\s+(?:pre/post|沿前/沿后)$", "", cell, flags=re.I))
-            if not stamp or not (unit or stamp[2]) or (unit and stamp[2] and unit != stamp[2]):
+            stamp, tag = table._sample_stamp(cell)
+            if (not stamp or tag == "post" or not (unit or stamp[2])
+                    or (unit and stamp[2] and unit != stamp[2])):
                 return
-            times.append((stamp[1], unit or stamp[2]))
+            times.append((stamp[1], unit or stamp[2], tag))
         else:
-            phase = table._PHASE_WORD.search(cell)
+            phases.update(table._PHASE[p.lower()] for p in table._PHASE_WORD.findall(cell))
             if (chain_coverage._SOURCE_COLUMN.fullmatch(key) or chain_coverage._INLINE.search(cell)
-                    or table._IGNORE.search(cell) or table._NEGATED.search(cell)
-                    or (phase and table._PHASE[phase[0].lower()] == "post")):
+                    or table._IGNORE.search(cell) or table._NEGATED.search(cell)):
                 return
-    if len(refs) == 1 and len(refs[0]) == 2 and len(times) == 1:
-        return (*refs[0], *times[0])
+    if len(refs) == 1 and refs[0] and len(times) == 1 and phases != {"post"}:
+        stamp, unit, tag = times[0]
+        if len(refs[0]) == 2:
+            return (*refs[0], stamp, unit)
+        if single and len(refs[0]) == 1 and tag != "mixed" and "post" not in phases:
+            return (refs[0][0], None, stamp, unit)
 
 
-def _pre_times(draft, window):
+def _pre_times(draft, window, *, single=False):
     """Retain a matched time, never transfer a row's other claims between citations."""
+    def lookup(line):
+        return table._record(window[line][0].row) if line in window else None
+
     hidden = set(table._forecast_lines(draft.splitlines()))
-    for n, header, cells in table._tables(draft):
+    for n, header, cells in table._cited_tables(draft, lookup):
         if n in hidden or not cells or len(cells) != len(header):
             continue
-        claim = _time_cell(header, cells)
+        claim = _time_cell(header, cells, single=single)
         if not claim:
             continue
         first, second, stamp, unit = claim
-        if second != first + 1 or first not in window or second not in window:
+        if first not in window:
             continue
         pre, group = window[first]
+        if pre.phase != "pre" or pre.unit not in _POWERS or unit not in _POWERS:
+            continue
+        places = _POWERS[unit] - _POWERS[pre.unit]
+        if _convert(stamp, places) != _convert(pre.row["time"], 0):
+            continue
+        if second is None:
+            if not any(p.phase == "@barrier" and p.tick == pre.tick
+                       and affects(p.scope, pre.scope) for p in group):
+                yield first, pre.row["time"], None, None, pre.unit
+            continue
+        if second != first + 1 or second not in window:
+            continue
         post, other = window[second]
-        if (group is not other or pre.phase != "pre" or post.phase != "post"
+        if (group is not other or post.phase != "post"
                 or pre.scope != post.scope or pre.clock != post.clock
                 or pre.fields.get("edge") != post.fields.get("edge")
-                or pre.unit not in _POWERS or pre.tick >= post.tick):
+                or pre.tick >= post.tick):
             continue
         if "cycle" in pre.fields or "cycle" in post.fields:
             cycle = _number(pre.fields.get("cycle"))
@@ -67,9 +86,19 @@ def _pre_times(draft, window):
         if any(p.phase == "@barrier" and p.tick in (pre.tick, post.tick)
                and affects(p.scope, pre.scope) for p in group):
             continue
-        places = _POWERS[unit] - _POWERS[pre.unit]
-        if _convert(stamp, places) == _convert(pre.row["time"], 0):
-            yield first, pre.row["time"], second, post.row["time"], pre.unit
+        yield first, pre.row["time"], second, post.row["time"], pre.unit
+
+
+def lost_times(previous, current, samples):
+    """A row may retain its L number and operands but lose its verified pre time."""
+    if not samples or len(samples) > 512 or "|" not in previous:
+        return []
+    window = reverse_transaction._window(samples)
+    original = {p[0] for p in _pre_times(previous, window, single=True)}
+    if not original:
+        return []
+    revised = {p[0] for p in _pre_times(current, window, single=True)}
+    return sorted(original - revised)
 
 
 def sample_checks(result, draft, samples):
@@ -157,6 +186,15 @@ def earlier_gap(result):
     """A single earlier equal value is too weak to justify a new turn."""
     report = result.get("early_state", {})
     missing = report.get("missing_lines", [])
-    return any(item.get("line") in missing and item.get("later_line") and (
-        item.get("kind") == "blocked_change" or item.get("start_line") and item.get("post_line")
-    ) for item in report.get("items", []))
+    for item in report.get("items", []):
+        if not item.get("later_line"):
+            continue
+        stalled = item.get("kind") == "blocked_change"
+        if item.get("line") in missing and (stalled or item.get("start_line") and item.get("post_line")):
+            return True
+        turns = item.get("turns", {})
+        # Repetition of the same choice during a wait is not a new anomaly.
+        if stalled and any(n in turns.get("missing", ()) for key in ("changed_choice", "decrease")
+                           for n in turns.get(key, ())):
+            return True
+    return False

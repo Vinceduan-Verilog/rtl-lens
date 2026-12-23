@@ -13,6 +13,9 @@ _BEATS = 32
 _WORD = {"type": ["integer", "string"], "minimum": 0, "maximum": _LIMIT,
          "pattern": r"^(?:0[xX][0-9a-fA-F]{1,32}|[0-9]{1,39})$", "maxLength": 39}
 _ARRAY = {"type": "array", "minItems": 1, "maxItems": _BEATS, "items": _WORD}
+_PER_FRAME = {"awaddr": "帧首 AWADDR", "frame_address": "逻辑首址", "last_byte": "末字节地址",
+              "last_word": "末拍对齐地址", "first_wstrb": "首拍 WSTRB", "last_wstrb": "末拍 WSTRB"}
+_LISTS = (*_PER_FRAME, "wstrb", "guard_bytes")
 SCHEMA = {
     "type": "object", "required": ["address", "length_bytes", "beat_bytes"],
     "additionalProperties": False,
@@ -20,7 +23,11 @@ SCHEMA = {
         "Predict independent dense frames using aligned full-width INCR writes. "
         "address is the logical start. Supply per-frame length_bytes and bus beat_bytes. "
         "Signed gap_bytes is added to each length for the next start. "
-        "Optional awaddr lists first AW per frame. wstrb lists every W beat in order. "
+        "Per-frame claims: frame_address and last_byte are inclusive logical bounds, "
+        "awaddr and last_word are aligned first AW and last beat bases, "
+        "first_wstrb and last_wstrb are endpoint masks. wstrb lists every W beat in order. "
+        "guard_bytes lists byte addresses no frame should write. adjacent_overlap_bytes "
+        "claims shared bytes per adjacent pair (frames >= 2). "
         "Use 0x strings for wide values. This checks the proposed test only."
     ),
     "properties": {
@@ -29,7 +36,8 @@ SCHEMA = {
         "beat_bytes": {"type": "integer", "enum": [1, 2, 4, 8, 16, 32, 64, 128]},
         "frames": {"type": "integer", "minimum": 1, "maximum": _COUNT},
         "gap_bytes": {"type": "integer", "minimum": -_LIMIT, "maximum": _LIMIT},
-        "awaddr": _ARRAY, "wstrb": _ARRAY,
+        "adjacent_overlap_bytes": {"type": "integer", "minimum": 0, "maximum": _LIMIT},
+        **dict.fromkeys(_LISTS, _ARRAY),
     },
 }
 _SCOPE = ("Conditional on independent dense frames and aligned full-width INCR. "
@@ -46,12 +54,17 @@ def _word(value):
     raise ValueError("Use safe unsigned integers or decimal/0x strings up to 128 bits.")
 
 
+def _stride(plan):
+    return plan["length_bytes"] + plan.get("gap_bytes", 0)
+
+
 def validate(plan):
     if (not isinstance(plan, dict) or not plan.keys() <= SCHEMA["properties"].keys()
             or not plan.keys() >= set(SCHEMA["required"])):
         raise ValueError("Supply verification_plan address, length_bytes and beat_bytes.")
     for key, low, high in (("length_bytes", 1, _LIMIT), ("beat_bytes", 1, 128),
-                           ("frames", 1, _COUNT), ("gap_bytes", -_LIMIT, _LIMIT)):
+                           ("frames", 1, _COUNT), ("gap_bytes", -_LIMIT, _LIMIT),
+                           ("adjacent_overlap_bytes", 0, _LIMIT)):
         if key in plan and not (type(plan[key]) is int and low <= plan[key] <= high):
             raise ValueError(f"Use integer {key} within {low}..{high}.")
     width = plan["beat_bytes"]
@@ -59,22 +72,26 @@ def validate(plan):
         raise ValueError("beat_bytes must be a power of two.")
     start = _word(plan["address"])
     size = plan["length_bytes"]
-    end_start = start + (plan.get("frames", 1) - 1) * (size + plan.get("gap_bytes", 0))
+    end_start = start + (plan.get("frames", 1) - 1) * _stride(plan)
     if min(start, end_start) < 0 or max(start, end_start) + size > 1 << 64:
         raise ValueError("Each frame must fit in the unsigned 64-bit address space.")
-    for key in ("awaddr", "wstrb"):
+    if "adjacent_overlap_bytes" in plan and plan.get("frames", 1) < 2:
+        raise ValueError("Use adjacent_overlap_bytes with at least two frames.")
+    for key in _LISTS:
         if key in plan:
             values = plan[key]
             if not isinstance(values, list) or not 1 <= len(values) <= _BEATS:
                 raise ValueError(f"Use 1..{_BEATS} values for {key}.")
             for value in values:
-                _word(value)
+                number = _word(value)
+                if key == "guard_bytes" and number >= 1 << 64:
+                    raise ValueError("Use unsigned 64-bit byte addresses for guard_bytes.")
 
 
 def _frames(plan):
     """Summarize inclusive byte endpoints in O(frames), even for huge transfers."""
     width, size = plan["beat_bytes"], plan["length_bytes"]
-    step = size + plan.get("gap_bytes", 0)
+    step = _stride(plan)
     start = _word(plan["address"])
     full = (1 << width) - 1
     for i in range(plan.get("frames", 1)):
@@ -102,25 +119,38 @@ def _compute(plan, line):
                   items=rows if len(rows) <= 4 else rows[:3] + rows[-1:],
                   omitted_frames=max(0, len(rows) - 4))
 
-    def compare(key, pos, claimed, actual):
+    def compare(key, pos, claimed, actual, **detail):
         report["checked"] += 1
         if claimed != actual:
             report["conflicts"] += 1
             if len(report["issues"]) < 4:
-                issue = dict(kind=key, index=pos, claimed=hex(claimed), actual=hex(actual))
+                issue = dict(kind=key, index=pos, claimed=hex(claimed), actual=hex(actual), **detail)
                 if line:
                     issue["line"] = line
                 report["issues"].append(issue)
 
-    for name, count in (("awaddr", len(rows)), ("wstrb", beats)):
+    if len(rows) > 1:
+        step = _stride(plan)
+        overlap = max(0, plan["length_bytes"] - abs(step))
+        report.update(stride_bytes=step if abs(step) <= _LIMIT else str(step),
+                      adjacent_overlap_bytes=overlap)
+        if overlap:
+            lo = _word(plan["address"]) + max(0, step)
+            report["first_pair_overlap"] = [hex(lo), hex(lo + overlap - 1)]
+        if "adjacent_overlap_bytes" in plan:
+            compare("adjacent_overlap_bytes", 0, plan["adjacent_overlap_bytes"], overlap)
+
+    for name in (*_PER_FRAME, "wstrb"):
         if name not in plan:
             continue
+        count = beats if name == "wstrb" else len(rows)
         claims = plan[name]
         if len(claims) != count:
             compare(name + "_count", 0, len(claims), count)
-        if name == "awaddr":
+        if name in _PER_FRAME:
+            field = "address" if name == "frame_address" else name
             for i, (claim, row) in enumerate(zip(claims, rows)):
-                compare(name, i, _word(claim), int(row["awaddr"], 16))
+                compare(name, i, _word(claim), int(row[field], 16))
         else:
             j = 0
             for row in rows:
@@ -130,6 +160,13 @@ def _compute(plan, line):
                                 (1 << plan["beat_bytes"]) - 1)
                     compare(name, j, _word(claims[j]), expected)
                     j += 1
+    if "guard_bytes" in plan:
+        # Use active lanes, including omitted frames. Frame indices do not imply commit order.
+        bounds = [(int(r["address"], 16), int(r["last_byte"], 16)) for r in rows]
+        for pos, guard in enumerate(plan["guard_bytes"]):
+            byte = _word(guard)
+            writers = [i for i, (lo, hi) in enumerate(bounds) if lo <= byte <= hi]
+            compare("guard_bytes", pos, 0, len(writers), address=hex(byte), writer_frames=writers)
     report["omitted_issues"] = report["conflicts"] - len(report["issues"])
     report["status"] = ("contradicted" if report["conflicts"] else
                         "matched" if report["checked"] else "computed")
@@ -179,7 +216,7 @@ def _inline(text):
         if not m or m[1] in plan:
             raise ValueError
         key, value = m.groups()
-        if key in ("awaddr", "wstrb") and value.startswith("["):
+        if key in _LISTS and value.startswith("["):
             plan[key] = [x.strip() for x in value[1:-1].split(",")]
         elif key == "address":
             plan[key] = value
@@ -203,6 +240,40 @@ _PREDICTED = re.compile(r"0x[0-9a-f]|[0-9]+'h[0-9a-f]|[=:：|]\s*[0-9]", re.I | 
 _UNSURE = re.compile(r"待核|不确定|未知|未确认|无法确认|unknown|unverified", re.I | re.ASCII)
 _NARROW = re.compile(r"(?:<=|>=|==|<|>)\s*[a-z_]\w*(?:_bytes|_length|_size)\s*\[\s*[0-9]{1,2}\s*:\s*0\s*\]",
                      re.I | re.ASCII)
+
+
+def _one_plan(text):
+    if not text or ("verification_plan" not in text.lower() and "验证方案" not in text):
+        return
+    entries = _declarations(text.splitlines())
+    first = next(entries, None)
+    if first and not next(entries, None):
+        try:
+            return _inline(first[1])
+        except ValueError:
+            return
+
+
+def changed_test(previous, current):
+    """Changing to a different passing experiment is not confirming the original test."""
+    old = _one_plan(previous)
+    if not old or _compute(old, None)["status"] != "matched":
+        return
+    new = _one_plan(current)
+    if not new:
+        return "not_compared"
+
+    def setup(plan):
+        frames = plan.get("frames", 1)
+        return (_word(plan["address"]), plan["beat_bytes"], plan["length_bytes"],
+                frames, plan.get("gap_bytes", 0) if frames > 1 else 0)
+
+    if setup(old) != setup(new):
+        return "setup"
+    if any(key in old and key not in new for key in (*_PER_FRAME, "wstrb", "adjacent_overlap_bytes")):
+        return "coverage"
+    if set(map(_word, old.get("guard_bytes", ()))) - set(map(_word, new.get("guard_bytes", ()))):
+        return "guards"
 
 
 def _risks(lines, masks, assertions):
@@ -278,19 +349,38 @@ def hint(report):
     for item in report.get("issues", []) + report.get("unresolved", []):
         n = item.get("line")
         start = f"答卷 L{n}。" if type(n) is int and 1 <= n <= 32768 else ""
-        if item.get("kind") == "check_truncated_bound":
+        key = item.get("kind")
+        if not isinstance(key, str):
+            continue
+        if key == "check_truncated_bound":
             return start + "断言上界有低位切片。检查满宽时是否回绕为零，以及前件是否允许该长度。"
-        if item.get("kind") == "check_alignment":
+        if key == "check_alignment":
             return start + "验证修复时分清逻辑首址与 AW 对齐地址。按实际总线宽度和拍内偏移逐拍重算 WSTRB。"
-        kind = {"awaddr": "帧首 AWADDR", "wstrb": "WSTRB",
-                "awaddr_count": "帧数", "wstrb_count": "W 拍数"}.get(item.get("kind"))
+        if key == "guard_bytes":
+            address = item.get("address")
+            if isinstance(address, str) and re.fullmatch(r"0x[0-9a-f]{1,16}", address):
+                return start + f"保护字节 {address} 落在计划写入范围内。按所有帧的有效字节核对保护区。"
         pos, actual = item.get("index"), item.get("actual")
-        if kind and type(pos) is int and 0 <= pos < _BEATS and isinstance(actual, str) and re.fullmatch(
-                r"0x[0-9a-f]{1,32}", actual):
-            where = "" if item["kind"].endswith("_count") else f"第 {pos + 1} 项"
-            return start + f"按各帧独立、全宽对齐写入，{kind}{where}应为 {actual}。核实拆包与总线宽度。"
+        if not (type(pos) is int and 0 <= pos < _BEATS and isinstance(actual, str)
+                and re.fullmatch(r"0x[0-9a-f]{1,32}", actual)):
+            continue
+        if key == "adjacent_overlap_bytes":
+            return start + f"相邻帧重叠 {int(actual, 16)} 字节。按帧长加有符号间隔重算步距，注意反向移动。"
+        count = key.endswith("_count")
+        field = key[:-6] if count else key
+        kind = "WSTRB" if field == "wstrb" else _PER_FRAME.get(field)
+        if key == "wstrb_count" and int(actual, 16) > _BEATS:
+            return start + (f"共 {int(actual, 16)} 个 W 拍，超过 wstrb 的 {_BEATS} 项上限。"
+                            "用 first_wstrb、last_wstrb 逐帧核对首末拍，中间拍另验。")
+        if kind and count:
+            return start + f"按各帧独立、全宽对齐写入，{kind} 应列 {int(actual, 16)} 项。"
+        if kind:
+            return start + f"按各帧独立、全宽对齐写入，{kind} 第 {pos + 1} 项应为 {actual}。核实拆包与总线宽度。"
     if report.get("limited"):
         return "验证方案参数不全或多组条件并存。逐组核对 address、length_bytes 和 beat_bytes。"
+    notes = ""
     if report.get("requires_split"):
-        return "范围跨越 4 KiB 边界或超过 256 拍，核对实际拆包和每段的末拍。"
-    return ""
+        notes += "范围跨越 4 KiB 边界或超过 256 拍，核对实际拆包和每段的末拍。"
+    if report.get("adjacent_overlap_bytes"):
+        notes += "相邻帧写入范围重叠。逐帧核对掩码，再按实际提交顺序检查重叠字节的最终值。"
+    return notes

@@ -225,7 +225,19 @@ def query(capture, args, maximum):
     if entries and not count:
         raise ValueError(_TOO_WIDE)
     best = suffix(count)
-    if _size(best) <= room:
+    used = _size(best)
+    if used <= room:
+        # A lead must never displace an observation. Do not connect rows across
+        # a filter, a skipped sample, an incomplete edge or a partial window.
+        if (timeline and set(args) <= {"timeline", "tail"} and not byte_tail
+                and not best["partial"] and not best["truncated"] and entries
+                and room - used >= 200 and not best.get("confidence", {}).get("unterminated")
+                and all(item for _, item in entries)):
+            import event_landmarks
+
+            leads = event_landmarks.locate([row for row, _ in entries])
+            if leads and used + _size({"landmarks": leads}) <= room:
+                best["landmarks"] = leads
         return best
     left, right = 0, count - 1
     while left < right:

@@ -22,6 +22,8 @@ _TIME = re.compile(
     rf"|([fnpumμµ]s)"
 )
 _STAMP = re.compile(rf"@?\s*({_NUMBER})\s*({_UNIT})?")
+_PHASE_SUFFIX = re.compile(
+    r"\s+(?:(pre/post|沿前/沿后|pre|post|沿前|沿后)|\((pre|post|沿前|沿后)\))$", re.I)
 _JOINED = re.compile(rf"(?i:日志行号?|loglines?|L)@(?i:时刻|时间|time|timestamp)\(({_UNIT})\)")
 _AT_LINE = re.compile(
     rf"([Ll][1-9][0-9]{{0,15}})\s*@\s*({_NUMBER})(?:\s*({_UNIT}))?(?:\s+([A-Z][A-Z0-9_]{{0,63}}))?"
@@ -280,10 +282,25 @@ def _values(label, cell, field, event):
     return values
 
 
+def _time_header(key):
+    return _TIME.fullmatch(re.sub(r"/(?:时钟)?域$", "", key))
+
+
+def _sample_stamp(text):
+    """A phase suffix qualifies one time. A pair label does not specify either phase."""
+    suffix = _PHASE_SUFFIX.search(text)
+    if not suffix:
+        return _STAMP.fullmatch(text), None
+    tag = (suffix[1] or suffix[2]).lower()
+    return _STAMP.fullmatch(text[:suffix.start()]), _PHASE.get(tag, "mixed")
+
+
 def _times(timestamps, records, counts):
     """Narrow a list of physical citations only by an unambiguous timestamp."""
     unit, col, text = timestamps[0]
-    stamp = _STAMP.fullmatch(text)
+    stamp, phase = _sample_stamp(text)
+    if stamp and phase in ("pre", "post") and len(timestamps) == 1:
+        records = _phase_records(records, {phase})
     if (len(timestamps) != 1 or not records or not stamp
             or (unit and stamp[2] and unit != stamp[2])
             or (not records[0].unit and (unit or stamp[2]))
@@ -340,6 +357,7 @@ def _review(header, cells, lookup, counts):
     refs = []
     names = []
     timestamps = []
+    domain_time = False
     others = []
     speculative = False
     for label, col, cell in columns:
@@ -348,8 +366,9 @@ def _review(header, cells, lookup, counts):
             refs.append(_references(cell))
         elif label.lower() in _FIELD_NAME:
             names.append(cell)
-        elif (match := _TIME.fullmatch(key)):
+        elif (match := _time_header(key)):
             unit = next((u for u in match.groups() if u), "")
+            domain_time = domain_time or key.endswith("/域") or key.endswith("/时钟域")
             timestamps.append((unit, col, cell))
         else:
             if (label.lower() in _SCENARIO and (_IGNORE.search(cell) or _NEGATED.search(cell))
@@ -365,9 +384,18 @@ def _review(header, cells, lookup, counts):
     if speculative:
         records = []
     if timestamps:
-        records, issue = _times(timestamps, records, counts)
+        # A post-state description may cite an earlier sample for context only.
+        phases = {_PHASE[p.lower()] for label, _, cell in others if label.lower() in _PHASE_LABELS
+                  for p in _PHASE_WORD.findall(cell)}
+        if len(records) == 1 and phases and not _phase_records(records, phases):
+            records = []
+        timed, issue = _times(timestamps, records, counts)
         if issue:
             yield issue
+        # A shared time need not describe the other cells of a pre/post summary.
+        # Preserve the original evidence set for the subsequent phase/field check.
+        if len(records) <= 1 or not (domain_time or _sample_stamp(timestamps[0][2])[1] == "mixed"):
+            records = timed
 
     records = _context_records(records, ((label, cell) for label, _, cell in others))
     event = records[0].event if len(records) == 1 else None

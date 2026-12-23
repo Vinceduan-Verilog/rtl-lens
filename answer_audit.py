@@ -33,6 +33,7 @@ import signal_mapping
 import first_anomaly
 import register_review
 import table_review
+import verification_plan
 
 _MAX = 32768
 _LIMIT = 4096
@@ -308,6 +309,15 @@ def _difference(old, new, samples, previous, text):
                 scope="Reported findings only. A changed claim can look new. "
                       "Removed findings do not prove a correction. Check omissions manually.")
     review_preserve.compare(delta, old[1], new[1], samples)
+    if not limited:
+        dropped = review_focus.lost_times("\n".join(old[1]), "\n".join(new[1]), samples)
+        if dropped:
+            delta.update(missing_pre_times=dropped[:8], omitted_pre_times=max(0, len(dropped) - 8))
+        change = verification_plan.changed_test(previous, text)
+        if change:
+            delta["changed_test"] = change
+        if (change or dropped) and delta["status"] == "compared":
+            delta["status"] = "inspect"
     delta["recommendation"] = revision_guard.decision(delta)
     return delta
 

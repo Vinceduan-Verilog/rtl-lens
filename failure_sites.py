@@ -15,9 +15,14 @@ _GENERIC = set(
 _CONCEPTS = (
     (r"写地址|写入地址|write (?:burst )?addr|\baw(?:addr|valid|ready)?\b", "aw awaddr"),
     (r"读地址|read (?:burst )?addr|\bar(?:addr|valid|ready)?\b", "ar araddr"),
-    (r"字节使能|写掩码|byte enable|strobe|wstrb", "wstrb strb strobe"),
-    (r"寄存器|回读|软件读|register|readback|\bapb\b", "reg register prdata status"),
-    (r"错误记录|故障详情|错误详情|故障记录|fault detail|error record", "record detail info"),
+    (r"字节(?:使能|选通|掩码)|写掩码|byte enable|strobe|wstrb", "wstrb strb strobe"),
+    (r"(?:写|数据)?末拍(?:标[记志]|信号)|\bwlast\b", "wlast"),
+    (r"寄存器|回读|读回|软件读|register|readback|\bapb\b", "reg register prdata status"),
+    (r"(?:错误|故障)(?:记录|详情|明细|地址|位置)|(?:fault|error)[ _](?:detail|record|info|addr)",
+     "record detail details info"),
+    (r"调度|派发|仲裁|分发|发射次序|dispatch|schedul|arbitrat",
+     "dispatch schedule scheduler sched arb arbitration arbiter issue grant winner pick priority"),
+    (r"次序|顺序|乱序|先后|排序|\border(?:ing)?\b", "order ordering reorder sequence seq"),
     (r"字节数|累计字节|写入.{0,8}字节|byte count|\bbytes\b", "bytes count length"),
     (r"任务链|链式|链表|链.{0,5}(?:结束|状态|完成)|\bchain\b", "chain linked"),
     (r"状态字|状态寄存器|完成计数|status word", "status completed"),
@@ -29,12 +34,19 @@ _CONCEPTS = (
     (r"聚集|聚读|gather", "gather"),
     (r"队列|queue", "queue"),
     (r"超时|超時|timeout|timed out", "timeout timed"),
-    (r"比对|失配|不匹配|mismatch|miscompare", "mismatch compare"),
+    (r"比对|失配|不匹配|不符|不一致|mismatch|miscompare", "mismatch compare miscompare"),
+)
+_RECORD_FIELDS = (
+    (r"地址|\baddr(?:ess)?\b", {"addr", "address", "awaddr", "araddr"}),
+    (r"字节|长度|\b(?:bytes?|length)\b", {"bytes", "byte", "nbytes", "count", "cnt", "len", "length"}),
 )
 _RULES = [(re.compile(p, re.IGNORECASE | re.ASCII), words.split()) for p, words in _CONCEPTS]
 _DIRECTION = re.compile(r"(写|读|write|read)(?:入|出|地址| address)?\s*"
                         r"(?:越界|范围外|超限|outside|out of (?:bounds|range))", re.I)
 _COMPARISON = re.compile(r"!=|==|[<>]|\b(?:want|expected|expect|got)\b", re.I)
+_REFERENCE_DIFFERENCE = re.compile(
+    r"\b(?:expected|reference|golden|predicted|exp|ref)(?:_[a-z0-9_]+)?\s*!==?"
+    r"|!==?\s*(?:expected|reference|golden|predicted|exp|ref)(?:_[a-z0-9_]+)?\b", re.I)
 _NUMBER = re.compile(
     r"(?<![\w$])(?:(?:0x|(?:\d{1,4})?'s?h)([a-f0-9_]{1,32})|(\d{1,10}))(?![\w$'])",
     re.I | re.ASCII,
@@ -71,6 +83,9 @@ class Candidates:
         self.words = _words(focus + " " + terms)
         self.values = _values(focus)
         self.concepts = {w for p, ws in _RULES if p.search(focus) for w in ws}
+        self.record_fields = [tokens for pattern, tokens in _RECORD_FIELDS
+                              if "record" in self.concepts and re.search(pattern, focus, re.I | re.ASCII)]
+        self.expectation = bool(re.search(r"预期|期望|应为|expected|want(?:ed)?\b", focus, re.I))
         direction = _DIRECTION.search(focus)
         if direction:
             self.concepts.add("write" if direction[1].lower() in ("写", "write") else "read")
@@ -110,10 +125,36 @@ class Candidates:
                 score -= 2
             if "condition" in item and _COMPARISON.search(item["condition"] + " " + item["text"]):
                 score += 3
+                if (topics and self.expectation and "timeout" not in self.concepts
+                        and _REFERENCE_DIFFERENCE.search(item["condition"])):
+                    score += 6
             if literals:
                 score += 2
-            nearby = _words(item.get("scope", "")) & (self.words | self.concepts)
+            scope = _words(item.get("scope", ""))
+            nearby = scope & (self.words | self.concepts)
             score += 4 * min(2, len(nearby)) + 2 * min(3, len(tags & (self.words | self.concepts)))
+            if ("dispatch" in self.concepts and "order" in self.concepts
+                    and topics & {"issue", "dispatch", "scheduler", "arbiter", "grant", "winner", "pick"}
+                    and _REFERENCE_DIFFERENCE.search(item.get("condition", ""))):
+                # An explicit reference choice outranks a duplicate or engine check.
+                score += 18
+            if self.record_fields:
+                # Prefer the requested fields in a comparison over a summary status check.
+                reads = " ".join(r["text"] for r in item.get("read_candidates", ()))
+                context = words | scope | set(_TERMS.findall(reads.lower()))
+                matched = sum(bool(context & field) for field in self.record_fields)
+                if matched and context & {"err", "error", "fault", "record", "detail", "details", "info"}:
+                    topics.add("record")
+                    score += 20 * matched
+                    if len(re.findall(r"!==?|===?", item.get("condition", ""))) > 1:
+                        score += 12
+                elif not matched and context & {"bitmap", "mask", "status", "summary", "flags"}:
+                    score -= 16
+            exact_id = item["call"].startswith(("\x60uvm_", "uvm_report_")) and any(
+                '"' + tag + '"' in item["text"] for tag in self.ids
+            )
+            # A lexical match cannot outrank an explicit source location.
+            score = max(0, min(score + 30 * exact_id, 90))
             if not self.review and item["line"] in locations:
                 item["reported_basename_line"] = True
                 score += 100
@@ -121,11 +162,6 @@ class Candidates:
             if stamp:
                 item["report_line"] = stamp
                 score += 120
-            exact_id = item["call"].startswith(("\x60uvm_", "uvm_report_")) and any(
-                '"' + tag + '"' in item["text"] for tag in self.ids
-            )
-            if exact_id:
-                score += 30
             if not (common or topics or stamp or item.get("reported_basename_line")
                     or exact_id or nearby or literals):
                 continue
@@ -154,7 +190,8 @@ class Candidates:
                 return (len(_words(text) & (self.words | self.concepts))
                         + 4 * len(_values(text) & self.values))
 
-            calls = checker_path.callers(self.sources, first["scope"], rank)
+            calls = checker_path.callers(self.sources, first["scope"], rank,
+                                         declaration=(first["file"], first["task_line"]))
             if calls:
                 sites[0]["callers"] = calls
         out = dict(status="static_candidates", partial=True, sites=sites,
@@ -166,12 +203,31 @@ class Candidates:
         # a reference to the second candidate into a request for a rewrite.
         if draft is not None:
             out = annotate(out, draft)
+        calls = sites[0].get("callers", [])
+        witness = next((c for c in calls if c.get("defaulted")), None)
+        for caller in reversed(calls):
+            if caller is not witness and _size(out) > 1910:
+                caller.pop("arguments", None)
+                caller.pop("defaulted", None)
+        if witness and _size(out) > 1910:
+            out["verify"] = ("Sampled prefixes only. Check guard and arguments. Basename and line "
+                             "matches and lexical callers do not prove execution.")
         while _size(out) > 1910:
             if len(sites) > 1:
                 sites.pop()
                 out["omitted"] = out.get("omitted", 0) + 1
-            elif sites[0].get("callers"):
-                sites[0]["callers"].pop()
+            elif len(calls) > 1:
+                calls.pop(0 if calls[-1] is witness else -1)
+            elif witness and len(witness["text"]) > 48:
+                witness["text"] = witness["text"][:47] + "…"
+            elif witness and sites[0].get("read_candidates"):
+                sites[0]["read_candidates"].pop(0)
+            elif witness:
+                witness.pop("arguments")
+                witness.pop("defaulted")
+                witness = None
+            elif calls:
+                calls.pop()
             elif sites[0].get("read_candidates"):
                 sites[0].pop("read_candidates")
             else:

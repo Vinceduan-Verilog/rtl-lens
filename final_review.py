@@ -131,7 +131,9 @@ def summarize(args, out):
     if out.get("cdc_identity"):
         issues.append("Check cdc_identity against the write, stalled reads, acceptance and post state. "
                       "Compare the pointer and the entire payload, including detail.")
-    if out.get("early_state", {}).get("missing_lines"):
+    if (out.get("early_state", {}).get("missing_lines")
+            or any(item.get("turns", {}).get("missing")
+                   for item in out.get("early_state", {}).get("items", ()))):
         issues.append("Backtrack early_state before choosing the first external failure.")
     if out.get("index_claims", {}).get("status") in ("contradicted", "inconclusive"):
         issues.append("Check index_claims. Verify packed offsets and the sampled physical selector.")
@@ -142,6 +144,7 @@ def summarize(args, out):
         issues.append("Check segments.precompute for earlier calculations, load gates and fences.")
     if out.get("handoffs", {}).get("check_lines"):
         issues.append("Separate internal acceptance from bus handshakes. Check the assertion's own interface.")
+        issues.extend(_edge_hints(out))
     witness = out.get("witness", {})
     if witness.get("unchecked") or witness.get("conflicts"):
         issues.append("Inspect witness. Distinguish trigger, evaluation and actual failure on sampled edges.")
@@ -186,6 +189,10 @@ def summarize(args, out):
                       "Do not mix the original value with predictions.")
     if change.get("status") == "inspect":
         issues.append("Review revised claims and any missing primary property or log references.")
+    if change.get("missing_pre_times"):
+        issues.append("Compare revision.missing_pre_times against the original table before replacing a sample.")
+    if change.get("changed_test"):
+        issues.append("Compare the original write test, checked endpoints and protected bytes.")
     if out.get("registers", {}).get("status") == "inconclusive":
         issues.append("Inspect register source, module and address units. The mapping is unverified.")
     if out.get("examples", {}).get("status") == "candidate":
@@ -311,14 +318,35 @@ def _visibility(result):
     return ""
 
 
+def _edge_hints(result):
+    """A nearby successful gate is a separate observation. Never claim ownership."""
+    labels = {"blocked": "门控未通过", "post_sample": "是沿后观测",
+              "different_source": "不是所述接口的握手证据"}
+    roles = {"internal": "内部消费", "bus": "总线握手", "dequeue": "出队", "transfer": "接纳"}
+    for correction in result.get("handoffs", {}).get("corrections", [])[:2]:
+        line = correction.get("line")
+        candidate = correction.get("candidate_line")
+        kind, action = correction.get("kind"), correction.get("action")
+        if not (_line(line) and isinstance(kind, str) and kind in labels
+                and isinstance(action, str) and action in roles):
+            continue
+        text = f"日志 L{line} {labels[kind]}，核对{roles[action]}。"
+        if _line(candidate) and candidate != line:
+            text += f"L{candidate} 仅为候选，须独立核实接口、事务和使能。"
+        yield text
+
+
 def _gaps(result):
     """Prioritize a concrete source site over optional additional investigation."""
     site = _checker(result)
     if site:
         yield ("核实最终检查器静态候选 " + site +
                " 的调用、使能、比较值和失败条件，缺观测时勿断言已执行。")
+    tips = "".join(_edge_hints(result))
     edges = _locations(result.get("handoffs", {}).get("check_lines", []))
-    if edges:
+    if tips:
+        yield tips
+    elif edges:
         yield "核对日志 " + edges + " 的内部消费和各通道握手。断言按本接口采样。"
     pre = result.get("segments", {}).get("precompute", {})
     missing = _locations(pre.get("missing", []))
@@ -350,6 +378,11 @@ def _protection(result):
 
 def _revision_warnings(change):
     """An omission merits review. It does not establish a factual error."""
+    if change.get("changed_test"):
+        yield "未能复核首稿的同一写入方案，请核对配置、首末拍和保护字节。"
+    changed = _locations(change.get("missing_pre_times", []))
+    if changed:
+        yield "日志 " + changed + " 的沿前时刻未在修订表中复核到，请对照首稿，勿用沿后或另一接口时刻替换。"
     if change.get("missing_checker_count"):
         refs = _locations(i.get("line") for i in change.get("missing_checkers", []))
         yield "首稿 " + refs + " 的检查器位置或比较式有变化，核实后再采用修订。"
@@ -463,6 +496,7 @@ def stop_decision(result, retry, close_loop=False, *, remaining=None):
     if risk:
         warnings.append("并发断言风险仍未排除，暂缓采用该断言。" + risk)
     warnings.extend(_local_hints(result, soft=True))
+    warnings.extend(_edge_hints(result))
     warnings.extend(review_checks.tips(result))
     warnings.extend(review_focus.guidance(result, soft=False))
     if change.get("edits", {}).get("broad"):

@@ -7,6 +7,7 @@ from itertools import groupby, islice
 import chain_coverage
 import reverse_transaction as rev
 from consumption_review import _CONFLICT, _SUPPORTED
+from reset_barrier import affects
 from transaction_selfcheck import _literal
 
 _TAGS = ("txn", "token", "tag")
@@ -28,6 +29,9 @@ def _fields(p):
     for key in (*_TAGS, *_CONTEXT, "ch", "id", "slot"):
         if key in p.fields:
             out[key] = _literal(p.fields[key]) if key in _TAGS or key in _CONTEXT else p.get(key)
+    for key, value in p.fields.items():
+        if key.lower() in rev._FIFO_CONTEXT:
+            out[key] = _literal(value)
     for key, aliases in _ALIASES.items():
         names = set(aliases)
         if p.port in ("r", "w"):
@@ -106,10 +110,11 @@ def _distinct(a, b):
 
 def _paths(probes):
     ports = defaultdict(list)
+    boundaries = list(rev._fifo_fences(probes))
     for p in probes:
         if p.port:
             ports[p.scope].append(p)
-    for stream in ports.values():
+    for scope, stream in ports.items():
         if not any(p.port == "w" for p in stream) or not any(p.port == "r" for p in stream):
             continue
         # Avoid treating AXI channels on unrelated clocks as a FIFO.
@@ -118,12 +123,19 @@ def _paths(probes):
                                          "push", "pop", "wptr", "rptr"} for p in stream):
             continue
         queue, waits = deque(), []
+        fences = deque((p.tick, hard) for p, hard in boundaries if affects(p.scope, scope))
         ids = {p.line: _fields(p) for p in stream if p.port == "w"}
         isolated = True
         for _, group in groupby(stream, key=lambda p: p.tick):
             batch = list(group)
             p = batch[0]
-            if (len(batch) != 1 or p.port == "?" or
+            skip = False
+            while fences and fences[0][0] <= p.tick:
+                at, hard = fences.popleft()
+                skip |= hard and at == p.tick
+                queue.clear()
+                waits.clear()
+            if (skip or len(batch) != 1 or p.port == "?" or
                     (p.gate != _SUPPORTED and not _blocked(p))):
                 queue.clear()
                 waits.clear()
@@ -210,7 +222,8 @@ def _state(probes, read):
         for key in other.keys() & identity.keys():
             if other[key] is None or identity[key] != other[key]:
                 return {}, "state_identity_changed"
-            if key not in _CONTEXT and p is not read and (key != "detail" or other[key] != 0):
+            if (key not in _CONTEXT and key.lower() not in rev._FIFO_CONTEXT
+                    and p is not read and (key != "detail" or other[key] != 0)):
                 basis.add(key)
     state = dict(post=post.line, timing="same_tick" if post.tick == read.tick else "later_candidate",
                  basis=sorted(basis))

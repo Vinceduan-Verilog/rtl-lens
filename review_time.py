@@ -27,6 +27,7 @@ def low_return(result):
     if plan.get("characters", 0) < 1200 or _decisive(result):
         return False
     if (final_review._visibility(result) or review_focus.earlier_gap(result)
+            or next(final_review._edge_hints(result), None)
             or result.get("index_claims", {}).get("conflicts")):
         return False
     gaps = list(final_review._gaps(result))
@@ -68,8 +69,5 @@ def decide(result, *, retry, remaining, seconds, started, hook):
         response["reason"] = response["reason"].replace(final_review.SPARE_CALL, "")
     else:
         prefix += "补查失败也计入次数，切勿重复复核。"
-    response["reason"] = (
-        prefix + "按证据就地纠错，不复述过程或重做推理。保留关键沿，删重复解释。"
-        + response["reason"]
-    )
+    response["reason"] = prefix + "不复述过程或重做推理。" + response["reason"]
     return response
