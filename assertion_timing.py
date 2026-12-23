@@ -43,8 +43,11 @@ SCHEMA = {
 
 
 def validate(spec):
-    if (not isinstance(spec, dict) or spec.keys() - SCHEMA["properties"].keys()
-            or spec.get("operator") not in ("|->", "|=>")):
+    if isinstance(spec, dict) and "module" in spec:
+        raise ValueError("Place module at answer_review.module, alongside assertion.")
+    if isinstance(spec, dict) and spec.keys() - SCHEMA["properties"].keys():
+        raise ValueError("Unsupported assertion field. Check the assertion schema before retrying.")
+    if not isinstance(spec, dict) or spec.get("operator") not in ("|->", "|=>"):
         raise ValueError("Provide assertion with line and operator |-> or |=>.")
     if "property_text" in spec:
         text = spec["property_text"]

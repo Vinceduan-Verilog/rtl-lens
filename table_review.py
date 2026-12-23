@@ -22,6 +22,13 @@ _TIME = re.compile(
     rf"|([fnpumμµ]s)"
 )
 _STAMP = re.compile(rf"@?\s*({_NUMBER})\s*({_UNIT})?")
+_JOINED = re.compile(rf"(?i:日志行号?|loglines?|L)@(?i:时刻|时间|time|timestamp)\(({_UNIT})\)")
+_AT_LINE = re.compile(
+    rf"([Ll][1-9][0-9]{{0,15}})\s*@\s*({_NUMBER})(?:\s*({_UNIT}))?(?:\s+([A-Z][A-Z0-9_]{{0,63}}))?"
+)
+_MORE_LINES = re.compile(
+    r"@\s*[0-9]|(?<!\w)(?:[Ll#]\s*[1-9][0-9]*|第\s*[1-9][0-9]*\s*行)(?!\w)", re.ASCII
+)
 _NAME = r"[A-Za-z_][A-Za-z_0-9]{0,63}"
 _ACTUAL = r"(?:实际|实测|采样|观察|观测|日志)值?|(?i:actual|observed)"
 _FIELD = re.compile(
@@ -34,6 +41,11 @@ _EVENT_SEP = re.compile(r"[\s:：,，]+")
 _REPAIR = (r"(?:修复|修正|修改|更正|替换|改正|修补|调整|修好)(?:之)?后|若根因正确|"
            r"\b(?:predicted|after (?:the )?(?:fix|repair|patch)|post[- ]fix)\b")
 _REPAIR_MARK = re.compile(_REPAIR, re.I)
+_FORECAST = re.compile(
+    rf"{_REPAIR}|预期|期望|预计(?!算)|预测|假设|假如|假定|应当|应该|应为|如果|若|"
+    r"\b(?:expect(?:ed|ations?)?|predictions?|forecasts?|hypothetical|should|would|if)\b", re.I
+)
+_LOCAL_EXPECTATION = re.compile(r"[(，,；;]\s*(?:应为|预期|期望|expected\b)", re.I)
 _SEPARATE_REPAIR = re.compile(rf"[，,。；;]\s*(?:\*\*|\x60)?(?:{_REPAIR})", re.I)
 _IGNORE = re.compile(
     r"预期|期望|预计|预测|应当|应该|应有|假设|推[测断导理论]|可能|猜测|待证|尚未|如果|建议|"
@@ -108,6 +120,76 @@ def _tables(draft):
             yield index, header, None
         elif header:
             yield index + 1, header, cells
+
+
+def _forecast_lines(lines):
+    """An observation-style table under a prediction heading is still hypothetical."""
+    section = hidden = False
+    for n, raw in enumerate(lines, 1):
+        text = raw.strip()
+        if text.startswith("#"):
+            section = hidden = bool(_FORECAST.search(text))
+        elif not text:
+            hidden = section
+        elif text.endswith((":", "：")):
+            hidden = bool(_FORECAST.search(text))
+        if section or hidden:
+            yield n
+
+
+def _split_citation(header, cells, raw, hidden, lookup):
+    """Never pair separate lists, resolve an extra reference or fall back to another cell."""
+    keys = [label.replace(" ", "") for label in header]
+    joined = next(((i, m[1]) for i, k in enumerate(keys) if (m := _JOINED.fullmatch(k))), None)
+    if not joined:
+        return header, cells
+    index, unit = joined
+    col, text = cells[index]
+    match = _AT_LINE.fullmatch(text)
+    if hidden or not match or (match[3] and match[3] != unit):
+        return [], cells
+    if match[4]:
+        # The suffix must be the exact event on this physical record, even for time checks.
+        record = lookup(int(match[1][1:])) if lookup else None
+        if not record or record.event != match[4]:
+            return [], cells
+    # Cell normalization removed optional Markdown emphasis around the citation.
+    stamp_col = raw.index(match[2], raw.index("@", col - 1) + 1) + 1
+    labels = ["日志行", f"时刻({unit})"]
+    entries = [(col, match[1]), (stamp_col, match[2])]
+    for i, key in enumerate(keys):
+        if i == index:
+            continue
+        col, value = cells[i]
+        if ("@" in key or _LINE.fullmatch(key) or _TIME.fullmatch(key)
+                or key.lower() in _CITATION or _MORE_LINES.search(value)):
+            return [], cells
+        if _FORECAST.search(header[i]):
+            continue
+        value = _observed(value)
+        # A local correction to a literal does not qualify other measured columns.
+        suffix = _LOCAL_EXPECTATION.search(value)
+        if suffix and _ASSIGN.search(value, 0, suffix.start()):
+            value = value[:suffix.start()].rstrip()
+        if _FORECAST.search(value):
+            return [], cells
+        labels.append(header[i])
+        entries.append((col, value))
+    return (labels, entries) if len(labels) > 2 else ([], cells)
+
+
+def _cited_tables(draft, lookup, original=None):
+    """Split only a single, explicit L#@time cell for the observation checkers."""
+    if "@" not in draft:
+        yield from _tables(draft)
+        return
+    lines = draft.splitlines()
+    # Some checkers mask headings while keeping the original line numbers.
+    hidden = set(_forecast_lines(original.splitlines() if original else lines))
+    for line, header, cells in _tables(draft):
+        if cells and len(header) == len(cells) and any("@" in k for k in header):
+            header, cells = _split_citation(header, cells, lines[line - 1], line in hidden, lookup)
+        yield line, header, cells
 
 
 def _references(text):
@@ -308,14 +390,15 @@ def _review(header, cells, lookup, counts):
                        column=col)
 
 
-def check(draft, rows):
-    """Check only explicit physical lines from the caller's reliable capture window."""
-    if type(draft) is not str or not 1 <= len(draft) <= 4096 or not draft.strip():
-        raise ValueError("Expected a non-empty answer draft of at most 4096 characters")
+def _record_lookup(rows):
+    """Parse each requested physical row once, rejecting duplicates and damaged records."""
     raw = {}
     for row in rows:
+        if not isinstance(row, dict) or type(row.get("line")) is not int:
+            continue
         number = row["line"]
-        if number in raw or any(row.get(k) for k in ("weak_time_field", "clipped", "unterminated")):
+        if (number in raw or not isinstance(row.get("text"), str) or "time" not in row
+                or any(row.get(k) for k in ("weak_time_field", "clipped", "unterminated"))):
             raw[number] = None
         else:
             raw[number] = row
@@ -326,9 +409,17 @@ def check(draft, rows):
             cache[number] = _record(raw[number]) if raw.get(number) else None
         return cache[number]
 
+    return lookup
+
+
+def check(draft, rows):
+    """Check only explicit physical lines from the caller's reliable capture window."""
+    if type(draft) is not str or not 1 <= len(draft) <= 4096 or not draft.strip():
+        raise ValueError("Expected a non-empty answer draft of at most 4096 characters")
+    lookup = _record_lookup(rows)
     counts = dict(tables=0, rows=0, resolved_rows=0, matched=0, unchecked=0)
     issues = []
-    for line, header, cells in _tables(draft):
+    for line, header, cells in _cited_tables(draft, lookup):
         if cells is None:
             counts["tables"] += 1
         else:

@@ -431,6 +431,8 @@ def feedback(result, *, remaining=None):
         parts.append("日志 " + earlier + " 曾见同值，核实是否同一事务及首次异常。")
     anchors = _locations(result.get("anchors", {}).get("lines", []))
     retain = ("日志 " + anchors + " 有与原稿相符的赋值，保留已核实的字段。" if anchors else "")
+    if not uncertain and "revision" not in result:
+        retain += review_focus.time_hint(result)
     if remaining == 0:
         budget = "查询预算已用完。只复用已有证据，不再调用工具。"
     else:

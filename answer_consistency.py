@@ -145,6 +145,13 @@ def _embedded(text):
         start = match.start()
         if start and not re.fullmatch(r"[\s:：,，；;、（(\u4e00-\u9fff]", text[start-1]):
             continue
+        # In "start + step = 12", 12 is the sum, not a sample of step.
+        # Ignore whitespace around operators as well as Markdown decoration.
+        pos = start
+        while pos and text[pos - 1].isspace():
+            pos -= 1
+        if pos and text[pos - 1] in "+-−*/%×÷&|^~!=<>":
+            continue
         if _FIELD_END.match(text, match.end()):
             yield match.groups()
 
@@ -276,7 +283,7 @@ def _claims(draft, rows):
             lines[n - 1] = line
     # Resolve the table layout before skipping individual speculative rows.
     tabular = set()
-    for n, header, cells in table._tables("\n".join(lines)):
+    for n, header, cells in table._cited_tables("\n".join(lines), lookup, draft):
         tabular.add(n)
         lines[n - 1] = ""
         if not cells or len(cells) != len(header):

@@ -7,6 +7,23 @@ import json
 _MAX_BATCHES = 16
 
 
+def _review_module(name, args):
+    """Accept just one misplaced module name without changing any evidence."""
+    if name != "transaction_chain" or set(args) != {"answer_review"}:
+        return args, False
+    review = args["answer_review"]
+    spec = review.get("assertion") if isinstance(review, dict) else None
+    if not isinstance(spec, dict) or "module" not in spec:
+        return args, False
+    nested = dict(spec)
+    module = nested.pop("module")
+    if not isinstance(module, str):
+        raise ValueError("Use a single RTL module name at answer_review.module.")
+    if "module" in review and review["module"] != module:
+        raise ValueError("Conflicting modules. Keep one name at answer_review.module.")
+    return {"answer_review": dict(review, module=module, assertion=nested)}, True
+
+
 def _batches(name, args):
     """Split only independent items. Never infer a missing primary line or coerce a type."""
     if name == "snippet":
@@ -106,10 +123,20 @@ def call(reader, name, args, invoke, validate, maximum):
         if scan is None and not getattr(capture, "store", None):
             validate(name, args, observed=True)
             return _raw_window(capture, args, maximum)
+    args, moved = _review_module(name, args)
+    correction = "Used assertion.module as answer_review.module."
     plan = _batches(name, args)
     if plan is None:
-        return invoke(reader, name, args)
+        out = invoke(reader, name, args)
+        if not moved or out.get("status") == "stale" or out.get("freshness", {}).get("status") == "stale":
+            return out
+        result = dict(out, argument_repair=dict(reason=correction, next_calls=[]))
+        if not _fits(result, maximum):
+            raise ValueError("Move assertion.module to answer_review.module to fit the response budget.")
+        return result
     reason, total, size, batches = plan
+    if moved:
+        reason = correction + " " + reason
     try:
         for batch in batches:
             validate(name, batch, observed=True)

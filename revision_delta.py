@@ -73,9 +73,9 @@ def _plain(draft):
     return lines
 
 
-def _located(lines):
+def _located(lines, original=None, lookup=None):
     """Yield one explicit log reference per clause or table row, never zip ranges."""
-    for n, header, cells in table._tables("\n".join(lines)):
+    for n, header, cells in table._cited_tables("\n".join(lines), lookup, original):
         lines[n - 1] = ""
         if not cells or len(cells) != len(header):
             continue
@@ -130,9 +130,9 @@ def _clauses(cell, row):
     yield cell[start:]
 
 
-def _claims(draft):
+def _claims(draft, lookup=None):
     lines = _plain(draft)
-    for n, row, cells in _located(lines):
+    for n, row, cells in _located(lines, draft, lookup):
         if any(len(v) > 4096 for _, v in cells):
             continue
         cells = [(label, _EXPECTATION.split(_DISTANCE.sub(" ", v), 1)[0]) for label, v in cells]
@@ -244,7 +244,11 @@ def review(draft, samples, previous=None):
         return {}
     if any(not isinstance(t, str) or len(t) > _MAX_LENGTH for t in (draft, previous or "")):
         return {}
-    current, prior = [list(islice(_claims(t), _MAX_CLAIMS + 1)) for t in (draft, previous or "")]
+    texts = (draft, previous or "")
+    lookup = None
+    if any("@" in t for t in texts) and isinstance(samples, (list, tuple)) and len(samples) <= 512:
+        lookup = table._record_lookup(samples)
+    current, prior = [list(islice(_claims(t, lookup), _MAX_CLAIMS + 1)) for t in texts]
     if not current and not prior:
         return {}
     limited = max(len(current), len(prior)) > _MAX_CLAIMS

@@ -1,5 +1,7 @@
 # EdgeWeave
 
+> This development branch uses 0.43.1 for unreleased fixes to MCP arguments and evidence checks. See [v0.43.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.43.0) for the tested release.
+
 **Trace signals across Verilog and SystemVerilog instances, inspect UVM connections, and navigate generated RTL from Claude Code.**
 
 [中文](README.md) · [Example design](example/) · [Detailed guide in Chinese](GUIDE.md) · [Benchmark methodology in Chinese](VALIDATION.md)

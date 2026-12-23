@@ -1,4 +1,8 @@
-# EdgeWeave（沿迹）使用指南 · 0.43.0
+# EdgeWeave（沿迹）使用指南 · 0.43.1 开发分支
+
+在 `transaction_chain` 复核请求中，`module` 与 `assertion` 同级。未映射文本日志使用 MCP 时，若把同一模块名误放在 `answer_review.assertion.module`，服务可移回 `answer_review.module` 后照常校验，在 `argument_repair.reason` 说明。模块名冲突、字段类型错误、其他未知字段仍报错。已映射的日志与直接调用仍使用严格参数。客户端若先校验 schema，请直接传规范位置。
+
+复核采样表时可把日志行和时间分列，也可用表头 `日志行@时刻(ps)` 与单条 `L7@1000 READ`。可选事件名须与该行一致。分开写修后预测。复核不把等式的结果记在末项操作数上。若本地 Stop 已要求修订，可提示保留核对过的 pre 时刻，并单列相邻 post 的实际时间。两个时刻本身不能证明因果。
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
