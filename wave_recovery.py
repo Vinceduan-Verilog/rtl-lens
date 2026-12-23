@@ -3,6 +3,32 @@
 from fsdb_reader import ReadFailure, parse_time, read_budget, remaining, valid_leaf
 
 
+DEFAULT_EDGE = "posedge"
+
+
+def edge_warning(plan, args):
+    """Keep the documented default separate from the RTL sampling candidate."""
+    if "clock" not in args or "edge" in args:
+        return None
+    note = "Edge omitted. The default is posedge. "
+    sample = plan.get("sampling", {})
+    if (plan.get("status") != "found" or plan.get("freshness", {}).get("status") != "verified"
+            or plan.get("coverage", {}).get("partial", True) or plan.get("stops")
+            or sample.get("edge") not in ("posedge", "negedge")):
+        reason = "No confirmed unique RTL edge."
+    elif sample.get("clock") != args["clock"]:
+        reason = "The RTL clock candidate differs from the requested clock."
+    elif sample["edge"] == DEFAULT_EDGE:
+        return None
+    else:
+        return dict(
+            message=note + "The RTL plan suggests negedge on this clock. Verify the active "
+            "branch before interpreting transfers. If applicable repeat with edge=negedge.",
+            correction={"edge": "negedge"},
+        )
+    return dict(message=note + reason + " Check the clock and set edge explicitly.")
+
+
 class ReadHint(ValueError):
     """An optional corrected call. The client chooses whether to retry it."""
 
@@ -56,7 +82,7 @@ def planned_call(wave, plan, args, *, retry=False):
         proposed.pop(key, None)
     if clock and clock in selected:
         proposed["clock"] = clock
-        default_edge = "posedge" if "clock" in args else sampling.get("edge", "posedge")
+        default_edge = DEFAULT_EDGE if "clock" in args else sampling.get("edge", DEFAULT_EDGE)
         proposed["edge"] = args.get("edge", default_edge)
         if accept and set(accept).issubset(selected):
             proposed["accept"] = accept
@@ -170,7 +196,16 @@ def read_window(wave, plan, args):
     # Standalone callers get the same bound. A running tool retains the
     # earlier deadline that includes the initial RTL plan.
     with read_budget(wave.total_seconds):
-        return _read_window(wave, plan, args)
+        try:
+            return _read_window(wave, plan, args)
+        except ReadHint as exc:
+            if "clock" not in args or "edge" in args:
+                raise
+            # Selection, window and missing-net repairs must retain the same edge.
+            # Warn before an implicit default becomes explicit in the retry.
+            warning = edge_warning(plan, args)
+            prefix = warning["message"] + " " if warning else ""
+            raise ReadHint(prefix + str(exc), dict(exc.retry, edge=DEFAULT_EDGE)) from None
 
 
 def _read_window(wave, plan, args):

@@ -5,14 +5,14 @@ import json
 from fsdb_reader import (
     TIME, Fsdb, ReadFailure, read_budget, read_deadline, remaining, valid_leaf, valid_scope,
 )
-from wave_recovery import ReadHint, planned_call, read_window
+from wave_recovery import DEFAULT_EDGE, ReadHint, edge_warning, planned_call, read_window
 from wave_view import render
 
 GUIDANCE = (
     " For FSDB, locate a suspect assignment first. Prefer wave_plan and wave_read over "
     "repeated raw event searches. Use wave_scopes if the instance is unknown. "
-    "Follow next_call or retry in a short window. For actual transfers set clock and "
-    "accept to the active-high handshake nets. Verify their before values. "
+    "Follow next_call or retry in a short window. Specify clock and edge. For transfers, "
+    "set accept to the active-high handshake nets and verify their before values. "
     "Verify the instance separately. A matching path alone does not identify the RTL revision."
 )
 LEAF = dict(type="string", maxLength=128, description="One exact local signal name.")
@@ -61,7 +61,8 @@ SPECS = {
     "wave_read": (
         "Check RTL against a short FSDB window",
         "Recheck the local source plan, then read just its selected nets for [start,end]. "
-        "For a transfer, use clock and accept, e.g. [\"valid\",\"ready\"] or [\"fire\"]. "
+        "For a transfer, use clock, edge and accept, e.g. [\"valid\",\"ready\"] or [\"fire\"]. "
+        "Omitted edge defaults to posedge. Check edge_warning before inferring transfers. "
         "Only all-high before an edge counts. Check through_tick, stops and recovery. "
         "Metadata, retries and array probes can start multiple helpers under one time limit. "
         "Unindexed arrays may return a sample. Choose exact words to prove identity. "
@@ -90,7 +91,8 @@ SPECS = {
                 description="Active-high scalar conditions, ANDed before clock edges. Exclude clock.",
             ),
             clock=LEAF,
-            edge=dict(type="string", enum=["posedge", "negedge"]),
+            edge=dict(type="string", enum=["posedge", "negedge"],
+                      description="Defaults to posedge. Verify wave_plan.sampling first."),
         ),
         (*REQUIRED, "start", "end"),
     ),
@@ -256,11 +258,14 @@ def _planned(wave, name, args, source):
         scope_verified=False,
     )
     extra = dict(source=origin, freshness=plan["freshness"])
+    warning = edge_warning(plan, args)
+    if warning:
+        extra["edge_warning"] = warning
     if recovery:
         extra["recovery"] = recovery
     budget = min(11800, 14400 - len(json.dumps(extra)))
     result = render(
-        args["scope"], left, right, unit, waves, clock, args.get("edge", "posedge"), budget,
+        args["scope"], left, right, unit, waves, clock, args.get("edge", DEFAULT_EDGE), budget,
         accept=args.get("accept"),
     )
     result.update(extra)

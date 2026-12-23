@@ -19,12 +19,18 @@ _BEGIN = re.compile(rb"\s*(else\b\s*)?(?:begin\b\s*(?::\s*" + _NAME + rb"\s*)?)?
 _LEFT = re.compile(rb"[\w$\x60.:\\]")
 _DECL = re.compile(rb"\b(?:task|function)\s+(?:(?:automatic|static)\s+)?$")
 _OTHER_DECL = re.compile(rb"\b(?:function|task)\b")
+_PROTOTYPE = re.compile(rb"\b(?:extern|pure\s+virtual)\s*$")
+_SCOPE = re.compile(rb"\b(?:end)?(?:module|interface|package|program|class|checker)\b")
 _CONDITIONAL = re.compile(rb"\x60(ifdef|ifndef|elsif|else|endif)\b")
 _FORMAL = re.compile(
     rb"\s*(?:input\s+)?(?:(?:var\s+)?(?:bit|logic|reg|byte|shortint|int|longint|integer|"
     rb"time|string|real|shortreal|realtime)(?![\w$])(?:\s+(?:un)?signed(?![\w$]))?\s*)?"
     rb"(?:\[[^][]+\]\s*)*(" + _NAME + rb")\s*(?:=(?!=)(.*))?", re.S)
 _NAMED = re.compile(rb"\.\s*(" + _NAME + rb")\s*\(")
+_BLOCK_START = re.compile(rb"(?<![\w$])begin(?![\w$])\s*(?::\s*" + _NAME + rb")?")
+_SETUP = re.compile(
+    rb"(?:" + _NAME + rb"\s*\.\s*)*(" + _NAME + rb")\s*(?:=(?!=)(.*)|\((.*)\))", re.S
+)
 _PARENS = re.compile(rb"[()]")
 _SEMI = re.compile(rb"\s*;")
 _READ = re.compile(
@@ -97,8 +103,8 @@ def possible(raw):
 
 def _tasks(code):
     for m in _TASK.finditer(code):
-        if not macro(code, m.start()) and not re.search(
-            rb"\b(?:extern|pure\s+virtual)\s*$", code[max(0, m.start() - 64):m.start()]
+        if not macro(code, m.start()) and not _PROTOTYPE.search(
+            code, max(0, m.start() - 64), m.start()
         ):
             yield m
 
@@ -188,10 +194,12 @@ def _arguments(raw):
         return parts + [(clean[start:].strip(), code[start:].strip())]
 
 
-def _bind(header, actual):
-    """Lexical input expressions only. Reject the entire mapping on any ambiguity."""
+def _formals(header):
     formals = {}
-    for text, masked in _arguments(header) or ():
+    args = _arguments(header)
+    if args is None:
+        return
+    for text, masked in args:
         m = _FORMAL.fullmatch(masked)
         if not m or m[1] in formals or m[1] in (b"input", b"output", b"inout", b"ref"):
             return
@@ -199,6 +207,11 @@ def _bind(header, actual):
         if default == b"":
             return
         formals[m[1]] = default
+    return formals
+
+
+def _bind(formals, actual):
+    """Lexical input expressions only. Reject the entire mapping on any ambiguity."""
     args = _arguments(actual)
     if not formals or args is None or len(args) > len(formals):
         return
@@ -229,20 +242,60 @@ def _bind(header, actual):
         return dict(arguments=values, defaulted=defaults)
 
 
-def callers(sources, name, score, *, declaration):
-    """Sample unqualified calls. Keep two useful witnesses, with no binding claim."""
-    token = name.encode("ascii")
+def _setup(raw, code, pos, boundary, token, origin, resolve):
+    """Nearest first. Never cross a block, directive, guard or previous check."""
+    start = max(0, pos - 768)
+    parts = code[start:boundary].rsplit(b";", 8)
+    if start or len(parts) > 8:
+        parts = parts[1:]  # The first statement may be clipped.
+    for part in reversed(parts):
+        start = boundary - len(part)
+        boundary = start - 1
+        blocks = _BLOCK_START.split(part)
+        body = blocks[-1].strip()
+        match = _SETUP.fullmatch(body)
+        offset = start + len(part.rstrip()) - len(body)
+        if (not match or match[1] == token or b"\x60" in part or b"\\" in part
+                or macro(code, offset)):
+            break
+        if match[2] is not None:
+            yield match[1].decode(), match[2].strip().decode("ascii", "replace")
+        elif match[3].strip():
+            signature = resolve(match[1]) if not match.start(1) else None
+            if not signature or signature[:2] != origin or pos not in signature[3]:
+                break
+            actual = raw[offset + match.start(3):offset + match.end(3)]
+            binding = _bind(signature[2], actual)
+            if not binding:
+                break
+            yield from binding["arguments"].items()
+        if len(blocks) > 1:
+            break
+
+
+def _local_scope(code, pos):
+    start = 0
+    for mark in _SCOPE.finditer(code):
+        if mark.start() > pos:
+            return range(start, mark.start())
+        start = mark.end()
+    return range(start, len(code))
+
+
+def _scan(sources, token, declaration=None):
+    """Use the same occurrence bound and branch identity for all declarations."""
     found = []
     declarations = []
     seen = 0
-    for path, raw, code in sources:
+    for index, (path, raw, code) in enumerate(sources):
         if seen >= 96:
             break
+        if token not in raw:
+            continue
         if code is None:
-            if token not in raw:
-                continue
             import debug_stimulus
             code = debug_stimulus.clean(raw)
+            sources[index] = (path, raw, code)
         cursor = 0
         directives = _CONDITIONAL.finditer(code)
         directive = next(directives, None)
@@ -279,14 +332,19 @@ def callers(sources, name, score, *, declaration):
             if _OTHER_DECL.search(before):
                 declarations.append(None)
                 decl = _DECL.search(before)
-                if (decl and decl[0].startswith(b"task") and open_paren and not macro(code, pos)
-                        and not uncertain and (path, code.count(b"\n", 0, boundary + 1 + decl.start()) + 1)
-                        == declaration):
-                    begin = cursor + open_paren.end() - 1
-                    end = _close(code, begin, begin + 1026)
-                    if end and _SEMI.match(code, end, end + 64):
-                        declarations[-1] = context, raw[begin + 1:end - 1]
+                if (not decl or not decl[0].startswith(b"task") or not open_paren or uncertain
+                        or macro(code, pos) or _PROTOTYPE.search(before, 0, decl.start())):
+                    continue
+                line = code.count(b"\n", 0, boundary + 1 + decl.start()) + 1
+                if declaration and declaration != (path, line):
+                    continue
+                begin = cursor + open_paren.end() - 1
+                end = _close(code, begin, begin + 1026)
+                if end and _SEMI.match(code, end, end + 64):
+                    declarations[-1] = path, context, raw[begin + 1:end - 1], code, pos
                 continue
+            if declaration is None:
+                continue  # Only a setup declaration was requested.
             if (not open_paren or macro(code, pos) or (pos and _LEFT.fullmatch(code[pos - 1:pos]))
                     or before.rstrip().endswith((b".", b"::"))):
                 continue
@@ -296,13 +354,48 @@ def callers(sources, name, score, *, declaration):
                 continue
             item = dict(file=path, line=code.count(b"\n", 0, pos) + 1,
                         text=excerpt(raw[pos:end], 132))
-            found.append((score(item["text"]), item, raw[begin + 1:end - 1],
-                          None if uncertain else context))
-    found.sort(key=lambda pair: -pair[0])
+            previous = (raw, code, pos, boundary) if boundary >= 0 and not before.strip() else None
+            found.append((code[pos:end], item, raw[begin + 1:end - 1],
+                          None if uncertain else context, previous))
+    # A late declaration or conditional can invalidate every earlier binding.
+    header = declarations[0] if seen < 96 and len(declarations) == 1 else None
+    if header:
+        path, context, text, code, pos = header
+        scope = _local_scope(code, pos) if declaration is None else None
+        header = path, context, _formals(text), scope
+    return header, found
+
+
+def callers(sources, name, score, *, declaration, rank_fields=None):
+    """Sample unqualified calls. Keep two useful witnesses, with no binding claim."""
+    sources = list(sources)
+    token = name.encode("ascii")
+    header, found = _scan(sources, token, declaration)
+    formals = header[2] if header else None
+    if not rank_fields or formals is None:
+        # Preserve textual labels for searches without structured field evidence.
+        found.sort(key=lambda pair: -score(pair[1]["text"]))
+        found = found[:2]
+    cache = {}
+
+    def resolve(helper):
+        # Bound extra searches of sampled bytes, including unresolved names.
+        if helper not in cache and len(cache) < 4:
+            cache[helper] = _scan(sources, helper)[0]
+        return cache.get(helper)
+
     rows = []
-    for _, row, actual, context in found[:2]:
-        if (seen < 96 and len(declarations) == 1 and declarations[0]
-                and declarations[0][0] == context):
-            row.update(_bind(declarations[0][1], actual) or {})
-        rows.append(row)
-    return rows
+    for masked, row, actual, context, previous in found:
+        weak = score(excerpt(masked, 1024)) if rank_fields and formals is not None else 0
+        strength = (0, 0, 0)
+        if formals is not None and header[1] == context:
+            if formals:
+                row.update(_bind(formals, actual) or {})
+            complete = "arguments" in row or (not formals and _arguments(actual) == [])
+            if rank_fields and len(found) > 1 and complete:
+                origin = row["file"], context
+                nearby = _setup(*previous, token, origin, resolve) if previous else ()
+                strength = rank_fields(row.get("arguments", {}), nearby)
+        rows.append(((strength, weak), row))
+    rows.sort(key=lambda pair: pair[0], reverse=True)
+    return [row for _, row in rows[:2]]

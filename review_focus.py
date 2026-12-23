@@ -10,7 +10,7 @@ import index_claims
 import observation_gaps
 import reverse_transaction
 import table_review as table
-from answer_numbers import _POWERS, _convert
+from answer_numbers import _POWERS, _TIME, _convert
 from reset_barrier import affects
 from sample_check import _number
 from sampled_cdc import _DECIMAL
@@ -120,6 +120,28 @@ def sample_checks(result, draft, samples):
         if report:
             result[name] = report
     observation_gaps.attach_earlier(result, samples)
+
+
+def conflict_times(result):
+    """Quote only the physical times paired by table_review, never draft text."""
+    pairs = []
+    for issue in result.get("issues", [])[:16]:
+        if issue.get("check") != "table" or issue.get("kind") != "time":
+            continue
+        refs, actual = issue.get("log_lines"), issue.get("actual")
+        if (not isinstance(refs, list) or not isinstance(actual, list)
+                or len(refs) != len(actual)):
+            continue
+        for line, value in zip(refs[:4], actual[:4]):
+            if (not reverse_transaction._line(line) or not isinstance(value, str)
+                    or not re.fullmatch(_TIME, value)):
+                continue
+            pair = f"L{line}={value}"
+            if pair not in pairs and len(pairs) < 4 and len("，".join(pairs + [pair])) <= 96:
+                pairs.append(pair)
+    if pairs:
+        return "日志实测 " + "，".join(pairs) + "。核对所引事件，勿混用采样阶段。"
+    return ""
 
 
 def time_hint(result):

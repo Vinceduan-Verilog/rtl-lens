@@ -18,6 +18,9 @@ _INPUT = re.compile(r"(?:\w+_)?(?:delta_bit|step|stride|pitch|index|frame_bytes)
 _PORT = re.compile(r"(?:overlap|valid|ready|addr|bytes|fire)")
 _CURRENT = re.compile(r"(?:out|output|current|curr|active)_(.+)|(.+)_(?:out|current|q)")
 _RESERVED = onset._TIME | onset._TASK | {"valid", "ready", "fire"}
+_OWNER = {"txn", "transaction", "txn_id", "transaction_id", "req_id", "job_id", "task_id",
+          "token", "tag"}
+_LEVEL_FIELDS = _OWNER | {"active", "advance", "fire", "payload", "data"}
 _NOTE = ("Pre-edge observations only. Check combinational inputs, init/load enables, "
          "overlap and fence rules in RTL. Equal words on later samples do not prove "
          "propagation, adjacent cycles or acceptance.")
@@ -105,6 +108,24 @@ def _accept(p):
         return False
     bits = channel_review.groups(p.fields).get("default", {})
     return _gates(bits)[0] == _SUPPORTED
+
+
+def _same_control(before, after):
+    """Only consecutive idle samples from the same validated pre-edge batch."""
+    cycle = before.get("cycle")
+    if (cycle is None or after.get("cycle") != cycle + 1 or after.line != before.line + 1
+            or after.tick <= before.tick or before.fields.keys() != after.fields.keys()):
+        return False
+    # Unknown controls, other channels and discrete actions must remain actionable.
+    keys = before.fields.keys()
+    signals = keys - {before.unit, "cycle", "event", "scope", "clock", "sample", "phase", "edge"}
+    if (before.label.lower() not in {"@fields", "obs", "pipe", "pipeline", "control", "state"}
+            or ("edge" in keys and not onset._polarity(before))
+            or not signals <= _LEVEL_FIELDS or len(signals & _OWNER) != 1
+            or any(before.get(k) is None for k in signals)
+            or before.get("active") != 1 or before.get("advance") != 1 or before.get("fire") != 0):
+        return False
+    return all(before.fields[k] == after.fields[k] for k in keys - {before.unit, "cycle"})
 
 
 def _detail(p, info, destinations):
@@ -195,6 +216,9 @@ def _route(batch, targets, seen):
                             if k in batch[i].fields})
     destinations = [link["later"][1] for link in links]
     for i, info in steps.items():
+        if (info["roles"] == ["control"] and steps.get(i - 1, {}).get("roles") == ["control"]
+                and _same_control(batch[i - 1], batch[i])):
+            info["same_fields_as"] = batch[i - 1].line
         _detail(batch[i], info, destinations)
     ordered = [steps[i] for i in sorted(steps)]
     lines = [step["line"] for step in ordered]

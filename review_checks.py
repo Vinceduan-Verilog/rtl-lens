@@ -1,6 +1,7 @@
 """Integrate bounded plan, timing and revision checks into both review paths."""
 
 import assertion_edge
+import assertion_preflight
 import field_ownership
 import revision_integrity
 import revision_delta
@@ -9,6 +10,7 @@ from table_review import _unsigned
 
 
 ENGINES = {
+    "assertion_preflight": assertion_preflight,
     "field_ownership": field_ownership,
     "revision_integrity": revision_integrity,
     "revision_delta": revision_delta,
@@ -68,6 +70,7 @@ def attach(out, text, samples, unit, rows, args=None, previous=None):
         text, samples, unit, params, rows, witness=out.get("witness", {}), diagnose=True))
     if not text:
         return
+    _store(out, "assertion_preflight", assertion_preflight.review(text))
     _store(out, "revision_integrity", revision_integrity.review(text, samples, previous))
     _store(out, "revision_delta", revision_delta.review(text, samples, previous))
 

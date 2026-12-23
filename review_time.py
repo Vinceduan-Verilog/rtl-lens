@@ -21,6 +21,27 @@ def _decisive(result):
     return any(g.get("code") in ("conflicting_wait", "conflicting_accept") for g in gaps)
 
 
+def _duplicate_controls(segments):
+    """Allow only repeated, fully identical control-only snapshots to stay advisory."""
+    pre = segments.get("precompute", {})
+    missing = set(pre.get("missing", ()))
+    if (not missing or pre.get("omitted")
+            or any(stage.get("missing") and stage.get("stage") != "precompute"
+                   for stage in segments.get("stages", ()))):
+        return False
+    steps = pre.get("steps", ())
+    covered = [s for s in steps if s["line"] not in missing]
+    if not {"start", "lookahead", "transfer"} <= {r for s in covered for r in s["roles"]}:
+        return False
+    # The displayed fields are a projection. Only the raw probe comparison
+    # can certify that the previous physical row held the same idle level.
+    shown = {s["line"]: s.get("fields") for s in covered if s["roles"] == ["control"]}
+    return missing <= {s["line"] for s in steps if s["roles"] == ["control"]
+                       and s.get("same_fields_as") == s["line"] - 1
+                       and s.get("fields", {}).get("advance") == 1
+                       and s["fields"] == shown.get(s["line"] - 1)}
+
+
 def low_return(result):
     """Suppress a rewrite of a long answer for a standalone weak suggestion."""
     plan = result.get("edit_plan", {})
@@ -34,9 +55,14 @@ def low_return(result):
     if not gaps:
         return bool(result.get("packed_unresolved"))
     # A static location alone does not overturn a cited checker. Keep the warning.
-    return bool(len(gaps) == 1 and final_review._checker(result)
-                and result.get("checker_anchors", {}).get("lines")
-                and not result.get("packed_hint"))
+    if not result.get("checker_anchors", {}).get("lines") or result.get("packed_hint"):
+        return False
+    count = len(gaps) - bool(final_review._checker(result))
+    if not count:
+        return True
+    return (count == 1 and not result.get("handoffs", {}).get("check_lines")
+            and not result.get("registers", {}).get("fields", {}).get("unchecked")
+            and _duplicate_controls(result.get("segments", {})))
 
 
 def decide(result, *, retry, remaining, seconds, started, hook):
@@ -47,7 +73,9 @@ def decide(result, *, retry, remaining, seconds, started, hook):
     left = seconds - max(0.0, time.monotonic() - started)
     if left < 150 and low_return(result):
         warning = hook(result, False, True, remaining=remaining)
-        warning["systemMessage"] = (warning.get("systemMessage", "") +
+        refs = final_review._locations(result.get("segments", {}).get("precompute", {}).get("missing", []))
+        detail = " 核对日志 " + refs + " 的控制与归属。" if refs else ""
+        warning["systemMessage"] = (warning.get("systemMessage", "") + detail +
                                     " 仅有待查提示，保留首稿，不请求整篇重写。").strip()
         return warning
     if left < 15 or (left < 60 and not _decisive(result)):
@@ -59,10 +87,13 @@ def decide(result, *, retry, remaining, seconds, started, hook):
         return warning
     # Zero calls and a short window are different. A short window can still
     # justify closing a concrete gap using evidence already in the transcript.
+    short = left < 150
+    # A view for this turn only. Keep the audit and the hook signature intact.
+    if short and result.get("edit_plan", {}).get("characters", 0) >= 1200:
+        result = dict(result, _prefer_cited_checker=True)
     response = hook(result, True, True, remaining=remaining)
     if response.get("decision") != "block":
         return response
-    short = left < 150
     prefix = "复核剩余约 " + str(int(left)) + " 秒。"
     if short or remaining == 0:
         prefix += "只用已读证据，不再调用工具。"

@@ -275,8 +275,11 @@ def _conflict_hint(result):
     where = _locations(i.get("line") for i in issues)
     refs = _locations(n for i in issues for n in i.get("log_lines", []))
     detail = ["核实答卷" + (" " + where if where else "") + " 的矛盾。"]
+    times = review_focus.conflict_times(result)
     if refs:
         detail.append("对照日志 " + refs + "。")
+    if times:
+        detail.append(times)
     checks = result.get("checks", {})
     for kind, tip in (
         ("cdc_edges", "同步器沿后值需独立观测。"),
@@ -339,7 +342,7 @@ def _edge_hints(result):
 def _gaps(result):
     """Prioritize a concrete source site over optional additional investigation."""
     site = _checker(result)
-    if site:
+    if site and not (result.get("_prefer_cited_checker") and result.get("checker_anchors", {}).get("lines")):
         yield ("核实最终检查器静态候选 " + site +
                " 的调用、使能、比较值和失败条件，缺观测时勿断言已执行。")
     tips = "".join(_edge_hints(result))
@@ -352,8 +355,11 @@ def _gaps(result):
     missing = _locations(pre.get("missing", []))
     roles = {role for step in pre.get("steps", []) for role in step["roles"]}
     if missing and (pre.get("unsigned_equalities") or {"control", "transfer"} <= roles):
+        transfers = _locations(n for stage in result["segments"].get("stages", [])
+                               if stage.get("stage") == "transfers" for n in stage.get("missing", []))
+        extra = "另核日志 " + transfers + " 的各接口接纳与事务身份。" if transfers else ""
         yield ("日志 " + missing + " 有预计算候选。核实初始化、装载、围栏和当前输出，"
-               "用时刻与周期核算间隔，行号差不代表拍数。")
+               "用时刻与周期核算间隔，行号差不代表拍数。" + extra)
     fields = result.get("registers", {}).get("fields", {})
     if fields.get("unchecked") and any(
             "address" in item and (item.get("log_lines") or item.get("candidate_slices"))
@@ -464,7 +470,7 @@ def feedback(result, *, remaining=None):
         parts.append("日志 " + earlier + " 曾见同值，核实是否同一事务及首次异常。")
     anchors = _locations(result.get("anchors", {}).get("lines", []))
     retain = ("日志 " + anchors + " 有与原稿相符的赋值，保留已核实的字段。" if anchors else "")
-    if not uncertain and "revision" not in result:
+    if not uncertain and "revision" not in result and not review_focus.conflict_times(result):
         retain += review_focus.time_hint(result)
     if remaining == 0:
         budget = "查询预算已用完。只复用已有证据，不再调用工具。"

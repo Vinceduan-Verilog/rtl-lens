@@ -58,6 +58,127 @@ _REFERENCE = re.compile(
 _REVIEW_BYTES = 768 * 1024
 _REVIEW_FILES = 24
 
+# Keep selector values attached to their roles. A stride of 5 is not channel 5.
+_CALL_KEYS = {
+    "channel": {"通道", "ch", "chan", "channel", "lane"},
+    "slot": {"槽位", "槽号", "slot"},
+    "stride": {"间隔", "间距", "步长", "stride", "step", "gap", "pitch", "spacing", "interval"},
+    "expected": {"期望", "预期", "应为", "expected", "exp", "expect", "want", "wanted", "golden"},
+    "addr": {"地址", "addr", "address"},
+}
+_CN = "零一二三四五六七八九十"
+_LITERAL = re.compile(
+    r"(?:([0-9]{1,4})?'([hdb])([a-f0-9][a-f0-9_]{0,31})|0x[a-f0-9][a-f0-9_]{0,31}|[0-9]{1,10})",
+    re.I | re.ASCII,
+)
+_HINT_VALUE = rf"(?:{_LITERAL.pattern}|[{_CN}]{{1,3}})"
+_CALL_HINT = re.compile(
+    r"(?P<key>通道|槽位|槽号|间隔|间距|步长|期望|预期|应为|地址|"
+    r"(?<![\w$])(?:channel|chan|ch|lane|slot|stride|step|gap|pitch|spacing|interval|"
+    r"expected|expect|wanted|want|addr(?:ess)?|[a-z_]\w{0,63}(?=\s*[:=])))"
+    r"\s*(?:(?:读回|回读)?的?(?:地址|值)|编号|号|id|addr(?:ess)?|value)?\s*"
+    rf"(?:[=:：#]|应为|为|是|is\b)?\s*(?P<value>{_HINT_VALUE})(?![\w$'百千万{_CN}])"
+    rf"(?P<group>\s*(?:\.{{1,3}}|[/,、~&，至到和与或–—-]|(?:and|or|to|through)\b)\s*#?\s*{_HINT_VALUE})?",
+    re.I | re.ASCII,
+)
+_CONTROL = re.compile(r"(?:不是|并非|排除|正常对照(?:组)?[是为:：]?|\bnot)\s*$", re.I | re.ASCII)
+
+
+def _literal(text):
+    """Whole unsigned literals only. Never use widths, subexpressions or low bits."""
+    match = _LITERAL.fullmatch(text)
+    if not match:
+        return
+    if not match[2]:
+        return int(text.replace("_", ""), 16 if text.lower().startswith("0x") else 10)
+    try:
+        value = int(match[3].replace("_", ""), {"d": 10, "h": 16, "b": 2}[match[2].lower()])
+    except ValueError:
+        return
+    if not match[1] or (int(match[1]) and value.bit_length() <= int(match[1])):
+        return value
+
+
+def _call_key(name):
+    parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_")
+    if parts[-1] in {"idx", "id", "index", "num", "no", "bytes"}:
+        parts.pop()
+    if parts and parts[0] in _CALL_KEYS["expected"]:
+        return "expected_addr" if parts[-1] in _CALL_KEYS["addr"] else "expected"
+    for key, names in _CALL_KEYS.items():
+        if parts and parts[-1] in names:
+            return key
+    return name.lower()
+
+
+def _caller_hints(focus):
+    import debug_clues
+
+    choices = {}
+
+    def collect(match):
+        prefix = match.string[max(0, match.start() - 20):match.start()]
+        if _CONTROL.search(prefix) or (match["key"] == "应为" and prefix.endswith("不")):
+            return " "
+        text = match["value"]
+        if len(text) == 1 and text in _CN:
+            value = _CN.index(text)
+        elif re.fullmatch("[一二三四五六七八九]?十[一二三四五六七八九]?", text):
+            tens, units = text.split("十")
+            value = 10 * (_CN.index(tens) if tens else 1) + (_CN.index(units) if units else 0)
+        else:
+            value = _literal(text)
+        if match["group"] or (text == "一" and match.string[match.end():].startswith(
+                ("直", "致", "样", "起", "共", "旦", "次"))):
+            value = None
+        key = _call_key(match["key"])
+        if key == "expected" and "_" in match["key"]:
+            key = match["key"].lower()  # An explicit field such as expected_count.
+        elif key == "expected" and address:
+            key = "expected_addr"
+        choices.setdefault(key, set()).add(value)
+        return " "
+
+    # Keep line numbers and healthy controls out of weak numeric evidence too.
+    focus = debug_clues.focus(re.sub(r"[(（]?正常(?:对照|的)[)）]?(?=[，,。；;]|$)", "正常", focus))
+    focus = " ".join(_REFERENCE.sub(" ", focus).split())
+    address = re.search(r"地址|\baddr(?:ess)?\b", focus, re.I | re.ASCII)
+    rest = _CALL_HINT.sub(collect, focus, count=32)
+    hints = {key: next(iter(vals)) for key, vals in choices.items()
+             if len(vals) == 1 and None not in vals}
+    return hints, _values(rest)
+
+
+def _rank_fields(hints, arguments, nearby):
+    """Direct, compatible field bindings precede weaker lexical setup hints."""
+    def role(name):
+        if name.lower() in hints:
+            return name.lower()
+        key = _call_key(name)
+        if key == "expected_addr" and key not in hints:
+            return "expected"
+        if name.lower() in _CALL_KEYS["expected"] and "expected_addr" in hints:
+            return "expected_addr"
+        return key
+
+    direct = {}
+    for name, expression in arguments.items():
+        key = role(name)
+        if key in hints:
+            value = _literal(expression)
+            if value is not None:
+                direct.setdefault(key, set()).add(value)
+    setup = {}
+    matched = sum(values == {hints[k]} for k, values in direct.items())
+    if len(direct) == matched < len(hints):
+        for name, expression in nearby:
+            key = role(name)
+            if key in hints and key not in direct and key not in setup:
+                setup[key] = _literal(expression)
+    consistent = all(v is None or hints[k] == v for k, v in setup.items())
+    nearby_matches = sum(v is not None for v in setup.values()) if consistent else 0
+    return matched, matched - len(direct) if matched else 0, nearby_matches
+
 
 def _words(text):
     return set(_TERMS.findall(text.lower())) - _GENERIC
@@ -81,7 +202,7 @@ class Candidates:
         self.report = log.get("first_error") or ""
         self.ids = set(log["ids"])
         self.words = _words(focus + " " + terms)
-        self.values = _values(focus)
+        self.focus = focus
         self.concepts = {w for p, ws in _RULES if p.search(focus) for w in ws}
         self.record_fields = [tokens for pattern, tokens in _RECORD_FIELDS
                               if "record" in self.concepts and re.search(pattern, focus, re.I | re.ASCII)]
@@ -186,11 +307,17 @@ class Candidates:
         if sites[0].get("ambiguous_basename"):
             specific = False
         if first.get("scope"):
+            hints, values = _caller_hints(self.focus)
+
             def rank(text):
                 return (len(_words(text) & (self.words | self.concepts))
-                        + 4 * len(_values(text) & self.values))
+                        + 4 * len(_values(text) & values))
+
+            def fields(arguments, nearby):
+                return _rank_fields(hints, arguments, nearby)
 
             calls = checker_path.callers(self.sources, first["scope"], rank,
+                                         rank_fields=fields if hints else None,
                                          declaration=(first["file"], first["task_line"]))
             if calls:
                 sites[0]["callers"] = calls
