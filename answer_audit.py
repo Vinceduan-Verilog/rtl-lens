@@ -25,6 +25,7 @@ import draft_bits
 import draft_numbers
 import evidence
 import final_review
+import compile_review
 import review_edits
 import review_focus
 import review_checks
@@ -427,6 +428,11 @@ def audit(text, capture, *, previous=None, checker_db=None, **options):
         result["revision"] = _difference(old, current, samples, previous, text)
         result["revision"]["edits"] = review_edits.changes(previous, text)
     review_edits.plan(result, text)
+    compilation = compile_review.audit(text, checker_db)
+    if compilation:
+        result["compilation"] = compilation
+        if compilation.get("status") == "failed":
+            result["status"] = "contradicted"
     if not capture.fresh():
         raise ValueError("The capture changed during review.")
     return result
@@ -442,6 +448,8 @@ def _hook(result, retry, close_loop=False, *, remaining=None):
         return decision
     if not result["conflicts"]:
         warnings = []
+        if result.get("compilation", {}).get("status") in ("failed", "unavailable", "inconclusive"):
+            warnings.append("SVA compilation failed or remains unconfirmed.")
         if (result["skipped_lines"] or result["unclosed_fence"] or result["window"]["limited"]
                 or result["unverified_lines"]):
             warnings.append("Some lines or log evidence could not be checked.")

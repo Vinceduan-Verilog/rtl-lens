@@ -12,6 +12,10 @@ import cli_views
 def _run():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
+    compile_sva = sub.add_parser("compile-sva", help="Compile a concurrent SV assertion with optional pyslang 11")
+    compile_sva.add_argument("source", nargs="?", default="-", help="SV source file within 16 KiB or - for stdin")
+    compile_sva.add_argument("--db", help="Existing index to bind the assertion against")
+    compile_sva.add_argument("--module", help="Exact module for the assertion fragment, requires --db")
     review = sub.add_parser("review-answer", help="Check a final answer or Claude Code Stop event")
     review.add_argument("answer", nargs="?", default="-", help="UTF-8 answer file, or - for stdin")
     review.add_argument("--capture", required=True, help="Completed operator-selected text or JSONL log")
@@ -156,6 +160,10 @@ def _run():
             p.add_argument("arguments", nargs="*", help="key=value pairs or one JSON object")
             p.add_argument("--json", action="store_true", help="Print compact JSON on one line")
     args = cli.parse_args()
+    if args.action == "compile-sva":
+        import compile_review
+
+        return compile_review.main(args)
     if args.action == "review-answer":
         import answer_audit
 

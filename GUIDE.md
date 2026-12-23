@@ -1,7 +1,51 @@
-# EdgeWeave（沿迹）使用指南 · 0.44.1 开发分支
+# EdgeWeave（沿迹）使用指南 · 0.45.0
+
+<a id="evidence-045"></a>
+## 0.45.0 把源码、逐沿观测和验证断言放在一起核实
+
+### 已有坐标就合并读取
+
+先向已建库的 MCP 传 `debug_start(symptom="反压解除后输出数据错位",excerpts=true)`。首选线索、候选检查器或调用点的邻近源码会利用返回余量，最多约 2,200 字节。超大文件、截断行、过期索引或预算不足可能没有摘录。先读已有证据，再补缺口。下例是对示例工程的 `snippet` 参数。
+
+```json
+{"file":"rtl/byte_stage.sv","line":14,"context":2,"windows":[{"file":"rtl/stream_top.sv","line":20},{"line":28,"context":3}]}
+```
+
+一次最多七个附加位置。省略文件名始终指首个文件，所以第 28 行来自 byte_stage.sv。上下文继承顶层设置，范围为 0 至 24。跨文件读顶层 `text` 和 `sources` 内各个文件的 `text`。同一文件的重叠行只返回一次。按文件检查 `missing_lines`、`clipped_ranges` 和 `omitted_ranges`，预算不足时只补查相应区间。同文件旧参数 `also` 仍可用，不能与 `windows` 混用。
+
+### 区分实际采样、同时出现和沿后更新
+
+对已用 `--capture` 指定的未映射文本，先查一次 `trace_events(timeline=true)`。若有余量，`landmarks.beats` 附带少量有代表性的行。该表有自己的摘选范围，核对 `omitted` 和完整时间线。需要细看时单独传 `{"beats":true,"start":"10","end":"20"}` 或 `{"beats":true,"lines":[1,2,3]}`。前者按日志原单位，允许用 `terms` 传最多 16 个空格分开的子串，任一匹配即可。后者最多 48 个物理行，不能同时指定筛选条件。检查返回的 `partial`、`truncated` 和 `next_call`，按原参数向更早的页继续。时间范围包含两端，`before_line` 不含指定行。单独取表与 `compact`、`timeline` 互斥，超大日志仍受尾窗和可用行号限制。
+
+```text
+L1@10 pre clk q BUS wait:aw go:w data=42
+L2@20 pre clk q BUS go:aw off:w data=42
+L3@20 post clk q BUS data=43
+```
+
+这个合成例子里，时刻 10 的 W 通道先握手，AW 一直等到 20 才握手。20 的 post 行只说明更新后的采样值。表中 go 表示该行所见门控开放，wait 为阻塞，off 为未请求，? 和 check 要求回看原始行。重复样本、同刻复位或撤销、超出同刻记录上限等会降低证据等级。独立接口不会自动配对。用实例、ID、槽、复位和 RTL 的使能核实实际消费者。表只挑选部分字段，不能用相邻日志行填补没采到的周期。按行回查原文时只传 `lines`。
+
+### 把断言放进目标模块静态编译
+
+可选功能需要同一个 Python 解释器能在 `-I` 下导入 pyslang 11。离线环境可事先在兼容的机器上准备匹配操作系统、CPU 和 Python 的 wheel，在专用虚拟环境用 `python3 -m pip install --no-index --find-links /path/to/wheels 'pyslang>=11,<12'` 安装。主程序不会自行下载。依赖缺失仍能建库、分析和做静态提示。以下示例在项目根目录运行，编译的是模块内的属性片段。
+
+```bash
+D=$(mktemp -d)
+python3 -I -B lens.py index --root example -f design.f --mode full --db "$D/design.db"
+python3 -I -B lens.py compile-sva --db "$D/design.db" --module byte_stage - <<'SV'
+assert property (@(posedge clk) disable iff (!rst_n)
+    out_valid && !out_ready |=> out_valid && $stable(out_data));
+SV
+```
+
+将 `out_data` 改为 `wrong_data` 可检验未声明标识符诊断。也能传文件路径。独立完整模块请同时省略 `--db` 和 `--module`。退出码 0 为 passed，1 为 failed，2 表示未能确认或参数不合法。只有 `mode=indexed` 加 `status=passed` 才表示针对目标的静态检查通过。检查 `diagnostics`、`checked`、`omitted`、`analyzed` 和 `conditional`。
+
+- 在 `transaction_chain` 中只传 `answer_review`。其中设置 `brief=true`、`module="byte_stage"`，把带日志行号的要点和独立 sv 代码围栏放进 `draft`。看 `compilation`。用 Stop 或 `review-answer --checker-db` 时在答卷里另写一行 `断言模块 byte_stage`。有多处冲突的目标时不会猜测。
+- 最多分析四个候选块，共 16 KiB。索引上下文最多 32 个模块名、13 份文件、共 256 KiB。使用默认参数和有限的条件编译环境，不读任意 include，不展开用户宏。过期、缺依赖、超限、非活动生成块等都可能导致 inconclusive。缺少指定前端返回 unavailable。独立编译子进程限时 3 秒，Linux 与 Windows 设置 512 MiB 内存限制。
+- 编译仅检查语法、绑定和静态分析，`simulated=false`。仍需检查前件有实际命中、合法并发不误报、故障实际首报沿正确。带 `--claude-stop --close-loop --review-seconds 120` 时，长稿如已覆盖关键阶段且只缺少控制类候选线索，可以仅提示补查坐标。编译错误、时间矛盾等保留修订路径。预算控制追加请求，不能中止正在进行的模型推理。
 
 <a id="after-044"></a>
-## 正式版之后的修复（仅此分支）
+## 从 0.44.1 合入的修复
 
 ### 排查信号中断
 

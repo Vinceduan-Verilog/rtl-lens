@@ -75,5 +75,21 @@ jobs:
           python -m pip install 'setuptools>=70.1' wheel 'pyslang>=11,<12'
           iverilog -V
           python -I -c "from pyslang import ast"
+      - name: Require real SVA compilation and indexed binding
+        run: |
+          python -I -B -X utf8 - <<'PY'
+          import sys
+          import unittest
+          sys.path[:0] = [".", "tests"]
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              "test_assertion_compile45.RealCompiler",
+              "test_compile_review45.IndexedCompiler",
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped or not result.testsRun:
+              raise SystemExit(1)
+          PY
+      - name: Verify cross-file queries, independent gates and compiled proposals
+        run: python -I -B -X utf8 dev/bench_evidence.py --require-compiler
       - name: Check the archived kit, generated monitors and offline wheel
         run: python -I -B -X utf8 dev/release.py --out dist --all

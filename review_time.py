@@ -14,11 +14,56 @@ def validate(seconds, close_loop):
 
 def _decisive(result):
     if (result.get("conflicts") or result.get("mapping_hint")
+            or result.get("compilation", {}).get("status") == "failed"
+            or result.get("assertion_preflight", {}).get("risks")
             or next(final_review._assertion_hints(result), None)
             or result.get("primary", {}).get("concurrency") or final_review._concurrent(result)):
         return True
     gaps = result.get("segments", {}).get("visibility", {}).get("gaps", [])
     return any(g.get("code") in ("conflicting_wait", "conflicting_accept") for g in gaps)
+
+
+def _advisory_only(result, left):
+    """Prefer a line-addressed warning over a long rewrite for sampled leads alone.
+
+    The character allowance is a policy for soft hints, not an inference
+    about model throughput. Preserve ungated and contradictory evidence.
+    """
+    if (left >= 150 or _decisive(result) or result.get("packed_hint")
+            or result.get("edit_plan", {}).get("characters", 0) <= max(2400, 24 * left)
+            or len(result.get("anchors", {}).get("lines", ())) < 4
+            or not result.get("checker_anchors", {}).get("lines")
+            or result.get("window", {}).get("limited") or result.get("unclosed_fence")
+            or result.get("registers", {}).get("fields", {}).get("unchecked")
+            or result.get("handoffs", {}).get("check_lines")
+            or result.get("index_claims", {}).get("conflicts")
+            or final_review._visibility(result) or review_focus.earlier_gap(result)):
+        return ""
+    segments = result.get("segments", {})
+    pre = segments.get("precompute", {})
+    missing = set(pre.get("missing", ()))
+    if not missing or pre.get("omitted"):
+        return ""
+    steps = pre.get("steps", ())
+    covered = {r for step in steps if step["line"] not in missing for r in step["roles"]}
+    # Skipping a second turn is not the same as declaring the steps identical.
+    # Keep the coordinates and ask the reader to verify the unapplied leads.
+    if not {"start", "lookahead", "later_state", "transfer"} <= covered:
+        return ""
+    remaining = set(missing)
+    for step in steps:
+        if step["line"] in remaining:
+            roles = set(step["roles"])
+            if "control" not in roles or roles - {"control", "later_state"}:
+                return ""
+            remaining.remove(step["line"])
+    if remaining:
+        return ""
+    for stage in segments.get("stages", ()):
+        if stage.get("missing") and stage["stage"] not in ("precompute", "prior_control", "transfers"):
+            return ""
+        missing.update(stage.get("missing", ()))
+    return final_review._locations(missing)
 
 
 def _duplicate_controls(segments):
@@ -71,6 +116,14 @@ def decide(result, *, retry, remaining, seconds, started, hook):
     if seconds is None or not retry:
         return hook(result, retry, True, remaining=remaining)
     left = seconds - max(0.0, time.monotonic() - started)
+    advisory = _advisory_only(result, left)
+    if advisory:
+        warning = hook(result, False, True, remaining=remaining)
+        warning["systemMessage"] = (
+            warning.get("systemMessage", "") + " 保留首稿，日志 " + advisory
+            + " 的预计算与传输仍需核实。当前预算不为这些候选点重写长答卷。"
+        ).strip()
+        return warning
     if left < 150 and low_return(result):
         warning = hook(result, False, True, remaining=remaining)
         refs = final_review._locations(result.get("segments", {}).get("precompute", {}).get("missing", []))
@@ -89,8 +142,9 @@ def decide(result, *, retry, remaining, seconds, started, hook):
     # justify closing a concrete gap using evidence already in the transcript.
     short = left < 150
     # A view for this turn only. Keep the audit and the hook signature intact.
-    if short and result.get("edit_plan", {}).get("characters", 0) >= 1200:
-        result = dict(result, _prefer_cited_checker=True)
+    if short:
+        result = dict(result, _compact_turn=True,
+                      _prefer_cited_checker=result.get("edit_plan", {}).get("characters", 0) >= 1200)
     response = hook(result, True, True, remaining=remaining)
     if response.get("decision") != "block":
         return response

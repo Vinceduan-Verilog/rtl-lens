@@ -292,21 +292,19 @@ class Reader:
             "meaning": "Definitions visited once. source_sites counts textual instances by type, before generate expansion.",
         }
 
-    def snippet(self, file, line, context=3, also=None, _capture=None):
-        import os
+    def snippet(self, file, line, context=3, also=None, _capture=None, windows=None):
         from source_search import _path_stat, _check
+        from source_windows import bundle, combine, read_rows, source_info, _cost
 
+        if windows is not None:
+            if also is not None:
+                raise ValueError("Choose windows or also.")
+            return bundle(self, file, line, context, windows)
         if type(line) is not int or line < 1 or type(context) is not int or not 0 <= context <= 512:
             raise ValueError("Expected a positive line and context in 0..512")
-        row = self.db.execute("SELECT * FROM src WHERE path=?", (file,)).fetchone()
-        if not row or Path(file).anchor or ".." in Path(file).parts:
-            raise ValueError("Path is not in the source index")
+        row, before = source_info(self, file)
         p = self.root / file
-        before = _path_stat(p, self.root)
-        _check(before, row)
         if also is not None:
-            from source_windows import combine
-
             result = combine(self, file, line, context, also, row["lines"], row["lang"])
             _check(_path_stat(p, self.root), row, before)
             return result
@@ -315,49 +313,9 @@ class Reader:
             return dict(
                 file=file, text="", start_line=None, end_line=None, truncated=True, clipped_lines=0
             )
-        start = self.db.execute(
-            "SELECT line,pos FROM loc WHERE fid=? AND line<=? ORDER BY line DESC LIMIT 1",
-            (row["id"], low),
-        ).fetchone()
-        first, pos = start if start else (1, 0)
-        if not (1 <= first <= low and 0 <= pos < row["size"]):
-            raise ValueError("Invalid source offset. Refresh the index.")
-        # A huge physical line may span multiple blocks. Skip directly to the
-        # next known line where possible, otherwise discard its tail in chunks.
-        offsets = dict(
-            self.db.execute(
-                "SELECT line,pos FROM loc WHERE fid=? AND line BETWEEN ? AND ?",
-                (row["id"], low, high),
-            )
-        )
-
-        def cost(value):
-            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
         # A quoted line's two quote bytes also account for the escaped newline.
-        budget = 11000 - cost(file) - cost(NOTE) - 180
-        rows = {}
-        with p.open("rb") as f:
-            _check(os.fstat(f.fileno()), row, before)
-            f.seek(pos)
-            for number in range(first, high + 1):
-                prefix = f.readline(1800)
-                if not prefix:
-                    raise ValueError("Unexpected EOF. Refresh the index.")
-                more = not prefix.endswith(b"\n") and f.tell() < row["size"]
-                if number >= low:
-                    raw = prefix.decode("utf-8-sig" if number == 1 else "utf-8", "replace").rstrip()
-                    rendered = "%d  %s" % (number, raw[:400])
-                    rows[number] = rendered, cost(rendered), more or len(raw) > 400
-                if more and number < high:
-                    if number + 1 in offsets:
-                        f.seek(offsets[number + 1])
-                    else:
-                        while True:
-                            tail = f.readline(64 * 1024)
-                            if not tail or tail.endswith(b"\n"):
-                                break
-            _check(os.fstat(f.fileno()), row, before)
+        budget = 11000 - _cost(file) - _cost(NOTE) - 180
+        rows = read_rows(self, row, before, [(low, high)])
         _check(_path_stat(p, self.root), row, before)
         if _capture is not None:
             _capture.update(rows)
@@ -579,6 +537,9 @@ class Reader:
             }[tool](**kwargs)
         from freshness import evidence
 
+        if tool == "snippet":
+            for source in result.get("sources", ()):
+                definition_paths[source["file"]] = None
         if tool in ("snippet", "debug_start"):
             from cycles import hint
             from faults import hint as fault_hint
@@ -616,6 +577,8 @@ class Reader:
                             definition_paths[candidate["file"]] = None
             result["freshness"] = evidence(self, tool, kwargs, result, definition_paths)
         if result["freshness"]["status"] == "stale":
+            if tool == "snippet" and "windows" in kwargs:
+                raise ValueError("File changed since indexing. Refresh the index.")
             result.pop("width_hint", None)
             result.pop("final_checks", None)
             result.pop("cycle_hint", None)

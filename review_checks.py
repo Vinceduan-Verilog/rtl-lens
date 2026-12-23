@@ -1,6 +1,7 @@
 """Integrate bounded plan, timing and revision checks into both review paths."""
 
 import assertion_edge
+import assertion_compile
 import assertion_preflight
 import field_ownership
 import revision_integrity
@@ -10,6 +11,7 @@ from table_review import _unsigned
 
 
 ENGINES = {
+    "compilation": assertion_compile,
     "assertion_preflight": assertion_preflight,
     "field_ownership": field_ownership,
     "revision_integrity": revision_integrity,
@@ -83,8 +85,11 @@ def incomplete(out):
 
 def tips(out, soft=True):
     for key, engine in ENGINES.items():
+        if key == "assertion_preflight" and assertion_compile.hint(out.get("compilation", {})):
+            continue  # Keep the separate preflight report. Lead with the real compiler error.
         section = out.get(key)
-        if section and (soft or section.get("conflicts") or section.get("missing")):
+        if section and (soft or section.get("conflicts") or section.get("missing")
+                        or key == "compilation" and section.get("status") == "failed"):
             text = engine.hint(section)
             if text:
                 yield text

@@ -26,7 +26,7 @@ def _review_module(name, args):
 
 def _batches(name, args):
     """Split only independent items. Never infer a missing primary line or coerce a type."""
-    if name == "snippet":
+    if name == "snippet" and "windows" not in args:
         also = args.get("also")
         context = args.get("context", 3)
         if "line" not in args or not isinstance(also, list) or not also or type(context) is not int:

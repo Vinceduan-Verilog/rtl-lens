@@ -1,5 +1,6 @@
 """Resolve only the explicitly selected module in a bounded, indexed RTL source."""
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -20,7 +21,11 @@ def _source(reader, name, args):
     ).fetchall()
     if len(rows) != 1:
         return {"reason": "Need a unique indexed module definition."}
-    row = rows[0]
+    return read_indexed(reader, rows[0])
+
+
+def read_indexed(reader, row):
+    """Verify file identity, length and the indexed digest where available."""
     path = Path(row["path"])
     if path.anchor or ".." in path.parts or row["size"] > assertion_declarations.MAX_SOURCE:
         return {"reason": "Need an indexed source file within 256 KiB."}
@@ -32,7 +37,7 @@ def _source(reader, name, args):
         raw = stream.read(row["size"] + 1)
         _check(os.fstat(stream.fileno()), row, before)
     _check(_path_stat(source, reader.root), row, before)
-    if len(raw) != row["size"]:
+    if len(raw) != row["size"] or (row["digest"] and hashlib.sha256(raw).hexdigest() != row["digest"]):
         raise ValueError("Stale source.")
     return {"file": row["path"], "text": raw.decode("utf-8-sig")}
 

@@ -28,18 +28,24 @@ _HEADER = re.compile(rf"(ms|us|ns|ps|fs)=({evidence._NUMBER}) ([A-Za-z_]\w{{0,62
 
 
 def validate(args):
-    if not args.keys() & {"lines", "compact", "timeline"}:
+    if not args.keys() & {"lines", "compact", "timeline", "beats", "before_line"}:
         return
+    if "beats" in args and (args["beats"] is not True or args.keys() & {"timeline", "compact"}):
+        raise ValueError("Use beats=true instead of timeline or compact.")
+    if "before_line" in args and (args.get("beats") is not True
+                                  or type(args["before_line"]) is not int
+                                  or not 1 <= args["before_line"] < 2**53):
+        raise ValueError("Use a positive physical before_line with beats=true.")
     if "lines" in args:
         numbers = args["lines"]
         if (not isinstance(numbers, list) or not 1 <= len(numbers) <= _LINES
                 or any(type(n) is not int or not 1 <= n < 2**53 for n in numbers)
                 or len(set(numbers)) != len(numbers)):
             raise ValueError("Use 1..48 distinct positive physical lines.")
-        if set(args) - {"lines", "compact", "timeline", "tail"}:
+        if set(args) - {"lines", "compact", "timeline", "beats", "tail"}:
             raise ValueError("Use trace_events(lines=[...]) without time, terms or position filters.")
     if "from_line" in args or args.get("tail") is False:
-        raise ValueError("Use compact or lines on the tail only, without from_line.")
+        raise ValueError("Use these views on the tail only, without from_line.")
     if "timeline" in args and args["timeline"] is not True:
         raise ValueError("Use timeline=true or omit timeline for the regular view.")
     if "compact" in args and args["compact"] is not True:
@@ -152,13 +158,17 @@ def query(capture, args, maximum):
     """Inspect one tail window without changing capture cursors or fabricating line IDs."""
     validate(args)
     if not capture_review.eligible(capture):
-        raise ValueError("Use compact, timeline or lines only on unmapped text logs. Use the regular view here.")
+        raise ValueError("Use compact, timeline, beats or lines only on unmapped text logs.")
     wanted = set(args.get("lines", ()))
     byte_tail = capture.summary()["bytes"] > evidence._MAX_BYTES
-    if byte_tail and wanted and capture.fresh():
+    if byte_tail and (wanted or args.get("beats")) and capture.fresh():
         # Reject without parsing up to 120k records. If stale, let the normal
         # query return its stale status so that the service clears old cursors.
         raise ValueError(_NO_LINES)
+    if args.get("beats"):
+        import event_beats_page
+
+        return event_beats_page.query(capture, args, maximum, _split)
     timeline = args.get("timeline", False)
     compact = timeline or args.get("compact", False)
     selected = deque(maxlen=args.get("limit", _TIMELINE_ROWS if timeline else _ROWS))
@@ -231,11 +241,13 @@ def query(capture, args, maximum):
         # a filter, a skipped sample, an incomplete edge or a partial window.
         if (timeline and set(args) <= {"timeline", "tail"} and not byte_tail
                 and not best["partial"] and not best["truncated"] and entries
-                and room - used >= 200 and not best.get("confidence", {}).get("unterminated")
-                and all(item for _, item in entries)):
+                and room - used >= 200 and not best.get("confidence", {}).get("unterminated")):
             import event_landmarks
 
-            leads = event_landmarks.locate([row for row, _ in entries])
+            capacity = room - used - len(',"landmarks":')
+            invalid = {row["line"]: "raw" for row, item in entries if not item}
+            leads = event_landmarks.locate([row for row, _ in entries], capacity=capacity,
+                                           invalid=invalid)
             if leads and used + _size({"landmarks": leads}) <= room:
                 best["landmarks"] = leads
         return best

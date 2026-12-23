@@ -1,6 +1,7 @@
 """Candidate-only structural checks, shared by live review and the Stop hook."""
 
 import unittest
+from unittest.mock import patch
 
 import answer_audit
 import assertion_preflight as preflight
@@ -127,7 +128,10 @@ class Preflight(unittest.TestCase):
         self.assertFalse(preflight.review(fenced(module("x;" * 2048 + _DIRECT))))
         self.assertFalse(preflight.hint(dict(issues=[dict(line="SENTINEL", kind="generate_end")])))
 
-    def test_mcp_and_stop_keep_advisory_separate(self):
+    @patch("assertion_compile.review", return_value={"status": "unavailable"})
+    def test_mcp_and_stop_keep_advisory_separate(self, _compiler):
+        # A structural suspicion alone must stay advisory when the optional
+        # compiler is unavailable. See test_compile_review45 for the real diagnostic.
         draft = fenced(module(_DIRECT + "\n" + _GEN))
         for brief in (False, True):
             out = test_submission31.Submission().ask(draft=draft, brief=brief)

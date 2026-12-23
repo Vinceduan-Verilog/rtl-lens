@@ -8,9 +8,13 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
-## 0.44.1 development branch
+## Version 0.45.0
 
-Use [v0.44.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.44.0) to reproduce the release. This branch adds high-fanout pruning, truncation warnings, caller ranking, advisory checks of clock and generate structure, and precise log-time hints. Refresh an old index to detect long connections. Rebuild selected full sources in a separate database to benefit from fanout summaries. [Reproduce the fanout check](VALIDATION.md#fanout-check).
+Pair the [Skill](skills/rtl-lens/SKILL.md) with the matching server. Request `debug_start(excerpts=true, symptom=...)`, then read up to eight known locations across files with `snippet(windows=[...], file=..., line=...)`. For plain text captures, `trace_events(timeline=true)` adds a sampled transfer table if space permits. Use `beats=true` separately for a narrower view. Pre-edge gates are evaluated independently. A post-edge value alone cannot establish a transfer.
+
+The optional pyslang 11 frontend compiles proposed SVA in an indexed module. Run `python3 -I -B dev/bench_evidence.py --require-compiler` to exercise both a valid and an invalid property. Compilation does not simulate the design. Short-budget reviews retain decisive conflicts and avoid some rewrites for secondary leads. [Examples and limits](GUIDE.md#evidence-045) · [Validation](VALIDATION.md#evidence-check)
+
+Includes the 0.44.1 high-fanout optimization, truncation warnings, caller ranking, clock and generate checks, and log-time hints. Refresh an old index to detect long connections. Rebuild selected full sources in a separate database to benefit from fanout summaries. [Reproduce the fanout check](VALIDATION.md#fanout-check).
 
 ## Version 0.44.0
 

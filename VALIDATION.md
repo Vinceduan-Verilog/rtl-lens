@@ -1,11 +1,25 @@
-# EdgeWeave 0.44.1 开发分支测试与复现
+# EdgeWeave 0.45.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
 
-<a id="fanout-check"></a>
-## 独立分支的大扇出复现
+<a id="evidence-check"></a>
+## 0.45.0 跨文件证据、逐拍表和静态编译
 
-从本分支仓库根目录运行。程序在临时目录生成两份 RTL，通过真实 stdio MCP 先建 units，再将叶模块和顶层升到 full。第一轮跟踪输出经过最后一个实例回到共享输入。第二轮把共享线改成由最后一个实例单独驱动，只改一个文件。两轮均验证三步路径、返回值和新鲜度。输出中计时含协议往返，建库、刷新和查询分开列出。
+从仓库根目录运行。脚本用临时库和真实 stdio 客户端。默认不要求额外安装。需要验证编译器时加第二条的参数。
+
+```bash
+python3 -I -B -X utf8 dev/bench_evidence.py
+python3 -I -B -X utf8 dev/bench_evidence.py --require-compiler --samples 5
+```
+
+- 两个示例文件共五处源码，分别读取五次，再合为一次。预热一组后交替顺序，报告每组协议往返总耗时的中位数。按文件和行号与磁盘原文逐项比对，缺行或截断即失败。本地 Windows、Python 3.12 的一次五组样本为 20.878 ms 和 5.560 ms。仅反映该样例的热查询，不包含建库和模型生成。
+- 三行合成记录覆盖 AW 等待而 W 已握手、AW 握手而 W 无请求、同刻沿后更新。任何接口误判均失败。单独表和时间线摘选的原始行核对、同刻隐藏冲突、边界与分页见 `tests/test_beats45.py`。多文件预算、重叠和源文件变更见 `tests/test_source_windows45.py`。
+- 通过 `transaction_chain` 真实绑定 byte_stage。合法断言应通过，改用未声明信号应失败。未安装可选前端时普通检查会列出 unavailable。CI 另要求实际安装并运行编译器，检查脚本也以 `--require-compiler` 运行。`tests/test_assertion_compile45.py`、`tests/test_compile_review45.py` 包含超时、语法、目标冲突、条件生成和依赖变化。静态通过不能证明故障可检出。复核软预算与强冲突分别见 `tests/test_review_cost45.py`。
+
+<a id="fanout-check"></a>
+## 0.44.1 合入的大扇出复现
+
+从仓库根目录运行。程序在临时目录生成两份 RTL，通过真实 stdio MCP 先建 units，再将叶模块和顶层升到 full。第一轮跟踪输出经过最后一个实例回到共享输入。第二轮把共享线改成由最后一个实例单独驱动，只改一个文件。两轮均验证三步路径、返回值和新鲜度。输出中计时含协议往返，建库、刷新和查询分开列出。
 
 ```bash
 python3 -I -B -X utf8 dev/bench_fanout.py --instances 4096 --samples 5

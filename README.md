@@ -8,9 +8,13 @@ EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
-## 0.44.1 开发分支
+## 0.45.0 少翻文件，逐沿核对，再编译断言
 
-此分支尚未发版。需要复现正式包时请使用 [v0.44.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.44.0)。这里新增了大扇出查询优化、端口和表达式截断提示、检查任务调用点排序、时钟与生成块预检，以及日志时刻核对。见[适用条件和旧库升级](GUIDE.md#after-044)与[大扇出复现](VALIDATION.md#fanout-check)。
+先给 `debug_start` 原始症状并带上 `excerpts=true`。已知坐标时，`snippet` 一次可合查八处跨文件代码。文本日志的 `trace_events(timeline=true)` 会在有余量时附逐拍表，也可单独按区间或行号取表。每行保留采样相位和独立接口门控，待核证据有单独标记。
+
+[验证 Skill](skills/rtl-lens/SKILL.md) 和 MCP 请配套升级。核心仍只需 Python 标准库。可选 `pyslang` 11 能在已索引模块内静态编译答卷的 SVA。编译、健康仿真与故障首报分别判定。短时复核保留实质矛盾，减少只为补充候选线索而重写长稿的请求。[上手示例与边界](GUIDE.md#evidence-045) · [本地实测入口](VALIDATION.md#evidence-check)
+
+合入 0.44.1 的大扇出查询优化、截断提示、检查任务调用点排序、时钟与生成块预检和日志时刻核对。[旧库升级](GUIDE.md#after-044) · [大扇出复现](VALIDATION.md#fanout-check)
 
 ## 0.44.0 从等待中的状态变化追到实际比较
 

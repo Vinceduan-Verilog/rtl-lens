@@ -9,6 +9,7 @@ import answer_consistency
 import assertion_syntax
 import assertion_timing
 import assertion_wires
+import compile_review
 import draft_bits
 import draft_numbers
 import review_edits
@@ -55,6 +56,9 @@ def check(args, out, samples, rows, unit, *, project=None):
     candidate = _candidate(draft)
     text = explicit or candidate
     prepared = assertion_context.prepare(project, args) if text else None
+    compilation = compile_review.check(args, project, prepared)
+    if compilation:
+        out["compilation"] = compilation
     candidates, wires = assertion_candidates.review_with_wires(
         draft, args, project=project, samples=samples, prepared=prepared,
     )
@@ -128,6 +132,9 @@ def check(args, out, samples, rows, unit, *, project=None):
 def summarize(args, out):
     """Keep actionable caveats even when optional evidence details are reduced."""
     issues = list(review_checks.tips(out))
+    compiler = out.get("compilation", {})
+    if compiler and compiler.get("status") in ("inconclusive", "unavailable"):
+        issues.insert(0, "Compilation unconfirmed. Check module binding, dependencies and compiler availability.")
     if out.get("cdc_identity"):
         issues.append("Check cdc_identity against the write, stalled reads, acceptance and post state. "
                       "Compare the pointer and the entire payload, including detail.")
@@ -227,6 +234,8 @@ def summarize(args, out):
         conflicts.append("values")
     if sem.get("status") == "counterexample":
         conflicts.append("semantics")
+    if compiler.get("status") == "failed":
+        conflicts.append("compilation")
     if candidates.get("conflicts"):
         conflicts.append("candidates")
     if out.get("cdc_edges", {}).get("conflicts"):
@@ -451,6 +460,8 @@ def feedback(result, *, remaining=None):
     risk = _effect_hint(result)
     conflict = _conflict_hint(result) if result.get("conflicts") else ""
     parts = [tip for tip in (risk, conflict) if tip]
+    if result.get("compilation", {}).get("status") == "failed":
+        parts.append("修正静态编译错误，核实采样时钟与信号作用域。")
     local = "".join(_local_hints(result))
     uncertain = result.get("window", {}).get("limited") or result.get("unclosed_fence")
     visibility = _visibility(result)
@@ -476,6 +487,17 @@ def feedback(result, *, remaining=None):
         budget = "查询预算已用完。只复用已有证据，不再调用工具。"
     else:
         budget = SPARE_CALL
+    if result.get("_compact_turn"):
+        # Prioritize concrete corrections over generic checks. Keep complete
+        # coordinates, including the original checker, and never quote source.
+        refs = _locations(result.get("checker_anchors", {}).get("lines", []))
+        retain = ("保留答卷 " + refs + " 的已核实检查器。" if refs else "")
+        if anchors:
+            retain += "保留日志 " + anchors + " 有据的值。"
+        if not uncertain and not review_focus.conflict_times(result):
+            retain += review_focus.time_hint(result)
+        return ("只改下列疑点，保留原门控、时刻、断言和复测中已核实的内容，交一份完整短答。"
+                + "".join(dict.fromkeys(parts[:4] + focus)) + local + retain + budget + "缺证据标未知。")
     return (review_edits.prompt(result) + "".join(parts[:4]) + "".join(focus)
             + local + _protection(result) + retain + budget + "缺证据处标为未知。")
 
