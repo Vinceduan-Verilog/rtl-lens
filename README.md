@@ -1,6 +1,6 @@
 # EdgeWeave · 沿迹
 
-> 此开发分支用 0.43.1 标识尚未发布的 MCP 参数和证据复核修复。正式发布和对照测试使用 [v0.43.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.43.0)。
+> 此开发分支用 0.43.1 标识尚未发布的数组条件更新检查、MCP 参数和证据复核修复。正式发布和对照测试使用 [v0.43.0](https://github.com/Vinceduan-Verilog/rtl-lens/tree/v0.43.0)。
 
 **在 Claude Code 里读大型 Verilog / SystemVerilog 工程，沿实例追信号，查看 UVM 连接。**
 

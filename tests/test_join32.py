@@ -73,11 +73,20 @@ class Joined(unittest.TestCase):
         self.assertIn("bits", out["submission"]["conflicts"])
         self.assertEqual(self.ask(fields=[dict(claim, expected=6)])["bits"]["matched"], 1)
 
-    def test_unsupported_property_still_checks_monitor_clock(self):
+    def test_parenthesized_conditional_checks_monitor_clock(self):
         raw = _SAMPLE + _SAMPLE.replace("ns=1", "ns=11")
         out = self.ask(raw, assertion=dict(line=1, operator="|=>", period=20,
                                           property_text="valid |=> (x ? y : z)"))
         self.assertEqual(out["assertion"]["period_check"]["status"], "conflict")
+        self.assertNotIn("evaluation_time", out["assertion"])
+
+    def test_unsupported_property_still_checks_monitor_clock(self):
+        raw = _SAMPLE + _SAMPLE.replace("ns=1", "ns=11")
+        out = self.ask(raw, assertion=dict(line=1, operator="|=>", period=20,
+                                          property_text="valid |=> fn(y)"))
+        check = out["assertion"]["period_check"]
+        self.assertEqual(check["status"], "conflict")
+        self.assertEqual(check["scope"], "Monitor clock only. SVA clock unverified.")
         self.assertNotIn("evaluation_time", out["assertion"])
 
     def replay(self, item):

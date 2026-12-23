@@ -42,7 +42,7 @@ _CMP = {
     "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
 }
 _ARITH = {"+": operator.add, "-": operator.sub, "^": operator.xor}
-_CONTEXTUAL = set(_ARITH) | {"neg"}
+_CONTEXTUAL = set(_ARITH) | {"neg", "?:"}
 _MIXED = (
     "An unsigned operand can zero-extend a narrower signed operand. "
     "Sign-extend to the full width before mixing, then test a negative value."
@@ -253,6 +253,20 @@ class _Replay:
             self._cache[key] = self._compute(node, at, context)
         return self._cache[key]
 
+    def choice(self, node, at, context):
+        """The selector is self-determined. Both arms contribute to the result type."""
+        test = self.word(node[1], at).bits
+        arms = [self.word(expr, at) for expr in node[2:]]
+        shape = context or _join(*arms)
+        if (test is None or shape.width is None or shape.signed is None
+                or any(w.width is None or w.signed is None or w.bits is None for w in arms)):
+            return shape._replace(bits=None)
+        expr = node[2] if test else node[3]
+        value = self.word(expr, at, shape if expr[0] in _CONTEXTUAL else None)
+        _context_sign((value,), shape, "?:", self.notes)
+        number = value.number(shape.signed)
+        return shape._replace(bits=None if number is None else number % (1 << shape.width))
+
     def _compute(self, node, at, context):
         op = node[0]
         if op == "name":
@@ -263,6 +277,8 @@ class _Replay:
             return self.select(node, at)
         if op == "concat":
             return self.concat(node, at)
+        if op == "?:":
+            return self.choice(node, at, context)
         if op == "cast":
             width = _checked(node[1])
             x = self.word(node[2], at)
@@ -384,13 +400,36 @@ def _selector(node, at, phases):
                  for part in node)
 
 
+def _index_reads(replay, trigger, op, check):
+    """A choice can itself act as a selector between elements of the same array."""
+    choices = {}
+
+    def pick(node, at):
+        flag = replay.word(node[1], at).bits
+        if flag is None:
+            return None
+        arm = node[2] if flag else node[3]
+        if arm[0] in ("bit", "slice"):
+            name, indices, part = assertion_syntax.selection(arm)
+            if indices:
+                key = (node, name, len(indices), part)
+                choices.setdefault(key, {})[at] = indices
+        return arm
+
+    for at, name, indices, _ in assertion_syntax.accesses(None, trigger, op, check, select=pick):
+        if indices:
+            yield at, name, indices, None
+    for (node, name, _, _), reads in choices.items():
+        if len(reads) > 1:
+            for at, indices in reads.items():
+                yield at, name, indices, node
+
+
 def _index_check(replay, trigger, op, check):
     """Check repeated selectors, independently of whether their data compare equal."""
     groups = {}
     result = None
-    for at, name, indices, _ in assertion_syntax.accesses(None, trigger, op, check):
-        if not indices:
-            continue
+    for at, name, indices, choice in _index_reads(replay, trigger, op, check):
         expressions, phases, values = [], [], []
         for expr in indices:
             word = replay.word(expr, at)
@@ -398,6 +437,10 @@ def _index_check(replay, trigger, op, check):
             # $past(buf[i]) reads old data with the old selector. buf[$past(i)]
             # reads new data with the same old selector. Neither advances i.
             expressions.append(_selector(expr, at, phases))
+        if choice:
+            # Compare the actual subscripts, including literal indices. Do
+            # not retype them as two branches of a common arithmetic value.
+            expressions, phases = [choice], [at]
         if not phases:
             continue
         group = groups.setdefault((name, tuple(expressions)), {})

@@ -71,10 +71,14 @@ class _Parser:
         text = expression(text)
         if not text.isascii():
             raise ValueError
+        # An adjacent '?' can be a four-state digit in a based literal.
+        if "?" in text and re.search(r"'[sS]?[bBoOdDhH][0-9a-fA-F_]+\?", text):
+            raise ValueError
         self.tokens = [t for t in _TOKEN.findall(text) if not t.isspace()]
         if len(self.tokens) > 192:
             raise ValueError
         self.pos = 0
+        self.choices = False
 
     def peek(self):
         return self.tokens[self.pos] if self.pos < len(self.tokens) else ""
@@ -111,6 +115,12 @@ class _Parser:
     def group(self, depth):
         self.need("(")
         expr = self.expression(depth + 1)
+        # Only a parenthesized, two-arm value in the consequent. Keep
+        # diagnostics, trigger, reset and independent wire parsing strict.
+        if self.choices and self.accept("?"):
+            yes = self.expression(depth + 1)
+            self.need(":")
+            expr = ("?:", expr, yes, self.expression(depth + 1))
         self.need(")")
         return expr
 
@@ -182,7 +192,7 @@ def selection(node):
     return node[1], tuple(reversed(indices)), part
 
 
-def accesses(disable, gate, op, result):
+def accesses(disable, gate, op, result, *, select=None):
     """Dependencies on past, pre and next edges (0, 1, 2), subscripts first."""
     target = 1 if op == "|->" else 2
     seen = set()
@@ -204,6 +214,13 @@ def accesses(disable, gate, op, result):
             yield from walk(node[1], at - 1)
             if node[0] == "$stable":
                 yield from walk(node[1], at)
+        elif node[0] == "?:" and select is not None:
+            # Size both arms during input completion. Only the active arm
+            # can establish a change of array element on a concrete trace.
+            yield from walk(node[1], at)
+            arm = select(node, at)
+            if arm is not None:
+                yield from walk(arm, at)
         else:
             for child in node[1:]:
                 if isinstance(child, tuple):
@@ -248,6 +265,7 @@ def parse(text):
     op = p.pop()
     if op not in ("|->", "|=>"):
         raise ValueError
+    p.choices = True
     check = p.expression()
     for _ in range(depth):
         p.need(")")
