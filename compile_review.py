@@ -86,6 +86,9 @@ def _labels(text):
 
 
 def _uncertain(report, reason):
+    report.pop("binding_scope_only", None)
+    report.pop("binding_scope_analyzed", None)
+    report.pop("binding_scope_warnings", None)
     report.update(status="inconclusive", reason=reason, diagnostics=[])
 
 

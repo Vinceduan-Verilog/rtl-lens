@@ -135,7 +135,10 @@ def summarize(args, out):
     compiler = out.get("compilation", {})
     if compiler and compiler.get("status") in ("inconclusive", "unavailable"):
         issues.insert(0, "Compilation unconfirmed. Check module binding, dependencies and compiler availability.")
-    if out.get("cdc_identity"):
+    if out.get("cdc_identity", {}).get("routes"):
+        issues.append("Inspect each cdc_identity.routes entry separately. Separate visible "
+                      "blocked samples from acceptance. Verify which read and state change belong to this job.")
+    elif out.get("cdc_identity"):
         issues.append("Check cdc_identity against the write, stalled reads, acceptance and post state. "
                       "Compare the pointer and the entire payload, including detail.")
     if (out.get("early_state", {}).get("missing_lines")
@@ -417,6 +420,11 @@ def _assertion_hints(result, *, soft=False):
     """Repeat only trusted diagnostics and validated draft line numbers."""
     live = [item for item in result.get("candidates", {}).get("items", [])
             if not item.get("excluded")]
+    if soft:
+        refs = _locations(item.get("line") for item in live if item.get("live_delta_gate") is True)
+        if refs:
+            yield (f"答卷 {refs} 的 |=> 后件用下一沿的相反门控计算本次增减。"
+                   "试相邻两沿接纳不同事务，核对增量是否应使用 $past(整个门控)。此项只提示风险。")
     for scenario, message in (
         ("negative_offset", "有负偏移候选反例。先核负值是否合法。将偏移单独符号扩展到目标宽度，再与基址运算。"),
         ("carry", "有进位候选反例。先核是否允许回绕，对照运算上下文和截断点，先扩宽再运算。"),
@@ -460,8 +468,10 @@ def feedback(result, *, remaining=None):
     risk = _effect_hint(result)
     conflict = _conflict_hint(result) if result.get("conflicts") else ""
     parts = [tip for tip in (risk, conflict) if tip]
-    if result.get("compilation", {}).get("status") == "failed":
-        parts.append("修正静态编译错误，核实采样时钟与信号作用域。")
+    compiler = result.get("compilation", {})
+    if compiler.get("status") == "failed":
+        precise = review_checks.ENGINES["compilation"].hint(compiler)
+        parts.append(precise or "修正静态编译错误，核实采样时钟与信号作用域。")
     local = "".join(_local_hints(result))
     uncertain = result.get("window", {}).get("limited") or result.get("unclosed_fence")
     visibility = _visibility(result)
@@ -471,7 +481,7 @@ def feedback(result, *, remaining=None):
             parts.append(visibility)
     if not uncertain and remaining != 0:
         parts.extend(_gaps(result))
-    focus = list(review_checks.tips(result, soft=not uncertain))
+    focus = [tip for tip in review_checks.tips(result, soft=not uncertain) if tip not in parts]
     focus.extend(review_focus.guidance(result, soft=not uncertain))
     if not parts and not local:
         if not (focus and not uncertain and remaining != 0 and review_focus.earlier_gap(result)):

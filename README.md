@@ -8,6 +8,12 @@ EdgeWeave 是一个本地 MCP 服务器。它把模块、例化、赋值和 UVM 
 
 **Python 3.8+ · 仅用标准库 · stdio 通信 · 无需 GPU、向量数据库或仿真器**
 
+## 开发分支的复核修正
+
+仅本分支提供以下补充，v0.45.0 离线包保持原样。合查使用 `snippet(..., windows=[...], cap_context=true)` 可把 25–512 行的上下文裁到每侧 24 行。默认严格校验。核对 `context_adjustments` 和截断状态。逐拍表里的 `same_time_lines` 只指向同一采样时刻的独立记录。`cdc_identity.routes` 分列多条候选路径，仍需按实例与载荷逐条确认。
+
+对 `|=>` 的跨拍增量，`live_delta_gate` 提醒核对条件所用的时刻。用两笔身份不同的相邻事务验证。建议在断言围栏首行用 `// generate: rows[i].cols[j]` 指明循环。编译器在已有的唯一匹配位置重试一次，保留模块末尾的原始失败。仅当所有断言都静态通过且没有警告时标记 `binding_scope_only`。若有 `binding_scope_warnings`，请继续核查位宽和符号。
+
 ## 0.45.0 少翻文件，逐沿核对，再编译断言
 
 先给 `debug_start` 原始症状并带上 `excerpts=true`。已知坐标时，`snippet` 一次可合查八处跨文件代码。文本日志的 `trace_events(timeline=true)` 会在有余量时附逐拍表，也可单独按区间或行号取表。每行保留采样相位和独立接口门控，待核证据有单独标记。

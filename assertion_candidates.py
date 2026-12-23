@@ -202,6 +202,41 @@ def _key(text):
     return _CLOCK.findall(text), assertion_syntax.parse(text)
 
 
+def _gate_terms(node):
+    """Only current single-bit tests joined with &&. Ignore OR and history."""
+    if node[0] == "&&":
+        yield from _gate_terms(node[1])
+        yield from _gate_terms(node[2])
+        return
+    negative = node[0] == "not"
+    term = node[1] if negative else node
+    if term[0] == "name" or (term[0] == "bit" and term[1][0] == term[2][0] == "name"):
+        yield term, negative
+
+
+def _next_delta(parsed):
+    """Spot a live condition on the *next* event in a predicted register delta.
+
+    This is a back-to-back stimulus suggestion, never proof the guard can
+    change or that the design should have sampled it on the previous edge.
+    """
+    _, gate, op, check = parsed
+    if op != "|=>" or check[0] not in ("==", "==="):
+        return False
+    state, update = check[1:]
+    if update[0] == "name":
+        state, update = update, state
+    if state[0] != "name" or update[0] not in ("+", "-"):
+        return False
+    base, delta = update[1:]
+    if update[0] == "+" and base[0] == "?:":
+        base, delta = delta, base
+    if base != ("$past", state) or delta[0] != "?:" or delta[2] == delta[3]:
+        return False
+    original = set(_gate_terms(gate))
+    return any((key, not sign) in original for key, sign in _gate_terms(delta[1]))
+
+
 def _inspect(line, text, reason, args, reference, samples, prepared, wire=None):
     item = dict(line=line, status="unknown", healthy="unknown")
     if reason == _NEGATIVE:
@@ -221,6 +256,8 @@ def _inspect(line, text, reason, args, reference, samples, prepared, wire=None):
         item["reason"] = reason
         return item
     item["operator"] = parsed[2]
+    if _next_delta(parsed):
+        item["live_delta_gate"] = True
     if args.get("assertion", {}).get("property_text"):
         item["binding"] = "unverified" if reference[0] is None else (
             "same_expression" if (clock, parsed) == reference else "different_text"

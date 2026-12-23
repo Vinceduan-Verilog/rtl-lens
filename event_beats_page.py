@@ -9,9 +9,9 @@ import reset_barrier
 import reverse_transaction as rev
 
 _MAX_ROWS = 512
-_SCOPE = ("Untrusted observations, physical order. " + event_beats.SCOPE
-          + " check:* requires the original. Use trace_events(lines=[...]) alone. "
-          "Follow next_call for earlier matches within the same bounded tail.")
+_SCOPE = ("Untrusted excerpts in physical order. " + event_beats.SCOPE
+          + " Verify RTL and ownership. For check:* use trace_events(lines=[...]) alone. "
+          "Follow next_call for earlier matches in this bounded tail.")
 
 
 class _Window:
@@ -73,7 +73,7 @@ class _Window:
         self.matched += 1
         self.selected.append((row, self.peers if tick is not None else []))
 
-    def render(self, page, split):
+    def render(self, page, split, coordinates):
         confidence = page.get("confidence", {}).get("unterminated", {})
         last = confidence.get("possible_time")
         provisional = Decimal(last) if last else None
@@ -102,7 +102,8 @@ class _Window:
                         invalid[line] = "tail_boundary"
                     elif not split(peer, page["time_unit"]):
                         invalid[line] = "raw"
-                group = event_beats.project(peers, {}, invalid, visible=visible)
+                group = event_beats.project(peers, {}, invalid, visible=visible,
+                                            coordinates=coordinates)
                 projected = {line: text for line, _, text in group}
             result.append((n, projected[n]))
         return result
@@ -161,6 +162,11 @@ def query(capture, args, maximum, split):
     page = capture.query(tail=True, limit=1, visit=selection.visit)
     if page["status"] == "stale":
         return page
-    rows = selection.render(page, split)
+    coordinates = {}
+    rows = selection.render(page, split, coordinates)
     selection.annotate(page, [line for line, _ in rows])
-    return _packet(page, args, rows, maximum - 128)
+    room = maximum - 128
+    packet = _packet(page, args, rows, room)
+    start = len(rows) - packet["returned"]
+    event_beats.attach_times(packet, coordinates, (n for n, _ in rows[start:]), room)
+    return packet

@@ -196,7 +196,7 @@ def guidance(result, *, soft=True):
     if not soft or result.get("window", {}).get("limited") or result.get("unclosed_fence"):
         return [s for s in parts if s]
     identity = result.get("cdc_identity", {})
-    if identity.get("status") == "candidate":
+    if identity.get("status") == "candidate" or identity.get("routes"):
         parts.append(cdc_identity.hint(identity))
     start = result.get("early_state", {})
     if start:

@@ -8,6 +8,12 @@ EdgeWeave is a local Model Context Protocol (MCP) server. It reads source files 
 
 Python 3.8+ with `sqlite3` and SQLite 3.8.2+ is sufficient for the server and tests. No pip install, GPU, embeddings, network listener, or simulator is required.
 
+## Follow-up branch
+
+These changes are separate from the v0.45.0 archive. With `snippet(windows=[...], cap_context=true, ...)`, contexts from 25 to 512 lines are limited to 24 per side. Check `context_adjustments` and truncation. Strict validation is the default. The beat table links independent samples via `same_time_lines`. Verify each `cdc_identity.routes` entry separately.
+
+Check `live_delta_gate` against back-to-back legal transactions with different owners. To specify a loop scope, start the assertion fence with `// generate: rows[i].cols[j]`. One optional retry uses a unique existing scope. The original module-end failure stays visible. Only complete warning-free static analysis can set `binding_scope_only`. Review any `binding_scope_warnings` separately.
+
 ## Version 0.45.0
 
 Pair the [Skill](skills/rtl-lens/SKILL.md) with the matching server. Request `debug_start(excerpts=true, symptom=...)`, then read up to eight known locations across files with `snippet(windows=[...], file=..., line=...)`. For plain text captures, `trace_events(timeline=true)` adds a sampled transfer table if space permits. Use `beats=true` separately for a narrower view. Pre-edge gates are evaluated independently. A post-edge value alone cannot establish a transfer.
