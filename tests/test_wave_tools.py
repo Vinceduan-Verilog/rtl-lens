@@ -119,6 +119,27 @@ class WaveMCP(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "--fsdb"):
             protocol.attach(self.reader, self.file)
 
+    def test_lean_with_log_plans_before_requesting_an_fsdb_window(self):
+        self.args.tool_profile = "lean"
+        self.args.capture = self.root / "lean.log"
+        self.args.capture.write_text("ns=10 RESULT error=1\n", encoding="ascii")
+        protocol.attach_options(self.reader, self.args)
+        tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
+        self.assertEqual(tools & set(protocol.WAVE), set(protocol.WAVE))
+        self.assertEqual(tools & set(protocol.OBSERVATION), {"trace_events"})
+        self.assertTrue(self.ask("trace_events")["rows"])
+        lead = self.ask("signal", ROOT)["waveform"]["next_call"]
+        self.assertEqual(lead["name"], "wave_plan")
+        plan = self.ask(lead["name"], dict(TARGET, **lead["arguments"]))
+        self.run_helper.assert_not_called()
+        read = plan["next_call"]
+        sample = self.ask(read["name"], dict(read["arguments"], select=["clk", "q"], clock="clk"))
+        self.assertEqual(sample["timeline"][0]["before"], {"clk": "0", "q": "0x00"})
+        self.assertEqual(
+            [call.args[1][1:] for call in self.run_helper.call_args_list],
+            [["info"], ["0", "30", "32", "tb.dut.clk", "tb.dut.q"]],
+        )
+
     def test_symptom_to_slot_plan_without_signal_or_capture_values(self):
         protocol.attach_options(self.reader, self.args)
         for symptom in (

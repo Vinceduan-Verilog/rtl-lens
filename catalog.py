@@ -35,6 +35,12 @@ SKIP = {
     "work.lib++",
 }
 SCHEMA = "7"
+# Restrict the index to the two capability probes. A general (lang, tier)
+# index can make SQLite sort every HDL path before returning the first page.
+_CAPABILITY_INDEX = (
+    "CREATE INDEX IF NOT EXISTS ix_src_capabilities ON src(lang,tier) "
+    "WHERE lang IN ('ruby','perl') OR tier IN ('units','map')"
+)
 _WIRE_GROUPS = (
     # Old schema-7 writers did not distinguish exactly 500 from truncated
     # actuals. Index only these exceptional sites, including existing rows.
@@ -910,6 +916,8 @@ class _IndexWork:
                     ("coverage", json.dumps(_coverage(src))),
                 ],
             )
+        # Build once after initial loading, outside per-file savepoints.
+        db.execute(_CAPABILITY_INDEX)
         db.execute(
             "INSERT OR REPLACE INTO meta VALUES('unresolved_instances',?)",
             (json.dumps(_unresolved_instances(db)),),

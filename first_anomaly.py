@@ -4,10 +4,9 @@ import re
 from collections import Counter, defaultdict
 from itertools import islice
 
-import chain_coverage
 import channel_review
 import reverse_transaction as rev
-import table_review as table
+from numeric_evidence import FIELD_NAME, UNSIGNED_WORD, unsigned_text
 from reset_barrier import affects
 from sample_check import _number
 from transaction_selfcheck import _POLARITY
@@ -22,7 +21,7 @@ SCHEMA = {
         "Earlier candidates outside start cannot prove a mismatch."
     ),
     "properties": {
-        "field": {"type": "string", "pattern": "^" + table._NAME + "$"},
+        "field": {"type": "string", "pattern": "^" + FIELD_NAME + "$"},
         "expected": {"type": ["integer", "string"], "minimum": 0, "maximum": _MAX_INTEGER,
                      "minLength": 1, "maxLength": 258, "description": "Unsigned decimal, 0x or 0b."},
         "start": {"type": "integer", "minimum": 1, "maximum": _MAX_INTEGER},
@@ -45,7 +44,7 @@ _DOUBT = re.compile(
     r"\b(?:not|never|if|example|assume|maybe|might|could)\b", re.I | re.ASCII,
 )
 _ASSIGN = re.compile(
-    rf"(?<![\w.$])({table._NAME})\s*[=:：为]\s*({table._WORD})"
+    rf"(?<![\w.$])({FIELD_NAME})\s*[=:：为]\s*({UNSIGNED_WORD})"
     r"(?![\w'…]|\.\d|\.\.|\s*[+*/^]|\s*-\s*\d)", re.I | re.ASCII,
 )
 _PHASE = re.compile(r"沿前|沿后|\b(?:pre|post)\b", re.I | re.ASCII)
@@ -76,11 +75,11 @@ def validate(spec, anchor=None):
         raise ValueError("Supply a physical anchor line with first.")
     if (not isinstance(spec, dict) or spec.keys() - SCHEMA["properties"].keys()
             or not isinstance(spec.get("field"), str)
-            or not re.fullmatch(table._NAME, spec["field"])):
+            or not re.fullmatch(FIELD_NAME, spec["field"])):
         raise ValueError("Supply first.field, first.expected and optional first.start.")
     value = spec.get("expected")
     if not ((type(value) is int and 0 <= value <= _MAX_INTEGER)
-            or (type(value) is str and len(value) <= 258 and table._unsigned(value) is not None)):
+            or (type(value) is str and len(value) <= 258 and unsigned_text(value) is not None)):
         raise ValueError("Use a known unsigned expected value. Quote wide values.")
     if "start" in spec and (not rev._line(spec["start"]) or spec["start"] > anchor):
         raise ValueError("Use an inclusive first.start line at or before anchor.")
@@ -92,6 +91,9 @@ def _claims(draft):
     """Bind one affirmative observation to one log citation, never a source range."""
     if not draft or len(draft) > 32768 or not _FIRST.search(draft):
         return
+    import chain_coverage
+    import table_review as table
+
     lines = [line if len(line) <= 4096 else "" for line in draft.splitlines()]
     text = "\n".join(lines)
     refs = defaultdict(set)
@@ -115,7 +117,7 @@ def _claims(draft):
         for label, cell in cells:
             if table._IGNORE.search(label):
                 continue
-            if label and table._unsigned(cell) is not None:
+            if label and unsigned_text(cell) is not None:
                 pairs.extend(table._values(label, cell, names[0] if len(names) == 1 else None, None))
             else:
                 for clause in re.split(r"[,，。;；]", cell):
@@ -124,7 +126,7 @@ def _claims(draft):
         counts = Counter(k for k, _ in pairs)
         fields = {}
         for k, token in pairs:
-            value = table._unsigned(token)
+            value = unsigned_text(token)
             # A repeated idle level, gate or ID is common even in unrelated transfers.
             if (value in (None, 0, 1) or counts[k] != 1 or k.lower() in _TIME | _TASK
                     or _IDENTITY.fullmatch(k) or _CONTROL.fullmatch(k)
@@ -137,7 +139,7 @@ def _claims(draft):
 
 
 def _number_of(value):
-    return table._unsigned(value) if isinstance(value, str) else _number(value)
+    return unsigned_text(value) if isinstance(value, str) else _number(value)
 
 
 def _identity(probe, field):

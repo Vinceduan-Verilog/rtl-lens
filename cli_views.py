@@ -141,7 +141,11 @@ def query(args):
         tools[name] = protocol.EXTRA[name]
     if args.tool not in tools:
         raise ValueError("Expected a read-only tool: " + ", ".join(tools))
-    options = _options(args.arguments, tools[args.tool]["inputSchema"]["properties"])
+    spec = tools[args.tool]
+    if args.tool == "transaction_chain":
+        # Key=value and JSON must accept the same set of standalone CLI inputs.
+        spec = protocol.tool_profile.chain_spec(spec, full=True)
+    options = _options(args.arguments, spec["inputSchema"]["properties"])
     reader = Reader(args.db)
     with closing(reader.db):
         protocol.attach_options(reader, args)
@@ -160,10 +164,12 @@ def query(args):
         _print(_json(result, compact=args.json))
 
 
-def _configs(client, db, root):
+def _configs(client, db, root, profile=None):
     command = os.path.abspath(sys.executable)
     script = str(Path(__file__).resolve().with_name("lens.py"))
     args = ["-I", "-B", script, "serve", "--db", str(db)]
+    if profile:
+        args.extend(["--profile", profile])
     if root:
         args.extend(["--root", str(root)])
     entry = {"command": command, "args": args}
@@ -245,7 +251,7 @@ def doctor(args):
         "errors": errors,
         "warnings": warnings,
     }
-    configs = _configs(args.client, db, root)
+    configs = _configs(args.client, db, root, getattr(args, "profile", None))
     if args.json:
         _print(_json(dict(report, configs=configs), compact=True))
     else:

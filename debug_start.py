@@ -527,7 +527,7 @@ def investigate(
             "SELECT 1 FROM src WHERE path=? AND lang='sv'", (file,)
         ).fetchone()
     ):
-        raise ValueError("Use the exact relative path of an indexed HDL file from project_files.")
+        raise ValueError("Use the exact project-relative path of an indexed HDL file.")
     log = debug_log.parse(symptom)
     focus_text = debug_clues.focus(symptom)
     intent = debug_intent.parse(focus_text)
@@ -683,9 +683,15 @@ def investigate(
         result["address_check"] = geometry
     if log["components"]:
         result["component_hints"] = log["components"][:3]
-    if signals or sites:
+    if result.get("final_checks", {}).get("sites"):
         result["next"] = (
-            "Verify the reproducer and strongest lead with snippet. At the first mismatch compare input, guard and stored value. Test the leading expression against the observed offset, value or cycle before expanding the search. State missing evidence if inconclusive."
+            "Check the candidate comparison, its enable and caller arguments against the failing run. "
+            "Reuse any excerpts before requesting more source."
+        )
+    elif signals or sites:
+        result["next"] = (
+            "Check the strongest lead against the first mismatch. Compare input, guard and stored value. "
+            "Read missing source only if it can distinguish causes."
         )
     else:
         result["next"] = (

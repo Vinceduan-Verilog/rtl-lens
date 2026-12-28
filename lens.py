@@ -10,8 +10,22 @@ import cli_views
 
 
 def _run():
-    cli = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:] == ["--version"]:
+        from protocol import INFO
+
+        print(INFO["version"])
+        return 0
+    # Keep the optional experiment off the MCP startup path. The trusted bundle
+    # root is supplied by this entry point, never inferred from a case directory.
+    if sys.argv[1:2] == ["pair"]:
+        root = Path(__file__).resolve().parent
+        sys.path.insert(0, str(root / "skills" / "rtl-lens" / "scripts"))
+        from rtl_pair import main as run_pair
+
+        return run_pair(sys.argv[2:], root)
+    cli = argparse.ArgumentParser(description=__doc__, epilog="Use --version for the installed MCP version.")
     sub = cli.add_subparsers(dest="action", required=True)
+    sub.add_parser("pair", help="Check a paused-queue failure or run its paired regression")
     compile_sva = sub.add_parser("compile-sva", help="Compile a concurrent SV assertion with optional pyslang 11")
     compile_sva.add_argument("source", nargs="?", default="-", help="SV source file within 16 KiB or - for stdin")
     compile_sva.add_argument("--db", help="Existing index to bind the assertion against")
@@ -35,6 +49,7 @@ def _run():
     doctor.add_argument("--db", default="rtl-lens.db", help="Index path (default: rtl-lens.db)")
     doctor.add_argument("--root", help="Include this project root for a managed server")
     doctor.add_argument("--client", choices=["all", *cli_views.CLIENTS], default="all")
+    doctor.add_argument("--profile", choices=("lean", "full"), help="Set a profile in printed MCP configs")
     doctor.add_argument("--json", action="store_true", help="Print a single JSON report")
     monitor = sub.add_parser("monitor", help="Print a SystemVerilog ownership checker")
     monitor.add_argument(
@@ -95,6 +110,9 @@ def _run():
                 p.add_argument("--rebuild", action="store_true")
                 p.add_argument("--verify", action="store_true")
             else:
+                import tool_profile
+
+                tool_profile.add_options(p, default="full")
                 p.add_argument(
                     "--debug-budget",
                     type=int,

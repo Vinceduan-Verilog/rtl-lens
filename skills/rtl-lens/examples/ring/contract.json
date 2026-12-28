@@ -1,0 +1,31 @@
+{
+  "profile": "fifo",
+  "depth": 5,
+  "max_n": 36,
+  "aux": true,
+  "behavior": {
+    "clocks": 1,
+    "event": "pending",
+    "lanes": 2,
+    "packing": 1,
+    "buffered": true,
+    "capacity": 5,
+    "stall_request": true,
+    "cross_packet": false,
+    "fallthrough": false,
+    "odd_start": false,
+    "replace_full": false,
+    "request_while_stalled_legal": true,
+    "ordered_prefix": true,
+    "allow_request_change": true
+  },
+  "mapping": {
+    "scope": "pair_tb.queue",
+    "encoding": "prefix",
+    "blocked": "!permit_i",
+    "request": "want_i",
+    "first": "take_first_o",
+    "second": "take_next_o",
+    "prefetch": "peek_q"
+  }
+}

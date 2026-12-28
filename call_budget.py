@@ -101,7 +101,7 @@ class CallBudget:
             if stage == 2:
                 return "Finish from verified results. This call failed. Leave unverified claims open."
             if review:
-                return "Retry only a decisive check. Use answer_review alone with a shorter draft."
+                return "Check available parameters. Only for an explicit review, try a shorter draft."
             return "This call failed. Correct only the failed arguments if decisive. Avoid broad retries."
         submission = result.get("submission")
         if review and isinstance(submission, dict):

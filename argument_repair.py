@@ -74,17 +74,18 @@ def _fits(out, maximum):
     return len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()) <= maximum
 
 
-def _raw_window(capture, args, maximum):
+def _raw_window(capture, args, maximum, *, can_scan):
     """Resolve an exact physical position in one bounded prefix without creating a ledger."""
     options = dict(args)
     line = options.pop("from_line")
     try:
         anchor = capture.locate((0, 1), line)
     except ValueError as exc:
-        raise ValueError(
-            "No readable record at from_line in the first window. Check the physical line "
-            "or call transaction_trace and follow its next_call until the line is scanned."
-        ) from exc
+        advice = (
+            "Use transaction_trace and follow its next_call until the line is scanned."
+            if can_scan else "Check the physical line or narrow the time range or terms in trace_events."
+        )
+        raise ValueError("No readable record at from_line in the first window. " + advice) from exc
     except OSError:
         out = dict(
             capture.summary(), status="stale", rows=[], matched=0, partial=True,
@@ -122,7 +123,10 @@ def call(reader, name, args, invoke, validate, maximum):
         scan = getattr(capture, "transaction_scan", None)
         if scan is None and not getattr(capture, "store", None):
             validate(name, args, observed=True)
-            return _raw_window(capture, args, maximum)
+            selected = getattr(reader, "lean_tools", None)
+            return _raw_window(
+                capture, args, maximum, can_scan=selected is None or "transaction_trace" in selected
+            )
     args, moved = _review_module(name, args)
     correction = "Used assertion.module as answer_review.module."
     plan = _batches(name, args)

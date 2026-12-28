@@ -1,6 +1,18 @@
 """Explain differences between known unsigned observations without inferring RTL widths."""
 
+import re
+
 from sample_check import _number
+
+# Shared by raw sample comparison and optional report checks.
+FIELD_NAME = r"[A-Za-z_][A-Za-z_0-9]{0,63}"
+UNSIGNED_WORD = r"(?:0x[0-9a-f](?:_?[0-9a-f])*|0b[01](?:_?[01])*|[0-9](?:_?[0-9])*)"
+
+
+def unsigned_text(text):
+    if isinstance(text, str) and len(text) <= 513 and re.fullmatch(UNSIGNED_WORD, text, re.I | re.ASCII):
+        return _number(text.replace("_", ""))
+    return None
 
 
 def _positions(mask):

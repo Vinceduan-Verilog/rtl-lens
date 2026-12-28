@@ -39,3 +39,24 @@ rtl-many-*/
 rtl_resume_*/
 rtl_instances_*/
 rtl-lens-*.zip
+
+# Generated simulator captures and paired regression outputs
+*.vcd
+*.vcd.*
+*.fst
+*.fst.*
+*.vpd
+*.wlf
+*.shm/
+*.vvp
+simv
+simv.daidir/
+csrc/
+**/runs/
+**/plan/plan.json
+**/plan/P.txt
+**/plan/R.txt
+**/plan/pair.txt
+**/evidence.json
+**/report.html
+*.whl

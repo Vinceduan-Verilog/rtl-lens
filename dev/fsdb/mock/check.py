@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from fsdb_reader import _parse_elements, _parse_info, _parse_scopes, _parse_values
 
 
-def run_suite(tmp):
+def run_suite(tmp, bounded=False):
     binary = tmp / ("probe.exe" if os.name == "nt" else "probe")
     subprocess.run(
         [
@@ -23,6 +23,7 @@ def run_suite(tmp):
             "-Wextra",
             "-Werror",
             "-DRTL_LENS_MOCK_READER",
+            *(["-DRTL_LENS_BOUNDED_PORTS"] if bounded else []),
             "-I",
             str(HERE),
             str(ROOT / "native" / "fsdb" / "reader.cpp"),
@@ -33,7 +34,8 @@ def run_suite(tmp):
         cwd=tmp,
         timeout=120,
     )
-    (tmp / "demo.fsdb").touch()
+    fixture = tmp / "demo.fsdb"
+    fixture.write_bytes(b"")
     calls = 0
 
     def execute(*args, mode="", error=""):
@@ -257,9 +259,40 @@ def run_suite(tmp):
         ]
         == "z"
     )
-    print(
-        f"PASS {calls} helper invocations, including protocol validators and simulated SDK faults"
-    )
+    # An empty regular file cannot opt into deferred port resolution.
+    _, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_ok", error="load")
+    assert "load" not in trail
+    fixture.write_bytes(b"x")
+    if not bounded:
+        _, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_ok", error="load")
+        assert "load" not in trail
+    else:
+        for mode in ("port_huge", "port_no_limit", "port_computed"):
+            _, trail = execute(0, 20, 2, "tb.dut.clk", mode=mode, error="load")
+            assert "load" not in trail
+        for mode in ("port_empty", "port_excess", "ignored_id"):
+            out, trail = execute(0, 20, 2, "tb.dut.clk", mode=mode, error="load")
+            assert not out and "load" in trail and "traverse 1" not in trail
+        out, trail = execute(0, 20, 2, "tb.dut.clk", "tb.dut.data", mode="port_lost", error="load")
+        assert not out and "load" in trail and "traverse 1" not in trail
+        out, trail = execute(0, 20, 2, "tb.dut.empty", mode="port_ok", error="read\t0")
+        assert not out and "traverse 11" in trail
+        out, trail = execute(0, 20, 2, "tb.dut.data", "tb.dut.empty", mode="port_ok", error="read\t1")
+        assert not out and "traverse 11" in trail and "traverse 2" not in trail
+        mixed, trail = query("clk", "data", mode="port_ok")
+        assert trail.count("traverse 1") == trail.count("traverse 2") == 1
+        assert mixed["clk"]["changes"][:2] == [(10, "1"), (20, "0")]
+        with fixture.open("r+b") as stream:
+            stream.truncate(64 << 20)
+        assert query("clk", mode="port_ok")[0]["clk"]["initial"] == "0"
+        with fixture.open("ab") as stream:
+            stream.write(b"x")
+        _, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_ok", error="load")
+        assert "load" not in trail
+        # Direct selection must still work above the opt-in size ceiling.
+        assert query("clk")[0]["clk"] == mixed["clk"]
+    label = "bounded ports" if bounded else "strict"
+    print(f"PASS {calls} {label} helper invocations, protocol validators and simulated SDK faults")
 
 
 if __name__ == "__main__":
@@ -267,3 +300,4 @@ if __name__ == "__main__":
         raise SystemExit("Assertions must be enabled")
     with TemporaryDirectory(prefix="rtl-lens-ffr-") as folder:
         run_suite(Path(folder))
+        run_suite(Path(folder), bounded=True)

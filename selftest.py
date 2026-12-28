@@ -84,6 +84,20 @@ def main():
             )
         finally:
             c.close()
+        c = Stdio(cmd + ["--profile", "lean"], log)
+        try:
+            init = c.initialize()
+            if init["tools"] != 16 or c.call("index_status")["state"] != "ready":
+                raise RuntimeError("Lean connection failed to reuse the existing index")
+            if (
+                c.call("signal", module="stream_top", signal="in_ready", depth=7)["steps"] != sig
+                or c.call("uvm", scope="stream_env", kind="connect")["items"] != uvm
+                or c.call("origin", module="byte_stage")["script_sites"] != scripts
+            ):
+                raise RuntimeError("Lean connection changed RTL, UVM or script evidence")
+            print("PASS  lean | same index and identical RTL, UVM and script results", flush=True)
+        finally:
+            c.close()
     if "--all" in sys.argv[1:]:
         os.chdir(str(HOME))
         suite = unittest.defaultTestLoader.discover("tests")

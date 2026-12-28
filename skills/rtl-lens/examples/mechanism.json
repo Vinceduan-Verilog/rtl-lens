@@ -1,0 +1,13 @@
+{
+  "schema": "edgeweave/ring-demo-1",
+  "module": "demo_ring",
+  "permit": "permit_i",
+  "request": "want_i",
+  "accepted": [
+    "take_first_o",
+    "take_next_o"
+  ],
+  "logical_head": "head_q",
+  "speculative": "peek_q",
+  "comparison": "accepted_items_in_write_order"
+}

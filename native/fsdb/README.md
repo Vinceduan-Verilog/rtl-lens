@@ -18,6 +18,21 @@ printf '%s\n' "$reader"
 
 编译时报接口或链接错误，应先检查本机 `ffrAPI.h`、`fsdbShr.h` 和动态库是否匹配。缺少加载前选窗能力时不支持查询，不要删除选窗检查来规避编译错误。
 
+<a id="bounded-ports"></a>
+## 输入端口在加载后才映射
+
+默认构建在加载前逐个确认请求的 ID。部分版本的 FsdbReader 会接受输入端口，却只在加载后把对应物理 ID 列入集合。若已通过本地样例和 Verdi 确认这一现象，可单独编译。
+
+```bash
+reader=$(bash native/fsdb/build.sh --bounded-ports) || exit 1
+```
+
+默认另存为 `native/fsdb/build/rtl-lens-fsdb-bounded`，也可使用 `bash native/fsdb/build-bounded.sh /absolute/path/to/reader`。此构建还需要 `ffrGetMaxVarIdcode` 和 `ffrIsMiddleOrComputedVar`。服务器没有自动切换或重试逻辑。
+
+- 仅当指定 ID 已成功显式添加，且在加载前未出现在信号列表中，才检查额外条件。文件必须是非空普通文件且 ≤64 MiB，最大 ID 为 1 到 4096。拒绝越界、计算或中间变量。
+- 加载前后均须确认窗口有效。仅加载一次。检查物理选择集非空且数量不超过 16 和“去重请求数加延后核对数”中较小者。直接 ID 必须保留。每个延后端口需能以原请求 ID 取得带数据的遍历句柄，全部通过才写出协议头。
+- 数量上限是加载后的复核，无法预先保证 SDK 内部实际读取或分配的规模。保留子进程资源限制。大文件上的延后端口不适用，优先在 RTL 追到直接驱动并用 Verdi 独立核对。普通直接 ID 没有新增的 64 MiB 上限。
+
 ## 在内网核验
 
 先用一份已结束仿真、时间范围和取值已知的小型数字 FSDB。以下示例假定有 `tb.dut.clk`、`tb.dut.data[3:0]`，记录覆盖 0 到 90 tick。把路径、信号和时间换成样例里的真实值。直接运行二进制没有 Python 层的资源限制，示例借用仓库里的执行入口设置 1024 MiB 虚拟地址空间、30 秒 CPU 时间和 8 MiB 文件上限，再用 Linux `timeout` 限制实际用时。

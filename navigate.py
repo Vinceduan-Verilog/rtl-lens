@@ -562,7 +562,9 @@ class Reader:
                 fault = None
             if fault:
                 result["fault_hint"] = fault
-                if tool == "debug_start" and not (result["signals"] or result["evidence"]):
+                if tool == "debug_start" and not (
+                    result["signals"] or result["evidence"] or result.get("final_checks")
+                ):
                     result["next"] = (
                         "Inspect the sampled status writes with fault_trace and check the "
                         "first failing observation. No direct symptom matches were found."
@@ -654,7 +656,7 @@ class _SignalWalk:
                 if "clipped_expression" not in self.stops:
                     self.stops.add("clipped_expression")
                     self.notes.add(
-                        "Driver at %s:%d has a clipped RHS or guard. Check search_file for omissions."
+                        "Driver at %s:%d has a clipped RHS or guard. Check the original source line."
                         % (row["file"][-100:], row["line"])
                     )
                 if self.readers:

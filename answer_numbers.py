@@ -3,13 +3,12 @@
 import json
 import re
 
-from numeric_evidence import _positions
+from numeric_evidence import UNSIGNED_WORD as _WORD, _positions
 from sample_check import _number
 
 # Match whole statements. Extracting the nearest number to a bit reference
 # could silently cross a negation, mask operation, guard or second signal.
 _END = re.compile(r"[。；;]|\.(?=\s|$)")
-_WORD = r"(?:0x[0-9a-f](?:_?[0-9a-f])*|0b[01](?:_?[01])*|[0-9](?:_?[0-9])*)"
 _BIT = r"bit ?(?P<bit>[0-9]{1,3})"
 _STATE = (
     r"(?:(?:=|为|是|is ) ?(?P<level>[01])|"

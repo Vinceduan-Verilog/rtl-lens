@@ -1,4 +1,66 @@
-# EdgeWeave（沿迹）使用指南 · 0.45.0
+# EdgeWeave（沿迹）使用指南 · 0.47.0
+
+[快速接入](#linux-快速开始) · [按现象排障](#从故障现象进入源码) · [控制大文件开销](#大文件如何控制开销) · [命令行与环境](#环境客户端和命令行) · [成对回归](#pair) · [离线验收](VALIDATION.md#release-047)
+
+<a id="pair"></a>
+## 暂停错序与成对回归
+
+当双出队 FIFO 在恢复后偶发错序时，先从源码及引脚核实暂停期间请求是否允许变化。仅在接口允许时，把同一笔请求分别安排在暂停拍和恢复拍，对照故障前后两个版本。固定输入内容，避免把提前请求与载荷变化混在一起。
+
+在解压目录运行以下命令。前两行分别编译包内变异和双健康对照，第三行只重判第一组的原始记录。需要可信 Icarus，输出目录不可重用。
+
+```sh
+WORK=$(mktemp -d)
+python3 -I -B -X utf8 lens.py pair demo --mcp --out "$WORK/fault"
+python3 -I -B -X utf8 lens.py pair demo --healthy --mcp --out "$WORK/healthy"
+python3 -I -B -X utf8 lens.py pair check --profile ring --expected fault \
+  --contract skills/rtl-lens/examples/ring/contract.json \
+  --plan "$WORK/fault/plan" --runs "$WORK/fault/runs" --out "$WORK/review"
+```
+
+先看 `report.html` 的四格判定，再查 `evidence.json` 的实际执行沿和对应行号。默认示例在 35 ns 写入第二项，暂停拍没有出队。变异版提前请求的输出此刻已错，42 ns 检查器终止仿真，45 ns 无消费沿。健康版实际在 45 ns 取走两项。两组均可返回 `verified`，含义是与预期相符。
+
+只有 `demo`、`ring` 运行包内样例。其他命令只读指定输入，按需写新目录。MCP 不暴露仿真、文件写入或外部命令工具。`--mcp` 启动同包本地服务，`--lens` 可显式指向另一套可信工具。切勿取工程数据中的目录用于运行工具。
+
+- [选择或补齐一对激励，复核四格结果](skills/rtl-lens/references/transfer.md) 说明如何使用 `gate`、`plan` 和 `check`。只支持明确的单时钟双出队协议。
+- [四组证据复核](skills/rtl-lens/references/evidence.md) 说明如何检查执行沿和终止条件。回放接口仅支持随包环形队列的记录格式。
+- [实时读取小窗 FSDB](FSDB.md) 说明如何在 Linux 选定物理文件与匹配的读取器。普通大库导航跳过这些步骤。
+
+<a id="profiles"></a>
+## 选择连接时要用的工具
+
+**先用工程里的问题选入口。** 有坐标用 `snippet`，查影响范围用 `signal(readers=true)`，已知报告 ID 用 `uvm`，只知道异常现象用 `debug_start(symptom=原话,excerpts=true)`。检查返回的范围、源码位置和缺口。已有的证据足够就停。
+
+要在 Claude Code 使用 Skill，先备份已有定制，再把同一份包的 **整个** `skills/rtl-lens/` 复制为工程的 `.claude/skills/rtl-lens/`，保留 `references/`、`scripts/`、`examples/`。注册 MCP 与加载 Skill 分开进行。新开会话后检查 `/mcp` 和 `/rtl-lens`。手动 CLI 不需要模型。
+
+新注册时 `register_claude.py` 默认显式传 `--profile lean`。已有 `lens.py serve` 命令若没带配置仍为 `full`。`doctor --profile lean` 可预览精简的客户端配置，省略参数则保留旧模板。以下命令只预览，在有 `design.f` 的示例根目录执行，`TOOL` 为解压目录。
+
+```bash
+python3 -I -B "$TOOL/register_claude.py" --profile lean --dry-run \
+  --db "$HOME/.cache/rtl-lens/example.db" -f design.f --scripts scripts
+```
+
+工具清单在连接时固定。托管模式有 9 个基础查询和 5 个管理入口。预建只读库去掉 `search_file` 和管理入口，保留 8 个。`--profile` 只选 MCP 工具，`--mode` 和 `index_focus` 控制索引深度。切换配置时保留原编译范围和数据库路径，重连即可。改变文件清单或工程范围要按原有索引规则处理。
+
+| 需要的能力 | 精简配置中怎样打开 | 对应工具或参数 |
+|---|---|---|
+| 追踪生成代码 | 选入 `--scripts`、显式选脚本文件或已建库含 Ruby / Perl | `origin`、`scripts`。只用目录或文件清单首次发现脚本时，建库后重连，或事先加 `--enable scripts` |
+| 共享首错码 | `--enable fault` | `fault_trace`，普通场景可先用 `signal` 查写入条件 |
+| 采样或波形 | `--capture` 指定一份已结束的文本、JSONL 或 VCD | `trace_events`。以 `tools/list` 中该格式的参数为准 |
+| 从异常时间找事务 | 附文本或 JSONL，再配 `--event-map` 或 `--snapshot-dir` | `transaction_at`、`transaction_trace` |
+| 查消费者和传播路径 | 附文本或 JSONL，再配 `--chain-map` 或 `--enable transactions` | 包含上面的两项和 `transaction_chain`，使用实测时间和同一槽位，沿当前连接续查 |
+| 专项断言和身份检查 | 附文本或 JSONL，再加 `--enable verification` | 包含事务工具、`assertion_check`、链上的 `check`、`self_check`、`monitor`。`clock_line` 仅限普通文本 |
+| 原生 FSDB | 指定波形和受信任的读取器，见 [FSDB 指南](FSDB.md) | `wave_info`、`wave_scopes`、`wave_plan`、`wave_read` |
+
+`--enable` 可重复，仅用于 `lean`，不扩大源文件范围，也不会生成缺失的映射或观测。只读查询遇到缺索引时说明范围。托管 `uvm` 空页若有 `coverage_note`，先区分路径不匹配与文件未展开。命中 `next_call` 可先定位报告原文，再决定是否需要升档。
+
+无映射文本超过 8 MiB 时，按字节取尾部无法确定绝对行号，精简配置收起 `lines`、`beats`、`before_line`。优先按时间或关键字缩小范围。指定行号的页若因预算遗漏了可读样本，可使用 `next_call` 补回 `omitted_lines`。`missing_lines` 和 `unavailable_lines` 保留为证据缺口。时间相同、跨域可见或沿后更新均不足以证明消费。
+
+### 兼容与专项复核
+
+多处源码统一用 `snippet.windows`。`also` 和 `transaction_chain.answer_review` 仍由 `--profile full` 与独立 CLI 支持。明确需要核对报告时也可以离线调用 `review-answer`。下文旧版章节中的答稿、Stop、断言编译、快照和预算示例只在对应专项场景使用。无需为一个定义、一个驱动或一个 UVM 连接执行整套检查。
+
+启动托管服务可用 `python3 -I -B lens.py serve --profile lean --root example -f design.f --db "$DB"`。使用预建只读库时去掉 `--root` 和 `-f`。新注册要保留完整接口时选 `--profile full`，不加 `--enable`。上述新旧两种配置同用格式 7。
 
 <a id="evidence-045"></a>
 ## 0.45.0 把源码、逐沿观测和验证断言放在一起核实
@@ -11,7 +73,7 @@
 {"file":"rtl/byte_stage.sv","line":14,"context":2,"windows":[{"file":"rtl/stream_top.sv","line":20},{"line":28,"context":3}]}
 ```
 
-一次最多七个附加位置。省略文件名始终指首个文件，所以第 28 行来自 byte_stage.sv。上下文继承顶层设置，范围为 0 至 24。跨文件读顶层 `text` 和 `sources` 内各个文件的 `text`。同一文件的重叠行只返回一次。按文件检查 `missing_lines`、`clipped_ranges` 和 `omitted_ranges`，预算不足时只补查相应区间。同文件旧参数 `also` 仍可用，不能与 `windows` 混用。
+一次最多七个附加位置。省略文件名始终指首个文件，所以第 28 行来自 byte_stage.sv。上下文继承顶层设置，范围为 0 至 24。跨文件读顶层 `text` 和 `sources` 内各个文件的 `text`。同一文件的重叠行只返回一次。按文件检查 `missing_lines`、`clipped_ranges` 和 `omitted_ranges`，预算不足时只补查相应区间。旧参数 `also` 仅用于完整配置或 CLI，不能与 `windows` 混用。
 
 ### 区分实际采样、同时出现和沿后更新
 
@@ -56,14 +118,14 @@ SV
 ### 合并调用与复核
 
 1. 保留原始症状。`debug_start` 可用通道、槽、间距、期望值或地址字面量对同一检查任务的候选调用排序。简单中文整数限零至九十九。优先直接参数，辅助线索限已采样文件的相邻赋值或能按声明绑定的配置调用。只检查至多 768 字节的前文、八个语句和四个辅助声明名。最多列两处调用。排名不证明该调用已执行。
-2. 同名词一次最多合查八项。同文件多个坐标用 `snippet(line=...,also=[...],context=...)`，附加坐标最多五个，context 最大 24。把关键观测和一条完整时钟断言合为一次 `answer_review`。若表格时刻有明确冲突，Stop 反馈最多给出四组物理行号和原始时刻。核实引用的事件，再修正对应行。
+2. 同名词一次最多合查八项。多处坐标用 `snippet.windows`，最多七个附加位置，每处 context 最大 24。需要专项复核时，完整配置可把关键观测和一条时钟断言合为一次 `answer_review`。若表格时刻有明确冲突，Stop 反馈最多给出四组物理行号和原始时刻。核实引用的事件，再修正对应行。
 3. `assertion_preflight` 只提示生成块 begin/end 和直接蕴含断言的采样疑点。它可查完整模块、成对 generate 区域，或单独 SV 代码块中带失败动作的完整断言。时钟检查会跳过过程块、间接声明或预处理等不确定上下文。警告不算数值冲突，不能代替编译、非空触发和回归。
 4. 短时复核不以另一个静态候选替换长稿已引用的检查器。相邻周期的重复控制样本需要原始字段、事务和门控全部吻合，且没有明确冲突等更强证据，才保留为提示。时间预算只控制是否请求再作答。不能从未触发重写推断验证已通过。
 
 <a id="review-044"></a>
 ## 0.44.0 从首次偏离到实际报错
 
-升级时同步替换 MCP 和 `skills/rtl-lens/SKILL.md`，重启客户端。索引格式不变。0.43.1 分支的数组条件表达式、参数位置和日志引文修复已包含在内。
+升级时同步替换 MCP 和 完整的 `skills/rtl-lens/` 目录，重启客户端。索引格式不变。0.43.1 分支的数组条件表达式、参数位置和日志引文修复已包含在内。
 
 ### 不知道信号名时
 
@@ -115,15 +177,15 @@ assert property (@(posedge clk) disable iff (!rst_n)
 
 [项目首页](README.md) · [English](README.en.md) · [测试方法与结果](VALIDATION.md) · [跨周期事务示例（英文）](dev/ownership/README.md)
 
-在项目目录注册一次，之后直接在 Claude Code 中提问。默认情况下，Claude 可用 17 个 MCP 工具建库、检查进度、按模块加深索引、追踪信号、查看 UVM 和脚本线索。标准输入输出通信，本地 SQLite 存储。空库也能连接。
+在项目目录注册一次，之后直接在 Claude Code 中提问。服务器使用本地 stdio 和 SQLite，托管模式下空库也能连接。当前默认配置见[工具选择](#profiles)。
 
-托管模式附加 VCD 后有 18 个工具，附加文本或 JSONL 日志后有 22 个。只读预建库默认 11 个、附加 VCD 后 12 个、附加文本或 JSONL 后 16 个。0.30.0 可沿用格式 7 的源码数据库。旧事务快照需重扫日志。升级后重启服务，显式限制工具的客户端请按需放行 `transaction_chain`、`transaction_at`、`transaction_trace`、`trace_events` 和 `assertion_check`。
+旧的 `full` 接口在托管模式下有 17 个工具，附加 VCD 后 18 个，附加文本或 JSONL 后 22 个。只读预建库对应 11、12、16 个。旧事务快照可能需要重扫日志。升级后重启服务，检查客户端的工具许可范围。
 
 <a id="review-043"></a>
 
 ### 0.43.0 跨沿数组、采样缺口和短答卷
 
-配套更新 [芯片验证 Skill](skills/rtl-lens/SKILL.md) 和 MCP。索引已就绪时从原始现象直接进 `debug_start`。以 8–10 次查询为典型目标，指引不会强制限制模型生成长度、思考量、费用或实际用时。
+索引已就绪且只有原始现象时，用 `debug_start` 查检查器。根据证据缺口决定是否继续。工具预算只能约束调用次数，无法限定模型生成长度、费用或实际用时。
 
 **一次读取更多物理行。** 对没有映射的普通文本日志，先向 `trace_events` 传 `{"timeline":true}`。省略 limit 最多看尾部 512 条匹配采样，实际返回仍受 14,500 字节限制。事件、实例、时钟、边沿、采样相位和字段列表必须能一致分组。每组 fixed 是共有字段，columns 是其余字段名。例中两次观测都看到 valid=1、ready=0，第三次才看到 ready=1。
 
@@ -165,7 +227,7 @@ assert property (@(posedge clk) disable iff (!rst_n)
 
 ### 0.42.0 从原始采样追到检查沿
 
-配套更新 [Skill](skills/rtl-lens/SKILL.md) 与服务。遇到验证失败，先用 `debug_start` 查对应任务和检查器。无映射的文本日志可直接调用 `trace_events`，下面三行分别是独立调用的参数。最后一行用于 `transaction_chain`。
+配套更新 [Skill](skills/rtl-lens/SKILL.md) 与服务。遇到验证失败，先用 `debug_start` 查对应任务和检查器。无映射的文本日志可直接调用 `trace_events`，下面三行分别是独立调用的参数。最后一行用于完整配置的 `transaction_chain`。
 
 ```jsonl
 {"compact":true}
@@ -182,7 +244,7 @@ assert property (@(posedge clk) disable iff (!rst_n)
 
 ### 0.41.0 先核实检查器，再设计能区分根因的复测
 
-将同一发行包的 `skills/rtl-lens/SKILL.md` 放在工程的 `.claude/skills/rtl-lens/SKILL.md`，保留原有本地定制的备份。另按下文注册 MCP 并启动新会话。输入 `/rtl-lens 写入总量正确，第二帧起始字节错误`，确认客户端展开的是本版正文。单独更新服务不会替换旧 Skill。工程未知时先找实际比较点和使能，沿同一事务回查首次偏离。用握手或状态装载区分可见和消费。保留正常对照，给出修复前后不同的预期。
+按[工具选择](#profiles)安装完整 Skill 目录并启动新会话。输入 `/rtl-lens 写入总量正确，第二帧起始字节错误`，确认客户端展开的是本版正文。单独更新服务不会替换旧 Skill。工程未知时先找实际比较点和使能，沿同一事务回查首次偏离。用握手或状态装载区分可见和消费。保留正常对照，给出修复前后不同的预期。
 
 附有文本或 JSONL 观测时，在 `transaction_chain` 中单独传以下参数。示例为**合成复测设计**，不要求观测中已经出现这三帧。
 
@@ -472,7 +534,7 @@ ns=30 BUS scope=u clock=src phase=pre start=0 word=7
 
 1. 检查 `segments.stages` 的行号，回到原始日志确认门控、事务标识、载荷及复位。区分写入、可见但受阻、真正接收、更新前采样、更新后状态、下一次观测和读回。连续行号不能证明因果关系。`missing` 仅表示缺少引用，`unexplained_waits` 提醒检查文字是否同时说明载荷可见和阻塞条件。候选太多、证据不完整、跨复位或时刻不可靠时允许留空。结合 `reverse`、`followup.items` 和 RTL 找到第一次使能的比较。
 2. 在 `assertion_scope` 中查看配置单独触发、常量关闭、活动极性、时钟、复位及合成空闲样本。`active` 为一位无符号控制，默认高有效，低有效用 `active_value: 0`。可另给高有效配置 `enable`。复位信号及其有效值须成对给出。提供真实健康样本验证可达性。空闲探针触发只提示风险，误报须由合法健康流量确认。跨拍还需排除任务切换。
-3. MCP 原始日志模式对部分参数自动拆批。`snippet.also` 超过 5 个，或多行请求的 `context` 超过 24 时，保留原上下文拆分。`answer_review.values` 每批最多 8 项。首批立即执行，其余依次调用 `argument_repair.next_calls`。后续批只核对剩余数值，需自行汇总。超过 16 批或字节预算时显式报错。未配置快照且尚未扫描时，`trace_events.from_line` 可在首个有界窗口内直接定位。不会猜测字段、放宽类型或改写采样时刻。
+3. 完整配置的 MCP 原始日志模式对部分参数自动拆批。`snippet.also` 超过 5 个，或多行请求的 `context` 超过 24 时，保留原上下文拆分。`answer_review.values` 每批最多 8 项。首批立即执行，其余依次调用 `argument_repair.next_calls`。后续批只核对剩余数值，需自行汇总。超过 16 批或字节预算时显式报错。未配置快照且尚未扫描时，`trace_events.from_line` 可在首个有界窗口内直接定位。不会猜测字段、放宽类型或改写采样时刻。
 
 #### 核对真正交出的答卷
 
@@ -744,7 +806,7 @@ python3 -I -B "$TOOL/selftest.py" --all
 ```bash
 cd /path/to/soc
 DB="/local_scratch/$USER/rtl-lens/soc-v09.db"
-python3 -I -B "$TOOL/register_claude.py" --db "$DB" \
+python3 -I -B "$TOOL/register_claude.py" --profile lean --db "$DB" \
   -f sim/soc.f --source uvm --scripts generators
 claude mcp get rtl-lens
 claude
@@ -771,7 +833,7 @@ claude
 - `debug_start` 只要求 `symptom`，可用中英文，最多 4096 字符。可以粘贴 UVM_ERROR、UVM_FATAL 或断言日志片段。日志里出现的路径只用于在索引里匹配同名文件。遇到重名请核对实际构建目录。用户不必先给出准确的信号名。
 - Claude 可以自行从协议、报错或代码中提取项目用语，传入 `terms`，如 `"grant token fifo"`。也可以用 `module` 指定模块名，或用 `file` 指定已索引 HDL 的准确相对路径，`limit` 取 1 到 12，默认 8。工具本身只读源码和索引。返回的 `signals` 是带理由的候选，`evidence` 给出验证环境或报错位置，`checks` 是待验证的排查建议。
 - 为避免每次都全库扫描，默认考察最多 4096 个声明，补充精确名称查找，再选最多 24 个模块或接口。`units` 的预览只分析每个声明开头最多 8 KiB、1400 个词法单元。读取源码的总预算约 4 MiB，含从稀疏偏移定位所需的数据。`map` 和 `full` 只读取有限的索引样本。大量同名实例、文件中部的信号或非典型命名可能漏掉。查看 `coverage`，按文件和实际词汇缩小范围后重试。
-- 先复核 `snippet`，根据 `focus_candidates` 给相关文件补齐 `full`，再执行 `signal` 或 `uvm`。只读模式不会提供建库工具。返回空列表仅表示本次采样没有找到线索。需要更多证据时，优先提供首次失败时刻、期望与实际结果、最小复现条件或一小段日志。
+- 先看 `excerpts`，需要更多上下文再用 `snippet`。根据 `focus_candidates` 给相关文件补齐 `full`，再执行 `signal` 或 `uvm`。只读模式不会提供建库工具。返回空列表仅表示本次采样没有找到线索。需要更多证据时，优先提供首次失败时刻、期望与实际结果、最小复现条件或一小段日志。
 
 ## 核对大型模块中的写入点
 
@@ -780,7 +842,7 @@ claude
 > 收到两条新消息时，队列 3 的占用量偶尔不增加。尤其容易在软件清空和新消息同时到达时发生。先找占用量的每种写入条件，解释同拍冲突时哪次更新生效。
 
 1. 调用 `debug_start(symptom=原始现象)`。候选中的 `reason` 解释命中的名字、表达式或控制条件。先辨别目标是装载、递增、递减、清除还是数据选择。编译条件、过程内语句顺序和时钟仍需核对。
-2. 同一信号只推荐一条主行。若还有 `other_write_lines`，把它与主行放在同一次 `snippet` 里。假设返回 `file="rtl/queue.sv"`、`line=122`、`other_write_lines=[113,118]`，就用 `snippet(file="rtl/queue.sv",line=122,also=[113,118],context=4)`。检查每次写入的条件和优先级。该示例的路径与行号仅演示参数。
+2. 同一信号只推荐一条主行。若还有 `other_write_lines`，把它与主行放在同一次 `snippet` 里。假设返回 `file="rtl/queue.sv"`、`line=122`、`other_write_lines=[113,118]`，就用 `snippet(file="rtl/queue.sv",line=122,windows=[{"line":113},{"line":118}],context=4)`。检查每次写入的条件和优先级。该示例的路径与行号仅演示参数。
 3. 查级间连接时，`other_binding_lines` 提示相同实际网络出现在其他实例。核对 `signal` 的实际端口方向。两种行号列表各最多 5 个，遇到不唯一的定义会省略。没有列出其他行也可能是采样不完整。
 4. 找到项目中的准确名称后，可指定 `terms="rxPendingQ"` 和 `module` 或 `file` 缩小范围。`terms` 支持多个用空格分隔的词，前 16 个简单标识符会保留大小写用于精确补查。明确的单个十进制编号如 `lane 3`、`queue 7` 也能帮助区分同类名字。编号匹配只影响排序。不会据此展开数组或 generate。
 5. `coverage.driver_rows_sampled` 统计各次索引采样取到的赋值记录。`driver_scopes_sliced` 是两端抽样仍可能遗漏中间赋值的作用域次数，补查后仍保守计数。`scopes_from_names` 表示从索引信号名称发现的候选作用域数，`unit_previews` 统计轻量预览。这些字段按执行过的路径返回。
@@ -804,7 +866,7 @@ wire [111:0] remaining = reservoir[71:0] >> (consumed * 8);
 
 `snippet` 可能返回 `width_hint`，其中 `line` 指向切片，`slice_bits=72`、`slice_bytes=9`，`shift_bits_per_unit=8`。在这个例子中，右移前只留下低 9 字节，后面的 3 个有效字节已经丢失。把目标寄存器加宽也无法恢复它们。若实际有效数据从未超过 9 字节，或高位保存在另一条通路上，单看这行无法判错。
 
-这个检查只用已返回的完整 HDL 行，优先识别简单直接赋值。切片和移位也可以隔一条中间连线。此时 `line` 指向切片，`via` 是中间线，`shift_line` 指向右移，`target` 是最终输出。中间线须有简单的 `wire` 初始化或 `assign` 赋值，后续 `assign` 对它右移。两条语句须在连续可见的同一区域，遇到可见多次写入、寄存器传递、控制流或缺行时放弃这类关联。不会为了补全声明在大文件中另行搜索。位宽可为未求值的符号范围，字节缩放只反映移位量的写法。`declarations` 和 `related` 列出可见的声明和邻近表达式。跨模块重名、窗口外的注释、宏、参数和实际运行分支仍需核对。多窗口合计至多提示一处，间隔与截断行不能拼成连续语句。可用 `also` 补看声明、拼接和计数更新的位置。
+这个检查只用已返回的完整 HDL 行，优先识别简单直接赋值。切片和移位也可以隔一条中间连线。此时 `line` 指向切片，`via` 是中间线，`shift_line` 指向右移，`target` 是最终输出。中间线须有简单的 `wire` 初始化或 `assign` 赋值，后续 `assign` 对它右移。两条语句须在连续可见的同一区域，遇到可见多次写入、寄存器传递、控制流或缺行时放弃这类关联。不会为了补全声明在大文件中另行搜索。位宽可为未求值的符号范围，字节缩放只反映移位量的写法。`declarations` 和 `related` 列出可见的声明和邻近表达式。跨模块重名、窗口外的注释、宏、参数和实际运行分支仍需核对。多窗口合计至多提示一处，间隔与截断行不能拼成连续语句。可用 `snippet.windows` 补看声明、拼接和计数更新的位置。
 
 ### 何时给出判断
 
@@ -818,7 +880,7 @@ wire [111:0] remaining = reservoir[71:0] >> (consumed * 8);
 
 ### 修正参数后再查
 
-`search_file` 的 `file` 须为完整的索引相对路径。搜索目录时省略 `file`，改用 `contains="rtl/"`。这是路径任意位置的子串匹配，可能包含其他同名目录。单文件与目录过滤不能同时生效。`search_file` 的 `context` 最大为 6，单点 `snippet` 最大为 512，附加 `also` 时最大为 24。
+`search_file` 的 `file` 须为完整的索引相对路径。搜索目录时省略 `file`，改用 `contains="rtl/"`。这是路径任意位置的子串匹配，可能包含其他同名目录。单文件与目录过滤不能同时生效。`search_file` 的 `context` 最大为 6，单点 `snippet` 最大为 512，使用 `windows` 时最大为 24。
 
 部分 MCP 错误在 `content[0].text` 保留可读说明，并在 `content[1].text` 提供一段 JSON。确认范围符合原意后，可以把其中的 `retry` 交给 `tools/call`。例如单文件摘录传了额外行号却用了 `context=30`，建议将其改为 24。服务端不会自动执行重试，其他错误也可能没有建议。
 
@@ -858,7 +920,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 ### 一次核对多处源码
 
 - `search_file(text=["mid_ready","out_ready"], contains="rtl/", context=2)` 在托管模式下搜索多个文件。`context` 默认 0，最多 6。上下文取自同一读取块，`items[].context_gaps` 标明超出块边界、裁剪、重复或预算不足。分页时沿用搜索条件。
-- `snippet(file="rtl/stream_top.sv", line=15, also=[22,24], context=2)` 合并同一文件的重叠区间。`also` 接收 1 到 5 个额外行号，此时 `context` 最大 24。检查 `ranges`、`missing_lines`、`clipped_anchors`、`omitted_lines` 和 `truncated`。超出预算时优先保留目标行。正文中的分隔标题表示不连续的片段。
+- `snippet(file="rtl/stream_top.sv", line=15, windows=[{"line":22},{"line":24}], context=2)` 合并同一文件的重叠区间。`windows` 接收 1 到 7 个额外位置，此时 `context` 最大 24。检查 `ranges`、`missing_lines`、`clipped_anchors`、`omitted_lines` 和 `truncated`。超出预算时优先保留目标行。正文中的分隔标题表示不连续的片段。
 
 ## 从数字线索检索源码
 
@@ -896,7 +958,7 @@ python3 -I -B lens.py query --db "$DB" signal module=stream_top signal=out_ready
 
 ## 可选的手动建库和只读模式
 
-已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，之后仅向 Claude 开放 11 个只读查询。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
+已经按上文注册托管模式的用户，无需执行本节的建库和二次注册。以下方式适合预先批量建库，精简配置提供 8 个基础查询，索引含脚本时再加 2 个。请为手动建库选用**另一条数据库路径**。手动 index 默认 full，处理超大工程务必显式使用 `--mode units`。
 
 ### 手动验证样例
 
@@ -1006,7 +1068,7 @@ inventory 只查文件元数据，默认不读源码、不写文件。--structur
 如果只需预建库查询，请先完成手动建库。下面命令在实际项目目录执行，沿用上面的 `PY`、`TOOL`、`DB` 绝对路径。只需注册一次。
 
 ```bash
-claude mcp add --scope local --transport stdio rtl-lens-ro -- "$PY" -I -B "$TOOL" serve --db "$DB"
+claude mcp add --scope local --transport stdio rtl-lens-ro -- "$PY" -I -B "$TOOL" serve --profile lean --db "$DB"
 claude mcp get rtl-lens-ro
 ```
 
@@ -1229,7 +1291,7 @@ MCP 附上采样日志后，向 `transaction_chain` 单独传 `monitor`。空对
 
 `terminal_control` 仅提供线索，`partial=true` 表示仍需核对。存在写握手不能单独证明特定源获选，更不能据此断言先前经历过仲裁等待或背压。仅凭输出侧握手也无法确认每个排空条件曾在哪里转换。`completeness` 反映映射样本是否齐全，不能代替这些源码检查。
 
-控制查询从已命中的变换或报错列名查找索引候选，检查本模块或唯一直接父实例的具名连接。只查询 `full`，参与查找的单个文件上限 1 MiB，每个作用域最多读取 768 条相关驱动、例化和连接事实，最多保留 32 个源码位置。额外总线样例最多跨 512 行。未索引、源文件变化、命名不匹配、歧义或预算不足时可能显示 `unresolved`、裁剪或省略该字段。此限制只影响自动补充的终止控制线索。仍可用 `signal`、`search_file`、`snippet` 核对超大模块。`snippet.also` 最多 5 行，超限会附上可重试的首批参数。
+控制查询从已命中的变换或报错列名查找索引候选，检查本模块或唯一直接父实例的具名连接。只查询 `full`，参与查找的单个文件上限 1 MiB，每个作用域最多读取 768 条相关驱动、例化和连接事实，最多保留 32 个源码位置。额外总线样例最多跨 512 行。未索引、源文件变化、命名不匹配、歧义或预算不足时可能显示 `unresolved`、裁剪或省略该字段。此限制只影响自动补充的终止控制线索。仍可用 `signal`、`search_file`、`snippet` 核对超大模块。`snippet.windows` 可在主位置外附加最多 7 个坐标。
 
 #### 自动附带的事务证据
 
@@ -1435,7 +1497,7 @@ python3 -IB "$TOOL/register_claude.py" --root /path/to/soc --db /local_scratch/s
 
 ## 11 个通用查询工具
 
-命令行通用格式为 `python3 -B lens.py query --db "$DB" 工具名 'JSON对象'`。
+本表列出完整接口，精简配置中 `fault_trace`、`scripts` 和 `origin` 需满足[启用条件](#profiles)。命令行通用格式为 `python3 -I -B lens.py query --db "$DB" 工具名 'JSON对象'`。
 
 | 工具 | 参数示例 | 用途 |
 |---|---|---|
@@ -1479,7 +1541,7 @@ Ruby / Perl 脚本只做静态扫描。跨行语句上限为 24 行或 16,384 �
 
 ```bash
 DB="$HOME/rtl-lens-example-v09.db"
-python3 -I -B lens.py doctor --db "$DB" --client all
+python3 -I -B lens.py doctor --profile lean --db "$DB" --client all
 python3 -I -B lens.py index --db "$DB" --root example -f design.f --scripts scripts
 python3 -I -B lens.py query --db "$DB" overview --json
 python3 -I -B lens.py query --db "$DB" overview module=byte_stage
@@ -1518,10 +1580,10 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 ### MCP 客户端工作流
 
 - [MCP 2025-06-18 及以后](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)的成功工具调用同时返回 `content[0].text` 与等价的 `structuredContent`。单份紧凑结果最多 14,500 字节，整个 JSON-RPC 帧包含两份表示和转义开销。客户端只需取其一。较早协议保留文本返回。
-- [提示词](https://modelcontextprotocol.io/specification/2025-06-18/server/prompts)按需获取。`diagnose` 接收 `symptom`，`connectivity` 接收 `module_and_signal`，`uvm_connections` 接收 `test_or_report`。不支持 prompts 的客户端可以使用随包的 [SKILL.md](skills/rtl-lens/SKILL.md)。
+- [提示词](https://modelcontextprotocol.io/specification/2025-06-18/server/prompts)按需获取。`diagnose` 接收 `symptom`，`connectivity` 接收 `module_and_signal`，`uvm_connections` 接收 `test_or_report`。不支持 prompts 的客户端可以使用随包的 [完整 Skill 目录](skills/rtl-lens/)。
 - [资源](https://modelcontextprotocol.io/specification/2025-06-18/server/resources)提供 `rtl-lens://overview` 和 `rtl-lens://module/{name}`。模块名为普通标识符，遵循同一项目、读取预算、档位和任务状态限制。
 - `search_file` 的 `text` 可为一个字面量或 1 到 8 个字面量的数组，每个最长 512 字符。每行只返回最靠左的一个命中，同位置按输入顺序取首个，数组查询以 `matched` 标出。`file` 只接受已索引的确切文件，目录用 `contains`。
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.31.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`。wheel 内含 `FSDB.md` 和 `skills/rtl-lens/SKILL.md`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.47.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`、`rtl-lens pair`。wheel 内含 `FSDB.md` 和包含分项说明的 `skills/rtl-lens/`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

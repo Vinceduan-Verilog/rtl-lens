@@ -70,9 +70,10 @@ class SelfCheckTests(unittest.TestCase):
         return result
 
     def test_protocol_and_normalization(self):
-        schema = protocol.OBSERVATION["transaction_chain"]["inputSchema"]
-        self.assertEqual(schema["properties"]["self_check"], SELF_CHECK_SCHEMA)
         self.attach()
+        tools = protocol.handle({"method": "tools/list"}, self.reader)["tools"]
+        schema = next(t["inputSchema"] for t in tools if t["name"] == "transaction_chain")
+        self.assertEqual(schema["properties"]["self_check"], SELF_CHECK_SCHEMA)
         out = self.ask()
         self.assertEqual(out["status"], "consistent_on_samples")
         self.assertFalse(out["partial"])

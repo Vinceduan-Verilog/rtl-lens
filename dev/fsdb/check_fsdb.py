@@ -1,6 +1,7 @@
 """Check the bundled capture.sv dump via an isolated RTL Lens stdio session."""
 
 import argparse
+import csv
 import json
 import select
 import subprocess
@@ -78,14 +79,33 @@ class Session:
         return result["structuredContent"]
 
 
-def verify(client):
-    client.rpc(
+def compare_verdi(path, timeline):
+    """Compare the six rows emitted by the documented capture.sv export."""
+    if path.stat().st_size > 16384:
+        raise ValueError("Expected the six-row capture.sv CSV")
+    with path.open("r", encoding="utf-8-sig", newline="") as file:
+        rows = csv.reader(file, strict=True)
+        check("Verdi columns", next(rows, []), ["Time(1ps)", "CLK", "RESET", "ENABLE", "DIN", "Q"])
+        check("Verdi comparison edge count", len(timeline), 3)
+        for ps, edge in zip((15, 25, 35), timeline):
+            for phase, t in (("before", ps - 5), ("at", ps)):
+                signal = edge[phase]
+                data = format(int(signal["data"], 16), "08b")
+                q = format(int(signal["q"], 16), "02x")
+                check(f"Verdi {t}ps", [v.lower() for v in next(rows, [])],
+                      [str(t), signal["clk"], signal["rst_n"], signal["en"], data, q])
+        check("unexpected Verdi tail", next(rows, None), None)
+
+
+def verify(client, verdi_csv=None):
+    response = client.rpc(
         "initialize",
         "initialize",
         protocolVersion="2025-11-25",
         clientInfo=dict(name="fsdb-smoke", version="1"),
         capabilities={},
     )
+    print("MCP", response["serverInfo"]["name"], response["serverInfo"]["version"])
     client.proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     client.proc.stdin.flush()
     tools = client.rpc("tools/list", "tools/list")["tools"]
@@ -107,7 +127,9 @@ def verify(client):
     scopes = client.call("wave_scopes", signal="q", prefix="tb")
     check("dumped target", TARGET["scope"] in scopes["scopes"], True)
     check("follow-up", plan["next_call"]["name"], "wave_read")
-    edges = client.call("wave_read", "edges", **plan["next_call"]["arguments"], clock="clk")
+    next_args = dict(plan["next_call"]["arguments"])
+    check("planned clock", next_args.setdefault("clock", "clk"), "clk")
+    edges = client.call("wave_read", "edges", **next_args)
     check("edge status", edges["status"], "observed")
     check("start tick", edges["start_tick"], tick(10))
     check("coverage through", edges["through_tick"], tick(35))
@@ -138,6 +160,9 @@ def verify(client):
     check("limited window", cut["status"], "partial")
     check("cut reason", "change_limit" in cut["stops"], True)
     check("incomplete coverage", int(cut["through_tick"]) < int(tick(35)), True)
+    if verdi_csv is not None:
+        compare_verdi(verdi_csv, edges["timeline"])
+        print("PASS Verdi CSV: 6 timestamps, 30 pin values, 1ps units")
     print(f"FSDB unit {unit}   reader address-space cap {info['reader_mib']} MiB")
     print(f"Server HWM {hwm(client.proc.pid) or 'n/a'} KiB. Child samples are lower bounds.")
 
@@ -147,6 +172,8 @@ def main():
     parser.add_argument("--fsdb", required=True, help="Closed capture.fsdb from the example")
     parser.add_argument("--fsdb-reader", required=True, help="Absolute path to the trusted helper")
     parser.add_argument("--fsdb-mib", type=int, default=4096)
+    parser.add_argument("--profile", choices=("lean", "full"), default="full")
+    parser.add_argument("--verdi-csv", type=Path, help="Independent capture.sv fsdbreport export")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         db = ["--db", str(Path(tmp) / "index.db")]
@@ -158,6 +185,8 @@ def main():
         cmd = [
             *LENS,
             "serve",
+            "--profile",
+            args.profile,
             *db,
             "--fsdb",
             args.fsdb,
@@ -168,7 +197,7 @@ def main():
         ]
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
-                verify(Session(proc))
+                verify(Session(proc), args.verdi_csv)
                 proc.stdin.close()
                 check("server exit", proc.wait(timeout=5), 0)
             finally:

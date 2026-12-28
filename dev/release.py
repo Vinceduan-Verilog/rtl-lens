@@ -14,12 +14,62 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Non-code fixtures are reviewed by path. No capture, generated run, or
+# nested archive belongs in the source distribution, even when tracked.
+SOURCE_TYPES = {
+    ".py", ".md", ".toml", ".yml", ".yaml", ".cpp", ".h", ".sh",
+    ".sv", ".svh", ".v", ".vh", ".rb", ".pl", ".f",
+}
+EXTRA_FILES = {
+    "LICENSE", ".gitattributes", ".gitignore",
+    "skills/rtl-lens/examples/mechanism.json",
+    "skills/rtl-lens/examples/ring/contract.json",
+    "dev/ownership/chain.map", "dev/ownership/chain.txt",
+    "dev/ownership/crossing.txt", "dev/ownership/fields.map",
+    "dev/ownership/mapped.txt", "dev/ownership/path.json",
+    "dev/ownership/path.txt", "dev/ownership/sample.txt",
+    "dev/ownership/transactions.txt",
+}
+
+
+def check_source_file(path, content):
+    """Reject unexpected data files before extraction or package execution."""
+    parts = path.lower().split("/")
+    if (path not in EXTRA_FILES and Path(path).suffix not in SOURCE_TYPES
+            or {"runs", "simv.daidir", "csrc", "verdilog"} & set(parts)
+            or any(re.search(r"\.(?:fsdb|vcd|fst|vpd|wlf|shm|vvp)(?:\.|$)", p) for p in parts)
+            or b"\0" in content):
+        raise ValueError("Unexpected data in source release: " + path)
+    content.decode("utf-8-sig")
+
+
 PACKAGE_DATA = {
     "native/fsdb/build.sh",
+    "native/fsdb/build-bounded.sh",
+    "dev/fsdb/check_fsdb.py",
+    "dev/fsdb/capture.sv",
+    "dev/fsdb/README.md",
     "native/fsdb/reader.cpp",
     "native/fsdb/README.md",
     "FSDB.md",
     "skills/rtl-lens/SKILL.md",
+    "skills/rtl-lens/references/design.md",
+    "skills/rtl-lens/references/uvm.md",
+    "skills/rtl-lens/references/transactions.md",
+    "skills/rtl-lens/references/verification.md",
+    "skills/rtl-lens/references/transfer.md",
+    "skills/rtl-lens/references/evidence.md",
+    "skills/rtl-lens/scripts/lens_bridge.py",
+    "skills/rtl-lens/scripts/pairs.py",
+    "skills/rtl-lens/scripts/records.py",
+    "skills/rtl-lens/scripts/replay.py",
+    "skills/rtl-lens/scripts/report.py",
+    "skills/rtl-lens/scripts/rtl_pair.py",
+    "skills/rtl-lens/scripts/waves.py",
+    "skills/rtl-lens/examples/mechanism.json",
+    "skills/rtl-lens/examples/ring/contract.json",
+    "skills/rtl-lens/examples/ring/queue.sv",
+    "skills/rtl-lens/examples/ring/tb.sv",
 }
 
 
@@ -69,6 +119,7 @@ def build(folder, commit, version, full):
                 raise ValueError("Unexpected archive path")
             if info.external_attr >> 16 == 0o120777:
                 raise ValueError("Unexpected symbolic link in source release")
+            check_source_file(path, archive.read(info))
         archive.extractall(folder)
     project = folder / prefix
     if f'"version": "{version}"' not in (project / "protocol.py").read_text(encoding="utf8"):
@@ -106,6 +157,15 @@ def build(folder, commit, version, full):
     )
     # Launch the installed module without the working tree or a user site on sys.path.
     run(folder, str(target / "rtl_lens" / "lens.py"), "doctor", "--json")
+    lens = str(target / "rtl_lens" / "lens.py")
+    for command in ([], ["pair"]):
+        installed_version = subprocess.check_output(
+            [sys.executable, "-I", "-B", "-X", "utf8", lens, *command, "--version"], cwd=folder
+        ).decode("utf8").strip()
+        if installed_version != version:
+            raise ValueError("Installed entry point version differs from pyproject.toml")
+    contract = target / "rtl_lens/skills/rtl-lens/examples/ring/contract.json"
+    run(folder, lens, "pair", "gate", "--contract", str(contract))
     return source, wheel
 
 

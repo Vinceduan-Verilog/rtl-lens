@@ -84,7 +84,32 @@ class CLIViews(unittest.TestCase):
         tools = [t["name"] for t in json.loads(response)["result"]["tools"]]
         self.assertIn("overview", tools)
         self.assertNotIn("index_refresh", tools)
+        lean = json.loads(self.run_cli(
+            "doctor", "--db", str(self.db), "--profile", "lean", "--json", "--client", "claude"
+        ))["configs"]["claude"]["mcpServers"]["rtl-lens"]
+        reply = subprocess.check_output(
+            [lean["command"], *lean["args"]],
+            input=b'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n',
+            cwd=self.base,
+            timeout=30,
+        )
+        names = {t["name"] for t in json.loads(reply)["result"]["tools"]}
+        self.assertEqual(names, set(tools) - {"origin", "scripts", "fault_trace"})
+        self.assertEqual(len(names), 8)
         self.assertIn(b"[mcp_servers.rtl-lens]\n", self.run_cli("doctor", "--client", "codex"))
+
+    def test_specialist_cli_inputs_accept_both_spellings(self):
+        logs = HOME / "dev" / "ownership"
+        cmd = ("query", "--db", str(self.db), "--capture", str(logs / "path.txt"),
+               "transaction_chain")
+        checks = json.loads((logs / "path.json").read_text(encoding="utf8"))
+        for args in (checks, {"answer_review": {"lines": [1]}}, {"monitor": {}}):
+            key, value = next(iter(args.items()))
+            with self.subTest(key=key):
+                short = json.loads(self.run_cli(*cmd, key + "=" + json.dumps(value)))
+                explicit = json.loads(self.run_cli(*cmd, json.dumps(args)))
+                self.assertEqual(short, explicit)
+                self.assertNotIn("error", short)
 
     def test_doctor_invalid_root_and_db(self):
         report = self.run_cli(

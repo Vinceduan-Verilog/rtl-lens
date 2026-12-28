@@ -14,7 +14,7 @@ import test_time39 as budget
 
 class WorkflowTests(unittest.TestCase):
     def test_skill_example_and_negative_control(self):
-        path = Path(__file__).resolve().parents[1] / "skills/rtl-lens/SKILL.md"
+        path = Path(__file__).resolve().parents[1] / "skills/rtl-lens/references/verification.md"
         example = re.search(r'^\{"answer_review":.*$', path.read_text("utf8"), re.M)
         params = json.loads(example[0])["answer_review"]
         ask = test_submission31.Submission().ask

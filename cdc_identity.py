@@ -4,7 +4,6 @@ import re
 from collections import defaultdict, deque
 from itertools import groupby, islice
 
-import chain_coverage
 import reverse_transaction as rev
 from consumption_review import _CONFLICT, _SUPPORTED
 from reset_barrier import affects
@@ -333,7 +332,11 @@ def review(samples, draft="", *, window_index=None):
     paths = [(group, *path) for group in groups for path in _paths(group)]
     if not paths:
         return {}
-    cited = set(chain_coverage._mentions(draft)) if draft else set()
+    cited = set()
+    if draft:
+        import chain_coverage
+
+        cited.update(chain_coverage._mentions(draft))
     ports = [p for group in groups for p in group if p.port in ("r", "w")]
     selected = _select(paths, cited, ports)
     if not selected:

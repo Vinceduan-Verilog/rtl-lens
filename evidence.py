@@ -492,6 +492,8 @@ class Source:
         visit=None,
         stop_on_gap=False,
         anchor=None,
+        *,
+        reserve_chain=True,
     ):
         """OR-match literal tokens. Bounds are inclusive. The callback gets complete log rows."""
         lo, hi = _instant(start), _instant(end)
@@ -576,7 +578,8 @@ class Source:
             time_unit = "mixed"
             warn("Mixed units. Comparisons use raw numbers without conversion.")
         reserve_path = (
-            tail
+            reserve_chain
+            and tail
             and not vcd
             and not (terms or start or end or visit or stop_on_gap)
             and hasattr(self, "chain_rules")

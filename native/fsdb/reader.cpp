@@ -12,6 +12,9 @@
 #include <string_view>
 #include <vector>
 #include <fcntl.h>
+#ifdef RTL_LENS_BOUNDED_PORTS
+#include <sys/stat.h>
+#endif
 #include <unistd.h>
 #ifdef _WIN32
 #include <io.h>
@@ -65,7 +68,10 @@ std::string timescale(const char *raw) {
     throw Error{"timescale"};
 }
 
-Time ticks(fsdbTag64 t) {
+// SDK releases may declare fsdbTag64 and fsdbHLTag as distinct types.
+template<typename DigitalTag>
+Time ticks(const DigitalTag &t) {
+    static_assert(sizeof(t.H) == 4 && sizeof(t.L) == 4, "Expected two 32-bit tag fields");
     return (Time(t.H) << 32) | static_cast<std::uint32_t>(t.L);
 }
 
@@ -77,11 +83,12 @@ fsdbTag64 digital_tag(Time n) {
 }
 
 fsdbXTag xtag(Time n) {
-    // Digital FsdbReader tags share the fsdbTag64 representation.
-    fsdbTag64 t = digital_tag(n);
+    // Assign named halves, independent of their in-memory order.
+    const auto t = digital_tag(n);
     fsdbXTag x{};
-    static_assert(sizeof(x) == sizeof(t) && sizeof(t) == 8, "Check the Reader tag ABI");
-    std::memcpy(&x, &t, sizeof(t));
+    static_assert(sizeof(x.hltag) == 8, "Check the Reader tag ABI");
+    x.hltag.H = t.H;
+    x.hltag.L = t.L;
     return x;
 }
 
@@ -398,7 +405,8 @@ struct Cursor {
 };
 
 void query(ffrObject &db, Tree &tree, FILE *out, const std::string &unit,
-           Time first, Time last, unsigned limit, std::optional<Time> resume) {
+           Time first, Time last, unsigned limit, std::optional<Time> resume,
+           [[maybe_unused]] bool allow_alias) {
     tree.scan(db);
     std::vector<fsdbVarIdcode> ids;
     unsigned row_bytes = 0;
@@ -411,9 +419,24 @@ void query(ffrObject &db, Tree &tree, FILE *out, const std::string &unit,
     }
     if (ids.empty() || ids.size() > max_signals) throw Error{"unsupported"};
     if (db.ffrResetSignalList() != FSDB_RC_SUCCESS) throw Error{"load"};
+    // Some physical FSDBs store an input port under the driving signal's ID.
+    // A successful explicit Add may only appear under that ID after loading.
+#ifdef RTL_LENS_BOUNDED_PORTS
+    std::vector<fsdbVarIdcode> deferred;
+    const auto max_id = db.ffrGetMaxVarIdcode();
+#endif
     for (auto id : ids) {
-        if (db.ffrAddToSignalList(id) != FSDB_RC_SUCCESS || !db.ffrIsInSignalList(id))
+        if (db.ffrAddToSignalList(id) != FSDB_RC_SUCCESS) throw Error{"load"};
+        if (!db.ffrIsInSignalList(id)) {
+#ifdef RTL_LENS_BOUNDED_PORTS
+            if (!allow_alias || !max_id || max_id > 4096 || !id || id > max_id ||
+                db.ffrIsMiddleOrComputedVar(id))
+                throw Error{"load"};
+            deferred.push_back(id);
+#else
             throw Error{"load"};
+#endif
+        }
     }
     auto a = xtag(first), b = xtag(last);
     if (db.ffrIsViewWindowSet() || db.ffrSetViewWindow(&a, &b) != FSDB_RC_SUCCESS ||
@@ -421,12 +444,39 @@ void query(ffrObject &db, Tree &tree, FILE *out, const std::string &unit,
     if (db.ffrLoadSignals() != FSDB_RC_SUCCESS) throw Error{"load"};
     if (!db.ffrIsViewWindowSet()) throw Error{"window"};
 
+#ifdef RTL_LENS_BOUNDED_PORTS
+    Cursor pending[max_signals]{};
+    if (!deferred.empty()) {
+        // A split port can map to two physical drivers. The total count of
+        // selected physical IDs may never exceed the normal 16-signal budget.
+        const auto budget = std::min<size_t>(max_signals, ids.size() + deferred.size());
+        size_t selected = 0;
+        for (fsdbVarIdcode id = 1; id <= max_id; ++id)
+            if (db.ffrIsInSignalList(id) && ++selected > budget) throw Error{"load"};
+        if (!selected) throw Error{"load"};
+        for (auto id : ids)
+            if (std::find(deferred.begin(), deferred.end(), id) == deferred.end() &&
+                !db.ffrIsInSignalList(id)) throw Error{"load"};
+        // Confirm every deferred logical port before emitting even the header.
+        // Retain its handle for the normal read; do not load the signal twice.
+        for (size_t i = 0; i < tree.signals.size(); ++i) {
+            auto id = tree.signals[i].id;
+            if (std::find(deferred.begin(), deferred.end(), id) == deferred.end()) continue;
+            auto *h = pending[i].h = db.ffrCreateVCTrvsHdl(id);
+            if (!h || !h->ffrHasIncoreVC()) throw Error{"read", static_cast<int>(i)};
+        }
+    }
+#endif
     // Reserve space for all start and end records. Share the rest fairly.
     limit = std::min(limit, (output_bytes - 80u * 1024) / row_bytes);
     std::fprintf(out, "RTLENS_FSDB_1\t%s\n", unit.c_str());
     index = 0;
     for (auto &s : tree.signals) {
-        Cursor cursor{db.ffrCreateVCTrvsHdl(s.id), index++, s.width};
+        Cursor cursor{nullptr, index++, s.width};
+#ifdef RTL_LENS_BOUNDED_PORTS
+        std::swap(cursor.h, pending[cursor.index].h);
+#endif
+        if (!cursor.h) cursor.h = db.ffrCreateVCTrvsHdl(s.id);
         cursor.emit(out, first, last, limit, resume);
     }
     if (db.ffrUnloadSignals() != FSDB_RC_SUCCESS) throw Error{"read"};
@@ -507,7 +557,13 @@ void run(int argc, char **argv, FILE *out) {
         (bounds.known_hi && last > ticks(bounds.hi)) ||
         (type == FSDB_XTAG_TYPE_L && last > UINT32_MAX)) throw Error{"range"};
     auto resume = last_pause(*db, bounds, first, last);
-    query(*db, tree, out, unit, first, last, static_cast<unsigned>(limit), resume);
+    bool allow_alias = false;
+#ifdef RTL_LENS_BOUNDED_PORTS
+    struct stat info_file {};
+    allow_alias = stat(argv[1], &info_file) == 0 && S_ISREG(info_file.st_mode) &&
+                  info_file.st_size > 0 && info_file.st_size <= (64LL << 20);
+#endif
+    query(*db, tree, out, unit, first, last, static_cast<unsigned>(limit), resume, allow_alias);
 }
 } // namespace
 

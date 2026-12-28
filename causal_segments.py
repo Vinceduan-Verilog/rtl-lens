@@ -5,10 +5,7 @@ A route is an inspection list. Adjacency is never an ownership relation.
 import re
 from collections import Counter
 
-import cdc_edges
-import chain_coverage
 import channel_review
-import precompute
 import reverse_transaction as rev
 from consumption_review import _CONFLICT, _SUPPORTED, _gates, _phases, _REPORT, _assertion
 
@@ -101,6 +98,8 @@ def _crossing(probes, anchor, path, seen):
 
 def _delta(probes, read, post):
     """Show shared fields on an adjacent state observation, without inferring cause."""
+    import chain_coverage
+
     options = [p for p in probes if p.tick == read.tick and p.scope == post.scope
                and p.phase == "pre" and chain_coverage._related(p, post)]
     if len(options) != 1:
@@ -119,6 +118,8 @@ def _delta(probes, read, post):
 
 
 def review(rows, args, out, samples, *, references=None, contexts=None):
+    import chain_coverage
+
     draft = args.get("draft", "")
     mentions = chain_coverage._mentions(draft) if references is None else references
     seen = set(mentions)
@@ -158,6 +159,8 @@ def review(rows, args, out, samples, *, references=None, contexts=None):
         stage("enqueue", [w])
         evidence = chain_coverage._visibility(probes, pair, mentions, contexts=contexts)
         if evidence:
+            import cdc_edges
+
             result["visibility"] = evidence
             edges = cdc_edges.timeline(probes, w, r)
             if edges:
@@ -199,6 +202,8 @@ def review(rows, args, out, samples, *, references=None, contexts=None):
     # previous edge. Do not report active level alone as a transfer.
     launches, transfers = set(), {}
     targets = focus | seen | {anchor}
+    import precompute
+
     pipeline = precompute.review(probes, anchor, targets, seen)
     if pipeline:
         result["precompute"] = pipeline

@@ -15,6 +15,7 @@ from pathlib import Path
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tool_profile
 import wave_tools
 from input_paths import validate_input_dirs
 
@@ -89,9 +90,13 @@ def _build(args):
         "serve",
         "--db",
         str(db),
+        "--profile",
+        args.tool_profile,
         "--root",
         str(root),
     ]
+    for group in dict.fromkeys(args.tool_groups):
+        command.extend(["--enable", group])
     for options in _REPEAT:
         for value in getattr(args, options[-1][2:]):
             if options[0] != "--exclude":
@@ -109,6 +114,7 @@ def _build(args):
         raise ValueError("--snapshot-dir requires --capture")
     if args.chain_map is not None and args.capture is None:
         raise ValueError("--chain-map requires --capture")
+    source = None
     if args.capture is not None:
         # Bind a single explicit file. Claude can re-open this path on a future start.
         from evidence import Source
@@ -141,6 +147,7 @@ def _build(args):
             if source.summary()["format"] == "vcd":
                 raise ValueError("Snapshots require a sampled text or JSONL log")
             command.extend(["--snapshot-dir", str(directory(args.snapshot_dir))])
+    tool_profile.validate_options(args, source)
     if args.no_uvm_auto:
         command.append("--no-uvm-auto")
     if args.auto_refresh:
@@ -163,6 +170,7 @@ def _build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    tool_profile.add_options(parser, default="lean")
     wave_tools.add_options(parser)
     parser.add_argument(
         "--chain-map", type=Path, help="Downstream transfer, transform and report event map"

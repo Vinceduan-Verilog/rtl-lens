@@ -7,7 +7,6 @@ from collections import Counter, deque
 from decimal import Decimal
 
 import causal_segments
-import chain_coverage
 import channel_review
 import early_state
 import first_anomaly as onset
@@ -133,6 +132,8 @@ _AXI = re.compile(r"(?<![a-z0-9_])(aw|ar|w|b|r)(?![a-z0-9_])", re.I)
 
 def _claims(contexts):
     """Only a single affirmative statement bound to one physical log line."""
+    import chain_coverage
+
     for line, texts in contexts.items():
         claims = set()
         for text in dict.fromkeys(texts):

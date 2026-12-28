@@ -15,7 +15,7 @@ CONTEXT_SCHEMA = {
 }
 WINDOWS_SCHEMA = {
     "type": "array",
-    "description": "Other locations. Inherit primary file/context if omitted. Use 0..24. No also.",
+    "description": "Other locations. Inherit primary file/context if omitted. Use 0..24.",
     "minItems": 1,
     "maxItems": 7,
     "items": {
@@ -336,7 +336,7 @@ def _package(groups, rows, selected, adjustments):
         if any(piece["clipped_lines"] for piece in pieces):
             hints.append(
                 "Retry clipped_ranges separately with context=0. "
-                "Use search_file for literals past the 400-character line cap."
+                "Check the original file for literals past the 400-character line cap."
             )
         result["hint"] = " ".join(hints)
     return result

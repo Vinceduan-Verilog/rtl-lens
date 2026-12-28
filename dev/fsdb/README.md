@@ -4,7 +4,7 @@
 
 ## 先在没有 SDK 的机器上检查原生接口
 
-从源码根目录运行 `python3 -I -B dev/fsdb/mock/check.py`。需要可用的 C++17 编译器，默认命令为 `g++`，也可以把 `CXX` 设成编译器的完整路径。脚本在临时目录编译生产版 `reader.cpp`，用合成树、四态值和故障场景检查窗口、数组、加载次序和协议。模拟头需要专用编译宏，生产构建不使用此目录。该测试无法确认站点 SDK 的接口、ABI、实际读盘量和峰值内存。
+在仓库或离线 ZIP 根目录运行 `python3 -I -B dev/fsdb/mock/check.py`，分别验证严格和受限端口两种构建。wheel 仅带真实站点的小样例与验收脚本。需要可用的 C++17 编译器，默认命令为 `g++`，也可以把 `CXX` 设成编译器的完整路径。脚本在临时目录编译生产版 `reader.cpp`，用合成树、四态值和故障场景检查窗口、数组、加载次序和协议。模拟头需要专用编译宏，生产构建不使用此目录。该测试无法确认站点 SDK 的接口、ABI、实际读盘量和峰值内存。
 
 ## 1. 生成测试波形
 
@@ -44,6 +44,8 @@ python3 -IB dev/fsdb/check_fsdb.py \
   --fsdb-reader "$root/native/fsdb/build/rtl-lens-fsdb"
 ```
 
+默认先用严格版。若已确认端口的 ID 延后映射，可按[端口限制](../../native/fsdb/README.md#bounded-ports)单独构建，并把上面命令的读取器参数改为打印出的新路径。小型测试台在 V-2023.12-SP2 上使用了受限端口版。两种构建均需要站点自己的 SDK。
+
 脚本会在临时目录构建完整索引，依次检查工具发现、`wave_plan` 的 5 条候选信号、`wave_info` 的时间单位、`wave_scopes` 的实例名、`wave_read` 的三组查询。校验失败时返回非零退出码。全部通过时应显示 `PASS example waveform and MCP contract`。
 
 | 上升沿 | en | data | 上一时刻 q | 本时刻最终 q |
@@ -57,3 +59,18 @@ python3 -IB dev/fsdb/check_fsdb.py \
 - 只读 `clk`，每条信号限制 2 次变化。预期 `partial`、`change_limit`，且 `through_tick` 早于 35 ps。这是脚本刻意触发的截断。
 
 每次 RPC 的耗时包含本地 stdio 往返。Linux 下脚本每约 5 ms 尝试采样服务直接子进程的 `VmHWM`，单独报告服务进程自身的 `VmHWM`。子进程读数仅是下界，短命进程或受限的 `/proc` 可能显示 `n/a`。`--fsdb-mib` 默认限制单个读取器的虚拟地址空间为 4096 MiB。此例无法验证大型设计的总内存、读盘量或延迟，请在目标作业配额下另做代表性窗口的实测。
+
+## 3. 与 Verdi 独立导出逐点复查
+
+以下命令使用同一份已关闭的 capture.fsdb。示例在出现上述延后端口映射的站点使用受限版。严格版已通过时可直接用严格版路径。
+
+```bash
+READER=$(bash native/fsdb/build.sh --bounded-ports)
+fsdbreport "$work/capture.fsdb" -bt 10ps -et 35ps -s \
+  /tb/dut/clk -a CLK /tb/dut/rst_n -a RESET /tb/dut/en -a ENABLE \
+  /tb/dut/data -a DIN /tb/dut/q -a Q -of h -csv -o "$work/reference.csv"
+python3 -I -B -X utf8 dev/fsdb/check_fsdb.py --profile lean \
+  --fsdb "$work/capture.fsdb" --fsdb-reader "$READER" --verdi-csv "$work/reference.csv"
+```
+
+核对 CSV 中单位为 1 ps 的 10、15、20、25、30、35 六行。仅 Q 为两位十六进制，DIN 取八位二进制。测试台在两个时钟边沿之间不修改输入，因此 10、20、30 ps 处的最终值分别对应下一上升沿前值。此对应关系仅对该测试台成立。缺行、额外行、时基不符或任一值错都会失败。若站点输出格式不同，先按实际工具格式确认各列，不能忽略不符项。

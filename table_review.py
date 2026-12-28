@@ -7,7 +7,7 @@ from collections import Counter, namedtuple
 from answer_numbers import _POWERS, _WORD, _convert
 from consumption_review import _columns
 from evidence import _LOG_TIME, _NUMBER, _timestamp
-from sample_check import _number
+from numeric_evidence import FIELD_NAME as _NAME, unsigned_text as _unsigned
 
 _LINE = re.compile(
     r"(?:物理|原始|引用)?(?:日志|log)?(?:物理)?(?:行号?|lines?)|证据行号?|L",
@@ -31,7 +31,6 @@ _AT_LINE = re.compile(
 _MORE_LINES = re.compile(
     r"@\s*[0-9]|(?<!\w)(?:[Ll#]\s*[1-9][0-9]*|第\s*[1-9][0-9]*\s*行)(?!\w)", re.ASCII
 )
-_NAME = r"[A-Za-z_][A-Za-z_0-9]{0,63}"
 _ACTUAL = r"(?:实际|实测|采样|观察|观测|日志)值?|(?i:actual|observed)"
 _FIELD = re.compile(
     rf"(?:{_ACTUAL})(?:\s+({_NAME})|\s*\(\s*({_NAME})\s*\))|"
@@ -222,12 +221,6 @@ def _record(row):
     except (ValueError, RecursionError):
         return None
     return _Record(row["line"], stamp, unit, event, fields)
-
-
-def _unsigned(text):
-    if isinstance(text, str) and len(text) <= 513 and re.fullmatch(_WORD, text, re.I | re.ASCII):
-        return _number(text.replace("_", ""))
-    return None
 
 
 def _field_issue(lines, name, raw, claimed):

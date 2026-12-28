@@ -243,6 +243,11 @@ def tier(client, name, expect=None):
 
 def exercise(c, db, args, report):
     report["mcp"] = c.initialize()
+    if args.profile:
+        report["mcp"]["profile"] = args.profile
+        expected = 14 if args.profile == "lean" else 17
+        if report["mcp"]["tools"] != expected:
+            raise RuntimeError("Unexpected managed tool count for " + args.profile)
     n = args.instances
     tail = "u%07d" % (n - 1)
 
@@ -333,6 +338,7 @@ def exercise(c, db, args, report):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--profile", choices=("lean", "full"), help="Test a specific MCP tool list")
     ap.add_argument("--instances", type=int, default=100000)
     ap.add_argument(
         "--files",
@@ -368,6 +374,8 @@ def main():
             "--db",
             str(db),
         ]
+        if args.profile:
+            cmd.extend(["--profile", args.profile])
         with tempfile.TemporaryFile(dir=tmp) as log:
             c = Stdio(cmd, log)
             try:

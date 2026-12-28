@@ -5,7 +5,6 @@ from collections import Counter, deque
 from functools import lru_cache
 from itertools import islice
 
-import chain_coverage
 import channel_review
 import first_anomaly as onset
 import reverse_transaction as rev
@@ -255,7 +254,13 @@ def _leads(batch, claims, cited, failures):
     yield from found.values()
 
 
-def _descriptions(mentions):
+def _descriptions(text):
+    # Timeline queries have no draft. Keep the report parser out of those reads.
+    if not text:
+        return {}, set(), set()
+    import chain_coverage
+
+    mentions = chain_coverage._mentions(text, annotate=False)
     failures, changed = set(), set()
     for n, contexts in chain_coverage._clauses(mentions).items():
         for text, targets in contexts:
@@ -266,7 +271,7 @@ def _descriptions(mentions):
                 failures.add(n)
             if _WAIT.search(text) and _CHANGE.search(text):
                 changed.add(n)
-    return failures, changed
+    return mentions, failures, changed
 
 
 def review(samples, draft="", *, window_index=None):
@@ -274,8 +279,7 @@ def review(samples, draft="", *, window_index=None):
     if not samples:
         return {}
     text = draft if isinstance(draft, str) and len(draft) <= 32768 else ""
-    mentions = chain_coverage._mentions(text, annotate=False)
-    failures, changed = _descriptions(mentions)
+    mentions, failures, changed = _descriptions(text)
     claims = {}
     for line, fields, phase in islice(onset._claims(text), 8):
         # Competing claims for one physical row need an explicit first.field.

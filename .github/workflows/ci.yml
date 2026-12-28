@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Compile and exercise the C++17 reader with synthetic FFR
+      - name: Compile and exercise strict and bounded C++17 readers with synthetic FFR
         run: python -I -B dev/fsdb/mock/check.py
       - name: Check search correctness on dense name ranges
         run: python -I -B dev/bench_search26.py --rows 100000 --rounds 3
@@ -75,7 +75,7 @@ jobs:
           python -m pip install 'setuptools>=70.1' wheel 'pyslang>=11,<12'
           iverilog -V
           python -I -c "from pyslang import ast"
-      - name: Require real SVA compilation and indexed binding
+      - name: Require real SVA compilation, indexed binding and paired Icarus replay
         run: |
           python -I -B -X utf8 - <<'PY'
           import sys
@@ -85,6 +85,7 @@ jobs:
               "test_assertion_compile45.RealCompiler",
               "test_compile_review45.IndexedCompiler",
               "test_compile_scope45",
+              "test_pair47.PairCLI.test_compiled_mutant_health_and_real_stdio",
           ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped or not result.testsRun:

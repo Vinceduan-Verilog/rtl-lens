@@ -2,10 +2,17 @@
 # Build in place against the site's installed Linux FsdbReader SDK.
 set -euo pipefail
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -le 1 ]] || fail 'Usage: bash build.sh [/absolute/path/to/rtl-lens-fsdb]'
+name=rtl-lens-fsdb
+if [[ ${1:-} = --bounded-ports ]]; then
+    name=$name-bounded
+    shift
+fi
+[[ $# -le 1 ]] || fail 'Usage: bash build.sh [--bounded-ports] [/absolute/path/to/reader]'
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
-target=${1:-"$src/build/rtl-lens-fsdb"}
+target=${1:-"$src/build/$name"}
 [[ $target = /* && ! -d $target ]] || fail 'Choose an absolute executable file path.'
+set --
+if [[ $name = rtl-lens-fsdb-bounded ]]; then set -- -DRTL_LENS_BOUNDED_PORTS; fi
 verdi=${VERDI_HOME:-${NOVAS_HOME:-}}
 sdk=${FSDB_READER_HOME:-$verdi/share/FsdbReader}
 [[ -n $verdi || -n ${FSDB_READER_HOME:-} ]] || fail 'Set VERDI_HOME or FSDB_READER_HOME.'
@@ -27,7 +34,7 @@ command -v "$cxx" >/dev/null || fail 'Set CXX to a C++17 compiler.'
 mkdir -p -- "$(dirname -- "$target")"
 tmp=$(mktemp "$target.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
-"$cxx" -m64 -DLINUX -std=c++17 -O2 -Wall -Wextra -isystem "$include" "$src/reader.cpp" \
+"$cxx" -m64 -DLINUX "$@" -std=c++17 -O2 -Wall -Wextra -isystem "$include" "$src/reader.cpp" \
     -L"$lib" -Wl,-rpath,"$lib" -Wl,--no-as-needed -lnffr -lnsys \
     -pthread -ldl -lrt -lm -lz -Wl,--as-needed -o "$tmp"
 chmod 755 "$tmp"

@@ -16,7 +16,9 @@ using byte_T=unsigned char;
 using fsdbVarIdcode=unsigned;
 using uint_T=unsigned;
 struct fsdbTag64 { unsigned L,H; };
-union fsdbXTag { fsdbTag64 tick; fsdbTag64 hltag; double other; };
+// Force the reader to use the named fields of two distinct digital tag types.
+struct fsdbHLTag { unsigned H,L; };
+union fsdbXTag { fsdbTag64 tick; fsdbHLTag hltag; double other; };
 struct fsdbDumpOffRange { fsdbXTag begin,end; };
 enum fsdbRC { FSDB_RC_SUCCESS=18, FSDB_RC_FAILURE=19 };
 enum fsdbXTagType { FSDB_XTAG_TYPE_L, FSDB_XTAG_TYPE_HL, FSDB_XTAG_TYPE_FLOAT };
@@ -119,8 +121,8 @@ struct ffrObject {
         count=sim("gap_zero")?0:sim("gap_pair")?2:1;
         ranges=sim("gap_null")?nullptr:pauses;
         auto range=[this](unsigned i,Tick a,Tick b) {
-            pauses[i].begin.hltag=mk(a);
-            pauses[i].end.hltag=mk(b);
+            pauses[i].begin.hltag={unsigned(a>>32),unsigned(a)};
+            pauses[i].end.hltag={unsigned(b>>32),unsigned(b)};
         };
         range(0,12,14);
         if(sim("gap_pair")) { range(0,16,17); range(1,12,14); }
@@ -174,12 +176,23 @@ struct ffrObject {
         ids.push_back(id); return FSDB_RC_SUCCESS;
     }
     fsdbRC ffrSetViewWindow(fsdbXTag *x,fsdbXTag *y) {
-        a=as_number(x->tick); b=as_number(y->tick);
+        a=(Tick(x->hltag.H)<<32)|x->hltag.L;
+        b=(Tick(y->hltag.H)<<32)|y->hltag.L;
         log_call("window "+std::to_string(a)+" "+std::to_string(b));
         window=!sim("ignored");
         return sim("reject")?FSDB_RC_FAILURE:FSDB_RC_SUCCESS;
     }
+    unsigned ffrGetMaxVarIdcode() {
+        return sim("port_huge") ? 4097 : sim("port_no_limit") ? 0 : 4096;
+    }
+    bool_T ffrIsMiddleOrComputedVar(unsigned) { return sim("port_computed"); }
     bool_T ffrIsInSignalList(unsigned id) {
+        auto m=std::getenv("SDK_STUB");
+        if (m && std::strncmp(m,"port_",5)==0) {
+            if (id==1 || id==11 || (loaded && id==2 && sim("port_lost"))) return false;
+            if (loaded && !sim("port_empty") && (id==21 || id==22 || (id==23 && sim("port_excess"))))
+                return true;
+        }
         return !sim("ignored_id") && std::find(ids.begin(),ids.end(),id)!=ids.end();
     }
     bool_T ffrIsViewWindowSet() { log_call("verify"); return window || sim("stale_window"); }
