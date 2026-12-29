@@ -2,6 +2,13 @@
 
 These notes describe past versions. See the [current setup and quick start](README.en.md).
 
+## Version 0.48.0
+
+- Include the transport candidate, packed handshake checks and the optional bounded-dependency reader.
+- Add opt-in source selection, owner lookup, failure-time parsing and clock-based windows to `wave_read`. Keep the manual workflow, limits and source checks.
+- Reuse bounded declaration results and return compact evidence with auto reads. Report ambiguity, omitted signals and partial observations.
+- Use `verdi-review` locally to export a session from saved observations or direct reads. Launch the GUI only with the explicit CLI flag.
+
 ## Version 0.47.0
 
 - Add an optional paired FIFO experiment to the existing Skill. The new `pair` command checks protocol eligibility, selects a matched pair of requests and verifies both revisions. The included Icarus example records the expected result before compilation and separates prefetch, first failure and actual consumption.

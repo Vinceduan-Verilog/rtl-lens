@@ -10,6 +10,19 @@ def _targets(result):
     signals = result.get("signals", ())
     if signals:
         yield "lead", signals[0], 6
+        # When the symptom points to a buffer write, show a related allocation
+        # from the same disclosed instance definition, within the original budget.
+        lead = signals[0]
+        if ("ordering" in result.get("categories", ()) and lead.get("tier") == "full"
+                and lead.get("kind") == "driver" and lead.get("module")):
+            from debug_clues import fields
+            if fields(lead.get("signal", "")) & {"reorder", "buffer", "ram", "mem", "storage"}:
+                for other in signals[1:]:
+                    if (other.get("kind") == "driver" and other.get("tier") == "full"
+                            and other.get("module") == lead["module"] and other.get("file") == lead.get("file")
+                            and fields(other.get("signal", "")) & {"available", "free", "eligible", "reserved"}):
+                        yield "ownership", other, 3
+                        break
     checks = result.get("final_checks") or {}
     if checks.get("needs_refresh") or not checks.get("sites"):
         return

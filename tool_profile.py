@@ -188,6 +188,12 @@ def check_request(tools, name, args):
     if not isinstance(args, dict):
         return  # The shared validator handles malformed input.
     missing = [k for k in tools[name]["inputSchema"]["required"] if k not in args]
+    if name == "wave_scopes" and (missing or args.keys() - fields.keys()):
+        raise ValueError(
+            'Use wave_scopes(signal="leaf") with an exact local name. '
+            'Use prefix to narrow instances or scope to list array elements. '
+            'Use module only in wave_plan or wave_read.'
+        )
     if missing:
         raise ValueError("Missing " + ", ".join(missing) + " for " + name + ".")
     if args.keys() - fields.keys():

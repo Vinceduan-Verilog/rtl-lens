@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 
-VERSION = "0.47.0"
+VERSION = "0.48.0"
 VCD_LIMIT = 16 << 20
 RULE = {
     "schema": "edgeweave/ring-demo-1",

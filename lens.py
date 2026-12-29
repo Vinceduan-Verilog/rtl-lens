@@ -15,6 +15,10 @@ def _run():
 
         print(INFO["version"])
         return 0
+    if sys.argv[1:2] == ["verdi-review"]:
+        from verdi_review import main as review_waveforms
+
+        return review_waveforms(sys.argv[2:])
     # Keep the optional experiment off the MCP startup path. The trusted bundle
     # root is supplied by this entry point, never inferred from a case directory.
     if sys.argv[1:2] == ["pair"]:
@@ -26,6 +30,7 @@ def _run():
     cli = argparse.ArgumentParser(description=__doc__, epilog="Use --version for the installed MCP version.")
     sub = cli.add_subparsers(dest="action", required=True)
     sub.add_parser("pair", help="Check a paused-queue failure or run its paired regression")
+    sub.add_parser("verdi-review", help="Open or prepare a local Verdi review from saved FSDB results")
     compile_sva = sub.add_parser("compile-sva", help="Compile a concurrent SV assertion with optional pyslang 11")
     compile_sva.add_argument("source", nargs="?", default="-", help="SV source file within 16 KiB or - for stdin")
     compile_sva.add_argument("--db", help="Existing index to bind the assertion against")

@@ -3,16 +3,17 @@
 set -euo pipefail
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 name=rtl-lens-fsdb
-if [[ ${1:-} = --bounded-ports ]]; then
-    name=$name-bounded
-    shift
-fi
-[[ $# -le 1 ]] || fail 'Usage: bash build.sh [--bounded-ports] [/absolute/path/to/reader]'
+case ${1:-} in
+    --bounded-ports) name=$name-bounded; shift ;;
+    --bounded-deps) name=$name-deps; shift ;;
+esac
+[[ $# -le 1 ]] || fail 'Usage: bash build.sh [--bounded-ports|--bounded-deps] [/absolute/path/to/reader]'
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 target=${1:-"$src/build/$name"}
 [[ $target = /* && ! -d $target ]] || fail 'Choose an absolute executable file path.'
 set --
 if [[ $name = rtl-lens-fsdb-bounded ]]; then set -- -DRTL_LENS_BOUNDED_PORTS; fi
+if [[ $name = rtl-lens-fsdb-deps ]]; then set -- -DRTL_LENS_BOUNDED_PORTS -DRTL_LENS_BOUNDED_DEPS; fi
 verdi=${VERDI_HOME:-${NOVAS_HOME:-}}
 sdk=${FSDB_READER_HOME:-$verdi/share/FsdbReader}
 [[ -n $verdi || -n ${FSDB_READER_HOME:-} ]] || fail 'Set VERDI_HOME or FSDB_READER_HOME.'

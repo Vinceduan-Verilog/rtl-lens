@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rtl-lens"
-version = "0.47.0"
+version = "0.48.0"
 description = "EdgeWeave (RTL Lens) for offline RTL and UVM analysis via MCP"
 readme = "README.en.md"
 requires-python = ">=3.8"
@@ -27,7 +27,7 @@ include-package-data = false
 rtl_lens = [
     "native/fsdb/reader.cpp", "native/fsdb/build.sh", "native/fsdb/build-bounded.sh",
     "native/fsdb/README.md", "dev/fsdb/check_fsdb.py", "dev/fsdb/capture.sv", "dev/fsdb/README.md",
-    "FSDB.md", "skills/rtl-lens/SKILL.md", "skills/rtl-lens/references/*.md",
+    "FSDB.md", "dev/verdi_review.md", "skills/rtl-lens/SKILL.md", "skills/rtl-lens/references/*.md",
     "skills/rtl-lens/scripts/*.py", "skills/rtl-lens/examples/mechanism.json",
     "skills/rtl-lens/examples/ring/*.sv", "skills/rtl-lens/examples/ring/contract.json",
 ]

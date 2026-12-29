@@ -1,6 +1,8 @@
 # EdgeWeave · RTL Lens
 
-[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [简体中文](README.md) · [Release 0.47.0](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) · [Guide](GUIDE.md) · [Validation](VALIDATION.md) · [MIT](LICENSE)
+**Local 0.48.0 build.** Use the matching archive and checksums. The public link is for the previous release. See the [waveform setup](LAB.md).
+
+[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [简体中文](README.md) · [Previous release 0.47.0](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) · [Guide](GUIDE.md) · [Validation](VALIDATION.md) · [MIT](LICENSE)
 
 **Trace a failing check to the RTL that writes the value, then inspect the clock edge that consumes it.** EdgeWeave provides a local MCP server, a CLI and an optional Claude Code Skill for Verilog, SystemVerilog, SVH, UVM and Ruby/Perl generators.
 
@@ -16,12 +18,12 @@ It reads project files into a local SQLite index and returns bounded results wit
 
 ## Install offline
 
-Start with the **[offline ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl-lens-0.47.0-offline.zip)** and its [SHA-256 file](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl-lens-0.47.0-offline.zip.sha256). It includes the example design, registration script, Skill and tests. On Linux, run these commands from the directory containing both downloads.
+Place `rtl-lens-0.48.0-offline.zip` and its `.sha256` file together. The archive includes the example, Skill, registration script and tests. From this directory on Linux run
 
 ```bash
-sha256sum -c rtl-lens-0.47.0-offline.zip.sha256
-python3 -m zipfile -e rtl-lens-0.47.0-offline.zip .
-cd rtl-lens-0.47.0
+sha256sum -c rtl-lens-0.48.0-offline.zip.sha256
+python3 -m zipfile -e rtl-lens-0.48.0-offline.zip .
+cd rtl-lens-0.48.0
 python3 -I -B -X utf8 lens.py --version
 python3 -I -B -X utf8 selftest.py
 ```
@@ -31,11 +33,11 @@ For a Git checkout, run the last two commands from the repository root. The self
 <details>
 <summary>Install CLI entry points in an existing virtual environment</summary>
 
-Download the [wheel](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl_lens-0.47.0-py3-none-any.whl) and its [SHA-256 file](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl_lens-0.47.0-py3-none-any.whl.sha256), then activate your target environment.
+Activate your environment and verify the matching wheel before installing it.
 
 ```bash
-sha256sum -c rtl_lens-0.47.0-py3-none-any.whl.sha256
-python3 -m pip install --no-index --no-deps ./rtl_lens-0.47.0-py3-none-any.whl
+sha256sum -c rtl_lens-0.48.0-py3-none-any.whl.sha256
+python3 -m pip install --no-index --no-deps ./rtl_lens-0.48.0-py3-none-any.whl
 edgeweave --version
 ```
 
@@ -98,7 +100,13 @@ In managed mode, use `index_refresh`, `index_status` and `index_focus` to build,
 
 **Tool profile and index tier are independent.** New registrations select `lean`. The managed baseline has 14 tools, a prebuilt read-only index has eight. Scripts, logs and waveforms affect the available tools. A bare `lens.py serve` retains the existing `full` interface. Keep the same project and database arguments when switching profiles. [Profile selection](GUIDE.md#profiles) · [Benchmark methods and limits](VALIDATION.md#lean-checks)
 
-## Optional verification in 0.47.0
+## Waveform triage in 0.48.0
+
+Use `debug_start` with the symptom to locate a writer. In an indexed project with FSDB attached, `wave_read(module, signal, auto=true)` can resolve a unique instance, choose a few local nets and find a short window. Add `at="120ns"` for an exact time. Verify the path, the clock and the values before each edge. Multiple instances or competing log times require an explicit choice.
+
+Use [verdi-review](dev/verdi_review.md) on the waveform host to reopen those signals with markers. Only an explicit CLI `--launch` opens Verdi. Neither a viewer nor a simulator starts from an MCP query.
+
+## Optional verification
 
 **Paired regression.** Run these commands in the tool root with trusted `iverilog` and `vvp` on PATH. Only the [included five-slot queue](skills/rtl-lens/examples/ring/queue.sv) is compiled. Each variant gets the same payload, with a dequeue request issued during the pause or after release. All logs, reports and waveforms are generated locally.
 
@@ -118,4 +126,4 @@ Open both `report.html` files. The first run expects `FAIL_HEAD` only for `befor
 - If a driver is missing, check `overview`, file selection and index depth. Report ambiguity, truncated evidence and unexpanded paths.
 - The local server does not run project scripts or initiate network connections. Use trusted projects. Protect indexes, logs and waveforms. Source excerpts and paths returned over MCP may enter your model's context. Check your client and model data policies.
 
-[Debugging examples](DEBUGGING.md) · [Validation](VALIDATION.md#release-047) · [Change history](CHANGELOG.en.md) · [CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
+[Debugging examples](DEBUGGING.md) · [Validation](VALIDATION.md#release-048) · [Change history](CHANGELOG.en.md) · [CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)

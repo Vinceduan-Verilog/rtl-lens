@@ -26,7 +26,7 @@ enum fsdbTreeCBType { FSDB_TREE_CBT_SCOPE, FSDB_TREE_CBT_UPSCOPE, FSDB_TREE_CBT_
 enum { FSDB_VT_VCD_WIRE, FSDB_VT_VCD_REG, FSDB_VT_VCD_REG2, FSDB_VT_VCD_INTEGER, FSDB_VT_VCD_TRI, FSDB_VT_VCD_TRI0, FSDB_VT_VCD_TRI1, FSDB_VT_VCD_TRIAND, FSDB_VT_VCD_TRIOR, FSDB_VT_VCD_TRIREG, FSDB_VT_VCD_WAND, FSDB_VT_VCD_WOR, FSDB_VT_VCD_SUPPLY0, FSDB_VT_VCD_SUPPLY1, FSDB_VT_VCD_PARAMETER, FSDB_VT_VCD_REAL, FSDB_VT_MC_MASK=192 };
 enum { FSDB_BT_VCD_0=10, FSDB_BT_VCD_1=11, FSDB_BT_VCD_X=14, FSDB_BT_VCD_Z=18 };
 enum { FSDB_BYTES_PER_BIT_1B=0, FSDB_BYTES_PER_BIT_2B=1 };
-struct fsdbTreeCBDataScope { const char* name; };
+struct fsdbTreeCBDataScope { const char* name; const char* module; };
 struct fsdbTreeCBDataVar { const char *name; struct { unsigned idcode; } u; int lbitnum, rbitnum, type, bytes_per_bit; };
 using Callback=bool_T (*)(fsdbTreeCBType,void*,void*);
 using Tick=std::uint64_t;
@@ -141,7 +141,10 @@ struct ffrObject {
     fsdbRC ffrReadScopeVarTree() {
         log_call("tree");
         if(sim("tree")) return FSDB_RC_FAILURE;
-        auto enter=[&](const char* n){fsdbTreeCBDataScope s{n}; cb(FSDB_TREE_CBT_SCOPE,user,&s);};
+        auto enter=[&](const char* n){
+            const char* m=sim("untyped") ? nullptr : (std::string(n)=="dut" ? "demo" : "container");
+            fsdbTreeCBDataScope s{n,m}; cb(FSDB_TREE_CBT_SCOPE,user,&s);
+        };
         auto leave=[&](){cb(FSDB_TREE_CBT_UPSCOPE,user,nullptr);};
         auto var=[&](unsigned id,const char* n,int l=0,int r=0,int type=FSDB_VT_VCD_REG,int bytes=0){
             fsdbTreeCBDataVar data{n,{id},l,r,type,bytes}; cb(FSDB_TREE_CBT_VAR,user,&data);
@@ -190,6 +193,8 @@ struct ffrObject {
         auto m=std::getenv("SDK_STUB");
         if (m && std::strncmp(m,"port_",5)==0) {
             if (id==1 || id==11 || (loaded && id==2 && sim("port_lost"))) return false;
+            if (loaded && sim("port_sixteen") && id>=21 && id<37) return true;
+            if (loaded && sim("port_seventeen") && id>=21 && id<38) return true;
             if (loaded && !sim("port_empty") && (id==21 || id==22 || (id==23 && sim("port_excess"))))
                 return true;
         }

@@ -1,6 +1,10 @@
-# EdgeWeave（沿迹）使用指南 · 0.47.0
+# EdgeWeave（沿迹）使用指南 · 0.48.0
 
-[快速接入](#linux-快速开始) · [按现象排障](#从故障现象进入源码) · [控制大文件开销](#大文件如何控制开销) · [命令行与环境](#环境客户端和命令行) · [成对回归](#pair) · [离线验收](VALIDATION.md#release-047)
+[快速接入](#linux-快速开始) · [按现象排障](#从故障现象进入源码) · [控制大文件开销](#大文件如何控制开销) · [命令行与环境](#环境客户端和命令行) · [成对回归](#pair) · [离线验收](VALIDATION.md#release-048)
+
+## 从报错找到第一段波形
+
+先定位最有区分力的赋值。在完整索引上，`wave_read` 的 `auto=true` 可以从该写者挑信号，按模块和实例挑选声明，再从 `at`、带单位的症状或同次仿真日志挑时间窗。确认实例、条件和采样沿后才判断一次事务。多实例、冲突时刻和不充分的采样会保留在结果中。参阅[选线与时间窗](FSDB.md)和[在 Verdi 复查](dev/verdi_review.md)。
 
 <a id="pair"></a>
 ## 暂停错序与成对回归
@@ -1586,4 +1590,4 @@ python3 -I -B lens.py query --db "$DB" cycle_trace module=byte_stage signal=full
 
 ### 可选安装包
 
-离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.47.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`、`rtl-lens pair`。wheel 内含 `FSDB.md` 和包含分项说明的 `skills/rtl-lens/`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。
+离线 ZIP 解压即可使用。也可在开发机用 `python3 -m pip wheel --no-deps .` 构建 wheel，把它传入内网后在独立虚拟环境运行 `python3 -m pip install --no-index --no-deps ./rtl_lens-0.48.0-py3-none-any.whl`。命令入口为 `rtl-lens doctor`、`rtl-lens query`、`rtl-lens index`、`rtl-lens serve`、`rtl-lens monitor`、`rtl-lens pair`、`rtl-lens verdi-review`。wheel 内含 `FSDB.md` 和包含分项说明的 `skills/rtl-lens/`，不会自动注册 Skill。完整样例与自检请用仓库或 ZIP。服务继续使用本机 stdio，不监听网络端口。

@@ -9,10 +9,10 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
-from fsdb_reader import _parse_elements, _parse_info, _parse_scopes, _parse_values
+from fsdb_reader import _parse_elements, _parse_info, _parse_owners, _parse_scopes, _parse_values
 
 
-def run_suite(tmp, bounded=False):
+def run_suite(tmp, bounded=False, dependencies=False):
     binary = tmp / ("probe.exe" if os.name == "nt" else "probe")
     subprocess.run(
         [
@@ -24,6 +24,7 @@ def run_suite(tmp, bounded=False):
             "-Werror",
             "-DRTL_LENS_MOCK_READER",
             *(["-DRTL_LENS_BOUNDED_PORTS"] if bounded else []),
+            *(["-DRTL_LENS_BOUNDED_DEPS"] if dependencies else []),
             "-I",
             str(HERE),
             str(ROOT / "native" / "fsdb" / "reader.cpp"),
@@ -96,6 +97,22 @@ def run_suite(tmp, bounded=False):
         out, trail = execute("scopes", leaf, *([prefix] if prefix else []))
         assert _parse_scopes(out, prefix) == (expected, leaf == "valid")
         assert trail == ["check", "open", "tree", "close"]
+
+    for owner, leaf, expected in [
+        ("demo", "clk", ["tb.dut"]),
+        ("container", "clk", ["tb.dut.gen[0]", "tb.dut2"]),
+        ("demo", "array", ["tb.dut"]),
+        ("demo", "tb.dut.array[1]", ["tb.dut"]),
+        ("demo", "tb.dut2.clk", []),
+        ("demo", "hidden_field", []),
+        ("unrelated", "data", []),
+    ]:
+        out, trail = execute("owners", owner, leaf)
+        assert _parse_owners(out, None) == (expected, False, "module_and_leaf")
+        assert trail == ["check", "open", "tree", "close"]
+    out, trail = execute("owners", "demo", "clk", mode="untyped")
+    assert _parse_owners(out, None) == (["tb.dut", "tb.dut.gen[0]", "tb.dut2"], False, "untyped_dump")
+    assert "load" not in trail
 
     for scope, name, expected in [
         ("tb.dut", "array", ["array[1]"]),
@@ -206,6 +223,8 @@ def run_suite(tmp, bounded=False):
         assert not trail
     for args in [
         ("scopes", "*"),
+        ("owners", "demo", ".clk"), ("owners", "demo", "tb.*"),
+        ("owners", "demo[1]", "clk"), ("owners", "demo", "clk", "tb"),
         ("scopes", "clk", "tb.*"),
         ("scopes", "clk", "tb", "dut"),
         (0, 10, 1),
@@ -270,7 +289,14 @@ def run_suite(tmp, bounded=False):
         for mode in ("port_huge", "port_no_limit", "port_computed"):
             _, trail = execute(0, 20, 2, "tb.dut.clk", mode=mode, error="load")
             assert "load" not in trail
-        for mode in ("port_empty", "port_excess", "ignored_id"):
+        if dependencies:
+            assert query("clk", mode="port_excess")[0]["clk"]["initial"] == "0"
+            assert query("clk", mode="port_sixteen")[0]["clk"]["initial"] == "0"
+            out, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_seventeen", error="dependency_limit")
+            assert not out and "load" in trail and "traverse 1" not in trail
+        else:
+            execute(0, 20, 2, "tb.dut.clk", mode="port_excess", error="load")
+        for mode in ("port_empty", "ignored_id"):
             out, trail = execute(0, 20, 2, "tb.dut.clk", mode=mode, error="load")
             assert not out and "load" in trail and "traverse 1" not in trail
         out, trail = execute(0, 20, 2, "tb.dut.clk", "tb.dut.data", mode="port_lost", error="load")
@@ -291,7 +317,7 @@ def run_suite(tmp, bounded=False):
         assert "load" not in trail
         # Direct selection must still work above the opt-in size ceiling.
         assert query("clk")[0]["clk"] == mixed["clk"]
-    label = "bounded ports" if bounded else "strict"
+    label = "bounded dependencies" if dependencies else "bounded ports" if bounded else "strict"
     print(f"PASS {calls} {label} helper invocations, protocol validators and simulated SDK faults")
 
 
@@ -301,3 +327,4 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="rtl-lens-ffr-") as folder:
         run_suite(Path(folder))
         run_suite(Path(folder), bounded=True)
+        run_suite(Path(folder), bounded=True, dependencies=True)

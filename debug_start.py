@@ -118,6 +118,10 @@ def _ranking_terms(text, terms, log, aliases, intent):
     ]
     if "read_zero" in intent.roles and "register" not in categories:
         categories.insert(0, "register")
+    for role, category in (("response_order", "ordering"), ("stream_hold", "stall"),
+                           ("fault_priority", "bus_error")):
+        if role in intent.roles and category not in categories:
+            categories.insert(0, category)
     if not categories and "boundary" in intent.roles:
         categories.append("data")
     explicit = unique([w.lower() for w in lex_sv.identifiers(terms) if IDENT.fullmatch(w)], 16)
@@ -371,6 +375,44 @@ def verification(reader, categories, hints, sites, file, module):
     return out[:4]
 
 
+_PAIR_PORT = re.compile(r"(.+?)_(valid|vld|ready|rdy)(?:_[io])?", re.I)
+
+
+def _transport_ports(sampled, intent):
+    """Rank only matching response interfaces already in the bounded preview."""
+    if not intent.roles.keys() & {"response_order", "stream_hold", "fault_priority"}:
+        return 0
+    inputs, outputs = set(), set()
+    offers, takes = set(), set()
+    diagnostic = False
+    for net in sampled:
+        if net["kind"] != "port" or net["target"] not in ("input", "output"):
+            continue
+        words = debug_clues.fields(net["name"])
+        inbound = net["target"] == "input"
+        (inputs if inbound else outputs).update(words)
+        if not inbound and words & {"fault", "error", "err", "cause"}:
+            diagnostic |= bool(words & {"addr", "address", "cause", "code", "detail", "resp"})
+        port = _PAIR_PORT.fullmatch(net["name"])
+        if port:
+            if inbound and port[2].lower() in {"ready", "rdy"}:
+                takes.add(port[1].lower())
+            if not inbound and port[2].lower() in {"valid", "vld"}:
+                offers.add(port[1].lower())
+    if "fault_priority" in intent.roles:
+        return 50 if {"rresp", "bresp"} <= inputs and diagnostic else 0
+    # A return channel must receive data and drive backpressure. Do not pair
+    # e.g. a command VALID with a separate status READY on the same module.
+    rx = {"rvalid", "rlast"} <= inputs and "rready" in outputs
+    pairs = offers & takes
+    if rx and pairs:
+        tags = {"arvalid", "arid"} <= outputs and "rid" in inputs
+        response = any(debug_clues.fields(k) & {"rsp", "resp", "response", "reply", "return"}
+                       for k in pairs)
+        return 33 + 8 * tags + 30 * response
+    return 0
+
+
 def _select_units(reader, module, file, labels, hints, words, sites, coverage, pins, aliases):
     exact = [module] if module else labels
     kinds = ("module", "interface")
@@ -575,6 +617,7 @@ def investigate(
     )
     leads = []
     options = {}
+    interface_files = {}
     for score, r in selected:
         tier = r["tier"]
         sampled = None
@@ -588,6 +631,11 @@ def investigate(
                 text, n = module_window(reader, r, left)
                 coverage["bytes_read"] += n
                 sampled = preview(r, text, preview_labels, sites)
+                if not module and not file and not pins and not log["ids"] and not log["locations"]:
+                    relevance = _transport_ports(sampled, intent)
+                    if relevance >= 40:
+                        interface_files[r["file"]] = max(relevance, interface_files.get(r["file"], 0))
+                        score += relevance
                 coverage["unit_previews"] = coverage.get("unit_previews", 0) + 1
             except (OSError, ValueError):
                 coverage["skipped"] += 1
@@ -640,10 +688,27 @@ def investigate(
         ).fetchone()
         if source and source["tier"] != "full":
             options[site["file"]] = dict(file=site["file"], tier="full", bytes=source["size"])
-    focus = unique([s["file"] for s in sites + signals if s["file"] in options] + list(options), 4)
+    interfaces = sorted(interface_files, key=interface_files.get, reverse=True)
+    focus = unique([p for p in interfaces[:2] if p in options] +
+                   [s["file"] for s in sites + signals if s["file"] in options] + list(options), 4)
     sites += context
     checks = _checks(categories, log, sites, focus_text)
     for role, instruction in (
+        (
+            "response_order",
+            "Compare outstanding responses with slots still owned by the sink. Track one tag "
+            "through issue, return, data storage and consumption. Check same-edge retirement.",
+        ),
+        (
+            "stream_hold",
+            "Check each stream separately. Compare the held payload before and after a shared "
+            "source changes owner, then find the next accepted beat on the stalled stream.",
+        ),
+        (
+            "fault_priority",
+            "Verify both response handshakes, the first-fault capture guard, and the original "
+            "transaction address. Sample the latched context before a later clear.",
+        ),
         (
             "boundary",
             "Compare full-width address arithmetic with sliced increments. Separate packet "

@@ -9,10 +9,11 @@ from wave_recovery import DEFAULT_EDGE, ReadHint, edge_warning, planned_call, re
 from wave_view import render
 
 GUIDANCE = (
-    " For FSDB, locate a suspect assignment first. Prefer wave_plan and wave_read over "
-    "repeated raw event searches. Use wave_scopes if the instance is unknown. "
-    "Follow next_call or retry in a short window. Specify clock and edge. For transfers, "
-    "set accept to the active-high handshake nets and verify their before values. "
+    " For FSDB, locate a suspect assignment first. Use wave_read(module,signal,auto=true) "
+    "with at or a bound failure log. Check ambiguous scopes/times and clock before retrying. "
+    "Use wave_plan for competing writes or explicit selection. For transfers, "
+    "set accept to active-high handshake nets and verify their before values. "
+    "For a packed lane, select the verified range and use the bit in accept. "
     "Verify the instance separately. A matching path alone does not identify the RTL revision."
 )
 LEAF = dict(type="string", maxLength=128, description="One exact local signal name.")
@@ -34,7 +35,6 @@ PLAN = dict(
         description="Candidate count. Defaults to the server signal limit.",
     ),
 )
-REQUIRED = ("module", "signal", "scope")
 SPECS = {
     "wave_info": (
         "Check FSDB time and limits",
@@ -44,7 +44,7 @@ SPECS = {
     ),
     "wave_scopes": (
         "Find dumped instances",
-        "Find up to 16 scopes for one exact leaf, optionally under a scope prefix. "
+        'Requires signal="leaf". Find up to 16 scopes, optionally under a prefix. '
         "Or specify scope (instead of prefix) with an array base to discover up to 16 "
         "dumped elements in that exact instance. Metadata only.",
         dict(signal=LEAF, prefix=SCOPE, scope=SCOPE),
@@ -60,15 +60,24 @@ SPECS = {
     ),
     "wave_read": (
         "Check RTL against a short FSDB window",
-        "Recheck the local source plan, then read just its selected nets for [start,end]. "
+        "After locating a suspect, use auto=true to choose source nets, a unique scope "
+        "and a short window around at, symptom or a bound failure log. Otherwise supply scope/start/end. "
         "For a transfer, use clock, edge and accept, e.g. [\"valid\",\"ready\"] or [\"fire\"]. "
         "Omitted edge defaults to posedge. Check edge_warning before inferring transfers. "
         "Only all-high before an edge counts. Check through_tick, stops and recovery. "
+        "Use exact vectors in select and lane bits in accept. "
         "Metadata, retries and array probes can start multiple helpers under one time limit. "
         "Unindexed arrays may return a sample. Choose exact words to prove identity. "
         "Raw values cannot establish simulator scheduling regions.",
         dict(
             PLAN,
+            auto=dict(type="boolean", description="Pick a bounded window and signals from the source plan."),
+            at=TIME_ARG,
+            span=TIME_ARG,
+            period=TIME_ARG,
+            symptom=dict(type="string", maxLength=4096,
+                         description="Optional failure excerpt. Include units for observed times."),
+            prefix=SCOPE,
             start=TIME_ARG,
             end=TIME_ARG,
             select=dict(
@@ -88,13 +97,13 @@ SPECS = {
                 minItems=1,
                 maxItems=16,
                 uniqueItems=True,
-                description="Active-high scalar conditions, ANDed before clock edges. Exclude clock.",
+                description="High before the edge. For valid[0], select its full declared range, e.g. valid[1:0].",
             ),
             clock=LEAF,
             edge=dict(type="string", enum=["posedge", "negedge"],
                       description="Defaults to posedge. Verify wave_plan.sampling first."),
         ),
-        (*REQUIRED, "start", "end"),
+        ("module", "signal"),
     ),
 }
 
@@ -193,11 +202,40 @@ def guidance(name, args, out):
         except ValueError:
             continue
         hint.update(basis="candidate", next_call=dict(name="wave_plan", arguments=params))
+        hint["auto_call"] = dict(name="wave_read", arguments=dict(params, auto=True))
+        if name == "debug_start" and 0 < len(args.get("symptom", "")) <= 160:
+            hint["auto_call"]["arguments"]["symptom"] = args["symptom"]
         break
     return hint
 
 
-def invoke(wave, name, args, source):
+def _evidence(plan):
+    """Small source annotations to avoid reopening wave_plan for each edge."""
+    result = {}
+    if plan.get("sampling"):
+        hint = plan["sampling"]
+        result["sampling_hint"] = {
+            k: hint[k] for k in ("via", "signal", "line", "clock", "edge") if k in hint
+        }
+    rows = []
+    for row in plan["evidence"]:
+        if row.get("kind") != "driver" or row.get("name") != plan["signal"].partition("[")[0]:
+            continue
+        if not row.get("source"):
+            continue
+        item = dict(line=row["line"], text=row["source"])
+        if len(rows) == 4 or len(json.dumps(rows + [item])) > 800:
+            result["more_writes"] = True
+            break
+        rows.append(item)
+    if rows:
+        result["writer_excerpts"] = rows
+    if plan.get("stops"):
+        result["plan_stops"] = plan["stops"]
+    return result
+
+
+def invoke(wave, name, args, source, capture=None):
     if name == "wave_info":
         return dict(wave.summary(), **wave.info(), status="metadata", observed=False)
     if name == "wave_scopes":
@@ -221,12 +259,17 @@ def invoke(wave, name, args, source):
         )
     if name == "wave_read":
         with read_budget(wave.total_seconds):
-            return _planned(wave, name, args, source)
+            return _planned(wave, name, args, source, capture)
     return _planned(wave, name, args, source)
 
 
-def _planned(wave, name, args, source):
+def _planned(wave, name, args, source, capture=None):
     params = _params(wave, args)
+    automatic = False
+    if name == "wave_read":
+        import wave_auto
+
+        automatic = wave_auto.validate(args)
     plan = source(params)
     remaining()
     if plan.get("status") != "found" or plan.get("freshness", {}).get("status") != "verified":
@@ -240,7 +283,36 @@ def _planned(wave, name, args, source):
             if retry:
                 plan["next_call"] = dict(name="wave_read", arguments=retry)
         return plan
-    (left, right, unit, waves), recovery = read_window(wave, plan, args)
+    auto = None
+    read_plan = plan
+    warning = edge_warning(plan, args)
+    allow_raw = False
+    if automatic:
+        allow_raw = not {"clock", "accept", "select"}.intersection(args)
+        args, picked, auto = wave_auto.prepare(wave, plan, args, capture)
+        if args is None:
+            return dict(auto, freshness=plan["freshness"])
+        if picked:
+            read_plan = dict(plan, signals=picked["select"])
+    try:
+        values, recovery = read_window(wave, read_plan, args)
+    except ReadFailure as exc:
+        if (not allow_raw or exc.kind != "dependency_limit" or "clock" not in args
+                or any(ref["base"] == args["signal"] for ref in plan.get("indexed", ()))):
+            raise
+        # Only an implicit sampling suggestion may be dropped. Never turn
+        # an explicit request for an edge or a transfer into a raw trace.
+        args = {k: v for k, v in args.items() if k not in ("clock", "edge")}
+        values, recovery = read_window(wave, dict(plan, signals=[args["signal"]]), args)
+        recovery.insert(0, dict(
+            reason="physical dependency limit", omitted=read_plan["signals"][1:],
+            next="Raw target only. No sampled edge or transfer can be claimed.",
+        ))
+        auto["selection"] = "raw_target_only"
+        auto.pop("accept_hint", None)
+    (left, right, unit, waves) = values
+    if auto and "accept_hint" in auto and not set(auto["accept_hint"]).issubset(waves):
+        auto.pop("accept_hint")
     clock = args.get("clock")
     # A managed refresh or edit can happen while the SDK is active. Re-open the
     # short source snapshot, without keeping a SQL transaction across the read.
@@ -258,7 +330,13 @@ def _planned(wave, name, args, source):
         scope_verified=False,
     )
     extra = dict(source=origin, freshness=plan["freshness"])
-    warning = edge_warning(plan, args)
+    if auto:
+        origin.update(_evidence(plan))
+        if auto["window"]["basis"] == "bound_log" and not capture.fresh():
+            raise ValueError("Failure log changed during wave_read. Rebind the capture.")
+        extra["auto"] = auto
+    if isinstance(wave, Fsdb):
+        extra["capture_id"] = wave.capture_id()
     if warning:
         extra["edge_warning"] = warning
     if recovery:
@@ -269,4 +347,14 @@ def _planned(wave, name, args, source):
         accept=args.get("accept"),
     )
     result.update(extra)
+    # Continue only a known, complete prefix. Keep the exact selection, clock
+    # and transfer predicate; each new call rechecks its own file and plan.
+    if (result.get("status") == "partial" and result.get("timeline")
+            and set(result.get("stops", ())) <= {"change_limit", "byte_limit"}
+            and left < int(result.get("through_tick", left)) < right):
+        next_args = dict(args, start=result["through_tick"], select=list(waves))
+        follow = dict(name="wave_read", arguments=next_args)
+        if len(json.dumps(dict(result, next_call=follow), separators=(",", ":"))) <= 14400:
+            result["next_call"] = follow
+    remaining()
     return result

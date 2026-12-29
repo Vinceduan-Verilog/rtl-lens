@@ -63,6 +63,7 @@ probe 0 90 1 tb.dut.missing_signal
 | argv（省略程序名） | 行格式 | 行为 |
 |---|---|---|
 | `FILE info` | `RTLENS_FSDB_INFO_1 UNIT MIN MAX` | 只读文件元信息，未知边界用 `-`。UNIT 支持 1、10、100 倍的 fs、ps、ns、us、ms 或 s |
+| `FILE owners MODULE [PREFIX.]LEAF` | `RTLENS_FSDB_OWNERS_1`、每行 `S PATH`、末行 `DONE CUT` | 0.48 新增。只看声明，按模块类型和名字匹配，基名可定位数组词所属实例。若候选缺少类型，返回 `RTLENS_FSDB_SCOPES_1`，必须另查实例。旧助手拒绝此命令后，客户端只使用原有的精确名字查询 |
 | `FILE scopes LEAF [SCOPE_PREFIX]` | `RTLENS_FSDB_SCOPES_1`，若干行 `S SCOPE`，最后 `DONE CUT` | 只遍历声明。前缀按完整层级匹配，最多返回 16 个去重候选。候选只表明存在声明 |
 | `FILE elements SCOPE BASE` | `RTLENS_FSDB_ELEMENTS_1`，若干行 `E SCOPE.BASE[INDEX]`，最后 `DONE CUT` | 0.25 新增。精确实例内最多 16 个带数字下标的声明，保留多维。只读声明树，必须重新编译助手 |
 | `FILE START END MAX_CHANGES PATH...` | `RTLENS_FSDB_1 UNIT`，依次输出每根信号的记录组，最后 `DONE` | 限 1 到 16 个完整路径，START ≤ END，MAX_CHANGES 为每根 1 到 256 条 |

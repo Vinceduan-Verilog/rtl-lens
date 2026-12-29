@@ -1,6 +1,8 @@
 # EdgeWeave · 沿迹
 
-[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [English](README.en.md) · [下载 0.47.0](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) · [使用指南](GUIDE.md) · [测试与性能](VALIDATION.md) · [MIT](LICENSE)
+**本地版 0.48.0**　使用随附的离线包和校验文件。下方 GitHub 链接指向上一版。新功能与接入步骤见[波形排障指南](LAB.md)。
+
+[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [English](README.en.md) · [上一版 0.47.0](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) · [使用指南](GUIDE.md) · [测试与性能](VALIDATION.md) · [MIT](LICENSE)
 
 **从一条仿真报错追到 RTL 的写入条件，再看真正消费数据的时钟沿。** 沿迹是面向 IC 前端设计和验证的本地 MCP 服务器，配有命令行和可选的 Claude Code Skill。支持 Verilog、SystemVerilog、SVH、UVM 和 Ruby / Perl 生成脚本。
 
@@ -16,12 +18,12 @@
 
 ## 下载与离线安装
 
-首次使用推荐 **[离线 ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl-lens-0.47.0-offline.zip)** 和 [SHA-256](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl-lens-0.47.0-offline.zip.sha256)。它包含完整示例、注册脚本、Skill 和自检。把两个文件放在同一目录后，在 Linux 运行以下命令。
+把随附的 `rtl-lens-0.48.0-offline.zip` 和同名的 `.sha256` 文件放到同一目录。压缩包包含示例、注册脚本、Skill 和自检。在 Linux 运行以下命令。
 
 ```bash
-sha256sum -c rtl-lens-0.47.0-offline.zip.sha256
-python3 -m zipfile -e rtl-lens-0.47.0-offline.zip .
-cd rtl-lens-0.47.0
+sha256sum -c rtl-lens-0.48.0-offline.zip.sha256
+python3 -m zipfile -e rtl-lens-0.48.0-offline.zip .
+cd rtl-lens-0.48.0
 python3 -I -B -X utf8 lens.py --version
 python3 -I -B -X utf8 selftest.py
 ```
@@ -31,11 +33,11 @@ python3 -I -B -X utf8 selftest.py
 <details>
 <summary>将命令行安装到已有的 Python 虚拟环境</summary>
 
-下载 [wheel](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl_lens-0.47.0-py3-none-any.whl) 和 [SHA-256](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.47.0/rtl_lens-0.47.0-py3-none-any.whl.sha256)。激活目标环境后执行下列命令。
+将本版 wheel 与同名校验文件放在一起，激活目标环境后执行下列命令。
 
 ```bash
-sha256sum -c rtl_lens-0.47.0-py3-none-any.whl.sha256
-python3 -m pip install --no-index --no-deps ./rtl_lens-0.47.0-py3-none-any.whl
+sha256sum -c rtl_lens-0.48.0-py3-none-any.whl.sha256
+python3 -m pip install --no-index --no-deps ./rtl_lens-0.48.0-py3-none-any.whl
 edgeweave --version
 ```
 
@@ -98,7 +100,13 @@ claude
 
 **工具配置和索引深度分别控制。** 新注册使用 `lean`，托管基础 14 个工具，预建只读库基础 8 个。选择脚本、日志或波形会改变工具数。已有 `lens.py serve` 未指定配置时保留 `full`。切换时保留原工程和数据库参数，重连即可。[配置和升级](GUIDE.md#profiles) · [基准方法及适用范围](VALIDATION.md#lean-checks)
 
-## 0.47.0 可选验证功能
+## 0.48.0 如何少翻几次波形
+
+先把中文现象交给 `debug_start`，找到能区分两种解释的写者。在已接入 FSDB 的工程中用 `wave_read(module, signal, auto=true)` 一次查询选取目标、相关门控和短时间窗。已知报错时刻可加 `at="120ns"`。同名实例或多个报错时刻无法唯一确定时，再给出准确的 scope 或 at。看沿前值判定消费，检查读到的实际信号和时间跨度。
+
+在波形主机上用 [verdi-review](dev/verdi_review.md) 打开相同信号、窗口和标记。只有显式使用命令行 `--launch` 才启动 Verdi。MCP 查询不会拉起仿真或 GUI。
+
+## 可选验证功能
 
 **成对回归。** 在工具根目录运行。需要可信的 `iverilog` 和 `vvp`。只编译[随包的五槽环形队列](skills/rtl-lens/examples/ring/queue.sv)。同一组数据分别在暂停时和恢复后请求出队，比较变异版和健康版。报告、日志和波形只在本机生成。
 
@@ -118,4 +126,4 @@ python3 -I -B -X utf8 lens.py pair ring --healthy --mcp --plan "$WORK/fault/plan
 - 查不到驱动时先看 `overview` 的告警及相关文件的深度。索引不完整、同名实例和日志截断都可能影响结论。给出证据所在的位置，注明未知。
 - 本地服务不会执行工程脚本或主动联网。只使用可信工程，保护索引、日志和波形。MCP 返回的源码和路径可能进入所选模型的上下文，内网使用时应核对客户端和模型的数据策略。
 
-[更多排障示例](DEBUGGING.md) · [完整测试](VALIDATION.md#release-047) · [版本变化](CHANGELOG.md) · [CI 记录](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
+[更多排障示例](DEBUGGING.md) · [完整测试](VALIDATION.md#release-048) · [版本变化](CHANGELOG.md) · [CI 记录](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)

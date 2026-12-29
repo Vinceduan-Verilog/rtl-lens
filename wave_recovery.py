@@ -1,6 +1,7 @@
 """Bounded selections and fail-closed recovery for a source-verified local plan."""
 
 from fsdb_reader import ReadFailure, parse_time, read_budget, remaining, valid_leaf
+from wave_view import packed_bit
 
 
 DEFAULT_EDGE = "posedge"
@@ -64,19 +65,28 @@ def planned_call(wave, plan, args, *, retry=False):
             return None
         accept = []
     names = [n for n in proposed.get("select", []) if _allowed(n, candidates)]
+    controls = [(packed_bit(n, names) or (n,))[0] for n in accept]
+    # A retry must not reinterpret an out-of-range packed bit as an
+    # unpacked element. Keep the originally selected declaration.
+    for n, control in zip(accept, controls):
+        if n == control and "[" in n and any(
+            x.startswith(n.rpartition("[")[0] + "[") and ":" in x for x in names
+        ):
+            return None
     target = args["signal"]
     if not _allowed(target, candidates):
         return None
     # An explicitly indexed request takes precedence over the matching base.
     words = {n.partition("[")[0] for n in names if "[" in n}
     first = [target] if target not in words else [n for n in names if n.startswith(target + "[")][:1]
-    if len(_unique(first + [clock] + accept)) > limit:
+    if len(_unique(first + [clock] + controls)) > limit:
         if "accept" in args:
             return None
         accept = []
-    selected = _unique(first + [clock] + accept + names + ([] if retry and names else candidates))
+        controls = []
+    selected = _unique(first + [clock] + controls + names + ([] if retry and names else candidates))
     selected = [n for n in selected if n not in words and _allowed(n, candidates)][:limit]
-    if not selected or not set(accept).issubset(selected) or (clock and clock not in selected):
+    if not selected or not set(controls).issubset(selected) or (clock and clock not in selected):
         return None
     for key in ("clock", "edge", "accept", "select"):
         proposed.pop(key, None)
@@ -84,7 +94,7 @@ def planned_call(wave, plan, args, *, retry=False):
         proposed["clock"] = clock
         default_edge = DEFAULT_EDGE if "clock" in args else sampling.get("edge", DEFAULT_EDGE)
         proposed["edge"] = args.get("edge", default_edge)
-        if accept and set(accept).issubset(selected):
+        if accept and set(controls).issubset(selected):
             proposed["accept"] = accept
     if "select" in args or len(candidates) > limit:
         proposed["select"] = selected
@@ -103,11 +113,19 @@ def _selection(wave, plan, args):
     must = _unique([args.get("clock"), *args.get("accept", [])])
     selected = args.get("select")
     explicit = selected is not None
+    if explicit and args.get("accept"):
+        # A packed bit has no separate FSDB ID. Only explicit full declaration
+        # ranges can establish direction; bare vector names are ambiguous.
+        must = _unique([args.get("clock"), *[
+            (packed_bit(n, selected) or (n,))[0] for n in args["accept"]
+        ]])
     if not explicit:
         selected = _unique([args["signal"], *must, *candidates])[: wave.max_signals]
     unknown = [n for n in _unique(selected + must) if not _allowed(n, candidates)]
     if unknown or len(selected) > wave.max_signals:
         detail = " Outside plan: " + ", ".join(unknown[:3]) + "." if unknown else ""
+        if unknown:
+            detail += " Use wave_plan.signals for this exact target. Plan unrelated nets separately."
         _reject(wave, plan, args, f"Select up to {wave.max_signals} planned signals." + detail)
     if args.get("accept") and not args.get("clock"):
         _reject(wave, plan, args, "Supply the sampling clock for accept.")
@@ -208,6 +226,23 @@ def read_window(wave, plan, args):
             raise ReadHint(prefix + str(exc), dict(exc.retry, edge=DEFAULT_EDGE)) from None
 
 
+def _focused(selected, target, must, plan):
+    # Preserve the target, including all concrete array samples, and every
+    # sampling condition. This never changes an explicit list of signals.
+    family = [n for n in selected if n == target or n.startswith(target + "[")]
+    if not family:
+        return selected
+    needed = set(family + must)
+    for n in selected:
+        roles = plan.get("roles", {}).get(n, ())
+        if "clock" in roles:
+            needed.add(n)
+    for ref in plan.get("indexed", []):
+        if ref["base"] == target:
+            needed.add(ref["index"])
+    return [n for n in selected if n in needed]
+
+
 def _read_window(wave, plan, args):
     selected, must = _selection(wave, plan, args)
     _interval(wave, args)
@@ -229,20 +264,51 @@ def _read_window(wave, plan, args):
         omitted = [n for n in plan["signals"] if n not in selected]
         if omitted:
             recovery.append(dict(omitted=omitted, reason="signal budget"))
-    # Two distinct bases at most. No retry of stale, ambiguous, timeout,
-    # recording-gap, helper, protocol, or resource errors.
-    for attempt in range(3):
+    # Two missing names and at most one strict subset for an SDK dependency
+    # overflow. Generic load failures and resource errors stay terminal.
+    narrowed = False
+    missing = 0
+    for attempt in range(4):
         remaining()
         try:
             result = wave.read(scope, selected, args["start"], args["end"], args.get("changes", 32))
             return result, recovery
         except ReadFailure as exc:
+            if exc.kind == "dependency_limit" and explicit:
+                # Preserve the original requested array names, not any
+                # provisional sample chosen by an earlier discovery attempt.
+                keep = _focused(args["select"], args["signal"], must, plan)
+                if len(keep) < len(args["select"]) and set(must) <= set(keep):
+                    raise ReadHint(str(exc) + " Retry the proposed subset and verify omitted gates separately.",
+                                   dict(args, select=keep)) from None
+                raise
+            if exc.kind == "dependency_limit" and not explicit and not narrowed:
+                smaller = _focused(selected, args["signal"], must, plan)
+                if len(smaller) == len(selected):
+                    raise
+                recovery.append(dict(omitted=[n for n in selected if n not in smaller],
+                                     reason="physical dependency limit",
+                                     next="Only retained nets are observed. Read omitted gates separately."))
+                selected, narrowed = smaller, True
+                continue
             if exc.kind != "missing" or exc.index is None or not 0 <= exc.index < len(selected):
                 raise
             name = selected[exc.index]
             reason = f"{exc} Check {name}."
-            if name in must or "[" in name or attempt >= 2:
+            if name in must or "[" in name or missing >= 2:
                 raise ValueError(reason) from None
+            missing += 1
+            if (not explicit and missing == 2 and name != args["signal"] and name in indexed
+                    and any(n in indexed and n != name for n in selected)):
+                # Another unresolved base may exhaust the last read. Preserve
+                # the target, its selector, the sampling clock and predicates.
+                smaller = _focused(selected, args["signal"], must, plan)
+                if smaller and name not in smaller and len(smaller) < len(selected):
+                    recovery.append(dict(omitted=[n for n in selected if n not in smaller],
+                                         reason="multiple unresolved array bases",
+                                         next="Read required neighbouring words by exact element name."))
+                    selected = smaller
+                    continue
             if name in indexed or name == args["signal"]:
                 remaining()
                 fixed = _recover_array(wave, args, name, selected, protected, plan, selectors)
@@ -260,6 +326,14 @@ def _read_window(wave, plan, args):
                 if not keep or keep == args["select"]:
                     raise ValueError(reason) from None
                 raise ReadHint(reason + " Retry without this net.", dict(args, select=keep)) from None
-            selected = rest
             recovery.append(dict(omitted=[name], reason="not dumped"))
+            selected = rest
+            # A second missing optional reference is common in generated RTL.
+            # Finish on the target instead of guessing another hierarchy.
+            if missing == 2 and not narrowed:
+                smaller = _focused(selected, args["signal"], must, plan)
+                if len(smaller) < len(selected):
+                    recovery.append(dict(omitted=[n for n in selected if n not in smaller],
+                                         reason="repeated missing optional nets"))
+                    selected = smaller
     raise AssertionError("unreachable recovery state")

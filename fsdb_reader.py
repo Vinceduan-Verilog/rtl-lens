@@ -38,6 +38,7 @@ ERRORS = {
     "dump_off": "Recording was disabled or its coverage is unclear. Choose a fully recorded window.",
     "width": "Select a vector with 1..4096 digital bits.",
     "load": "Signal load failed. Reduce the window and select fewer nets.",
+    "dependency_limit": "Physical dependencies exceed 16 IDs. Select fewer nets or inspect separate drivers. The requested signal is unverified.",
     "range": "Choose a window within the recorded time range.",
     "read": "Cannot recover the requested changes.",
     "timescale": "Unsupported FSDB time representation.",
@@ -158,14 +159,21 @@ def _candidates(text, header, tag):
     return paths, _flag(_line(rows[-1], "DONE", 2)[1])
 
 
-def _parse_scopes(text, prefix):
-    scopes, truncated = _candidates(text, "RTLENS_FSDB_SCOPES_1", "S")
+def _parse_scopes(text, prefix, header="RTLENS_FSDB_SCOPES_1"):
+    scopes, truncated = _candidates(text, header, "S")
     for scope in scopes:
         if not valid_scope(scope) or (
             prefix and scope != prefix and not scope.startswith(prefix + ".")
         ):
             raise ReadFailure("protocol")
     return scopes, truncated
+
+
+def _parse_owners(text, prefix):
+    header = "RTLENS_FSDB_OWNERS_1"
+    if text.startswith(header + "\n"):
+        return (*_parse_scopes(text, prefix, header), "module_and_leaf")
+    return (*_parse_scopes(text, prefix), "untyped_dump")
 
 
 def _parse_elements(text, scope, signal):
@@ -348,6 +356,9 @@ class Fsdb(Source):
         self.mib, self.seconds, self.max_signals, self.max_ticks = mib, seconds, signals, ticks
         self.total_seconds = total_seconds
         self._info = None
+        # Cache automatic lookups only. Manual metadata probes stay independent.
+        self._declarations = {}
+        self._owners_supported = True
 
     def summary(self):
         return dict(
@@ -358,6 +369,17 @@ class Fsdb(Source):
             timeout_s=self.seconds,
             total_timeout_s=self.total_seconds,
         )
+
+    def capture_id(self):
+        from wave_identity import capture_id
+
+        self._verify_paths()
+        try:
+            return capture_id(self._path)
+        except (OSError, RuntimeError, ValueError):
+            raise ReadFailure("stale") from None
+        finally:
+            self._verify_paths()
 
     def _verify_paths(self):
         try:
@@ -384,11 +406,41 @@ class Fsdb(Source):
             self._verify_paths()
         return dict(self._info)
 
+    def _metadata(self, args, parser):
+        remaining()
+        key = tuple(args)
+        cached = self._declarations.get(key)
+        if cached is None:
+            paths, *attributes = parser(self._request(*args))
+            if len(self._declarations) == 32:
+                del self._declarations[next(iter(self._declarations))]
+            self._declarations[key] = cached = (tuple(paths), *attributes)
+        else:
+            self._verify_paths()
+        remaining()
+        return (list(cached[0]), *cached[1:])
+
     def scopes(self, leaf, prefix=None):
         if not valid_leaf(leaf) or prefix is not None and not valid_scope(prefix):
             raise ValueError("Use one exact local signal and optional dot-separated scope prefix.")
         args = ["scopes", leaf] + ([prefix] if prefix else [])
         return _parse_scopes(self._request(*args), prefix)
+
+    def owners(self, module, leaf, prefix=None):
+        """Resolve the declared module and array family in a single tree pass."""
+        if (not valid_leaf(leaf) or prefix is not None and not valid_scope(prefix)
+                or not isinstance(module, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]{0,254}", module)):
+            raise ValueError("Use a simple module name, local signal and optional scope prefix.")
+        if self._owners_supported:
+            key = f"{prefix}.{leaf}" if prefix else leaf
+            try:
+                return self._metadata(["owners", module, key], lambda s: _parse_owners(s, prefix))
+            except ReadFailure as exc:
+                if exc.kind != "unsupported":
+                    raise
+                # Older helpers reject the owners verb before opening the file.
+                self._owners_supported = False
+        return (*self.scopes(leaf, prefix), "legacy_leaf")
 
     def elements(self, scope, signal):
         """List up to sixteen declared indexed leaves in one exact instance, without values."""

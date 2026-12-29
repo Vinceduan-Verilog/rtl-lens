@@ -1,6 +1,18 @@
-# EdgeWeave 0.47.0 测试与复现
+# EdgeWeave 0.48.0 测试与复现
 
 [项目首页](README.md) · [使用指南](GUIDE.md) · [English](README.en.md)
+
+<a id="release-048"></a>
+## 0.48.0 自动选线和本地 Verdi 复查
+
+从本版 ZIP 根目录运行下列指令。第一项含临时工程、索引、时钟、失败文本、绑定文件更换、自动和手动查询、拒绝路径以及复查目录测试。第二项需支持 C++17 的编译器，使用合成接口覆盖严格、受限端口和受限依赖三种助手。跳过项须按现场系统单独复核。
+
+```bash
+python3 -I -B -X utf8 selftest.py --all
+python3 -I -B -X utf8 dev/fsdb/mock/check.py
+```
+
+真实站点先运行[SDK 验收](dev/fsdb/README.md)，再按[一键复查](dev/verdi_review.md)打开同一波形。检查实例、方向、总线位宽、时间单位、标记与实际消费沿。进程启动成功只说明程序已创建。没有已安装的 Verdi 和图形显示服务时只能确认导出流程。此包不附带厂商工具、私有工程或仿真波形。过往吞吐数字保留原版本和测试条件。
 
 <a id="release-047"></a>
 ## 0.47.0 成对回归与原生波形

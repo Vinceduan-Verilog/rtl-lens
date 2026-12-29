@@ -30,6 +30,13 @@ _ADDR_PARTS = _LOCATION | {"block", "page", "offset", "carry"}
 _QUALIFIER = {"valid", "vld", "validity", "present", "seen"}
 _DIAGNOSTIC = {"error", "err", "fault", "record", "detail", "cause", "exception", "status"}
 _ACCOUNT = "credit credits used free slot count occupancy balance available room"
+_OWNER = {"reserved", "reservation", "owned", "owner", "owed", "busy", "pending",
+          "used", "occupied", "inflight", "outstanding", "valid"}
+_OFFER = {"free", "eligible", "available", "vacant", "allocatable"}
+_KEEP = {"park", "parked", "save", "saved", "held", "hold", "skid", "shadow", "spill", "buf", "buffer"}
+_SELECT = {"stream", "channel", "owner", "sel", "select", "mux", "ram", "bank"}
+_ORDER_DST = _OWNER | _OFFER | {"ram", "reorder", "slot", "buffer"}
+_HOLD_DST = _KEEP | _SELECT | _DATA
 _RECORD = "record entry class kind tag queue fifo info completion meta type owner event cq"
 _RELEASE = {"dequeue", "pop", "retire", "consume", "release", "return", "ack", "take"}
 _CARRY = re.compile(
@@ -205,6 +212,36 @@ def _action(text):
 
 def _transaction_roles(roles, text, has):
     """Require context and symptom together. Constants remain report anchors only."""
+    # A delayed receiver, interleaved streams and simultaneous fault reports
+    # require different evidence. Avoid matching ordinary stalls or telemetry.
+    response = has(r"回包|读响应|读返回|返回数据|读请求|读命令|\b(?:response|responses|read|reads|returns?)\b")
+    corrupted = has(
+        r"混入|串入|夹杂|覆盖|串[包流路]|错[序位]|重复|旧数据|丢[失数包]|少(?:了)?[一二两三\d]|"
+        r"不匹配|不一致|不对|破坏|\b(?:corrupt\w*|stale|lost|missing|duplica\w*|mismatch|overwri\w*|wrong)\b"
+    )
+    stalled = has(r"反压|背压|暂停|阻塞|停顿|恢复|停了|解除|\b(?:back.?pressure|stall\w*|blocked|resume\w*|held)\b")
+    if response and corrupted and has(
+        r"乱序|先到|先回|后发|多笔|下一笔|下一条|复用|提前释放|槽位|"
+        r"\b(?:out.of.order|reorder\w*|reus\w*|outstanding|slots?|next (?:request|burst|read))\b"
+    ):
+        roles["response_order"] = "reserved slot free reorder replay retire owed available owner credit outstanding"
+        read = has(r"读|读取|\b(?:ar|arid|rlast|rvalid|rid|read\w*)\b")
+        write = has(r"写|\b(?:aw|bid|bvalid|writ\w*)\b")
+        if read != write:
+            roles["return_direction"] = "rd read rid rlast ar" if read else "wr write bid bresp aw"
+    if stalled and corrupted and has(
+        r"交错|交替|切换|[双两多二12]路|多流|双流|跨流|"
+        r"\b(?:interleav\w*|switch\w*|alternat\w*|streams|channels|shared|dual)\b"
+    ):
+        roles["stream_hold"] = "parked hold saved data payload stream replay mux buffer ready valid stalled"
+    if (
+        has(r"同时|同拍|同一?周期|并发|一起|冲突|优先|\b(?:concurrent\w*|simultaneous\w*|same (?:cycle|edge)|priority|collid\w*)\b")
+        and has(r"读|读取|\b(?:rresp|read\w*)\b") and has(r"写|\b(?:bresp|writ\w*)\b")
+        and has(r"错误响应|报错|读错|写错|故障|异常码|错误码|首错|诊断|"
+                r"\b(?:faults?|errors?|slverr|decerr|rresp|bresp)\b")
+        and has(r"记录|留下|状态|首[个错]|诊断|[错误]码|地址|优先|\b(?:first|record\w*|latche\w*|address|code|priority)\b")
+    ):
+        roles["fault_priority"] = "fault error cause resp code addr status first rresp bresp"
     if has(r"地址|游标|(?<![a-z])(?:[arw]*addr(?:ess)?|cursor)\b") and (
         has(r"回绕|回卷|折返|进位|跨页|过页|越页|页尾|跨\s*\d+\s*k|wrap|carry|page boundary")
         or (
@@ -449,6 +486,8 @@ class Intent:
             self._progress(name, dst, expr, guard, offer)
         if ("boundary" in roles or "read_zero" in roles or "credit" in roles) and '"' not in expr:
             self._transaction(dst, expr, guard, event, offer)
+        if roles.keys() & {"response_order", "stream_hold", "fault_priority"} and '"' not in expr:
+            self._transport(dst, expr, guard, event, offer)
         if "irq" in roles and dst & roles["irq"]:
             gate = _gates(guard)
             src = _fields(expr)
@@ -527,6 +566,40 @@ class Intent:
                     "guarded mask clear on same name",
                 )
         return best
+
+    def _transport(self, dst, expr, guard, event, offer):
+        """Prefer state transitions relevant to an observed failure, never the literal symptom alone."""
+        order = "response_order" in self.roles and not _ORDER_DST.isdisjoint(dst)
+        hold = "stream_hold" in self.roles and not _HOLD_DST.isdisjoint(dst)
+        priority = "fault_priority" in self.roles and event and not _DIAGNOSTIC.isdisjoint(dst)
+        if not (order or hold or priority):
+            return
+        src = _fields(expr)
+        gates = _fields(guard)
+        if order:
+            side = self.roles.get("return_direction", frozenset())
+            direction = 20 if side & (dst | src) else -14 if side else 0
+            if dst & _OFFER and src & _OWNER:
+                offer(55 + 15 * ("~" in expr or "!" in expr) + direction,
+                      "availability from outstanding or ownership state")
+            if event and dst & _OWNER and gates & (_RELEASE | _DONE | {"fire", "accepted"}):
+                offer(45 + 10 * bool(gates & _RELEASE) + direction, "ownership update on return or retirement")
+            if event and dst & {"ram", "reorder", "slot", "buffer"} and src & (_DATA | {"rid", "tag"}):
+                offer(42 + direction, "response data or identity stored for later consumption")
+        if hold:
+            if event and dst & _KEEP and (dst | src) & _DATA and gates:
+                offer(65 + 13 * bool((gates | src) & _SELECT), "guarded payload retention across stalls")
+            if "?" in expr and dst & _DATA and src & _KEEP:
+                offer(68, "live and retained payload selection")
+            if event and dst & _SELECT and src & _SELECT and gates:
+                offer(44, "selected stream or shared read owner")
+        if priority:
+            read = (src | gates) & {"read", "rd", "rerr", "rresp", "rfault", "ar", "r"}
+            write = (src | gates) & {"write", "wr", "werr", "bresp", "bfault", "aw", "b"}
+            if (read or write) and gates & (_DIAGNOSTIC | {"rerr", "werr", "rfault", "bfault"}):
+                context = bool(dst & {"addr", "address", "resp", "code", "cause"} and not dst & _QUALIFIER)
+                offer(31 + 25 * bool(read and write) + 29 * context,
+                      "conditional fault capture and response ownership")
 
     def _transaction(self, dst, expr, guard, event, offer):
         roles = self.roles

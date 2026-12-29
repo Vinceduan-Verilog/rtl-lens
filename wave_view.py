@@ -1,6 +1,7 @@
 """Compact FSDB observations. Only publish complete ticks across all selected nets."""
 
 import json
+import re
 from heapq import merge
 from itertools import groupby
 from operator import itemgetter
@@ -37,18 +38,57 @@ def _cycles(waves, stop):
         yield tick, changes
 
 
-def _acceptance(accept, waves, clock, edge):
+def packed_bit(name, selected):
+    """Map an explicit lane only through a selected declaration with known bounds."""
+    match = re.fullmatch(r"(.+)\[([0-9]{1,10})\]", name, re.ASCII)
+    if not match:
+        return None
+    candidates = []
+    for net in selected:
+        bounds = re.fullmatch(r"(.+)\[([0-9]{1,10}):([0-9]{1,10})\]", net, re.ASCII)
+        if bounds and match[1] == bounds[1]:
+            left, right = int(bounds[2]), int(bounds[3])
+            lane = int(match[2])
+            if min(left, right) <= lane <= max(left, right):
+                candidates.append((net, abs(lane - right), abs(left - right) + 1))
+    if len(candidates) > 1 or (candidates and name in selected):
+        raise ValueError(f"Ambiguous accept bit {name}. Select a single declared range.")
+    return candidates[0] if candidates else None
+
+
+def _condition(state, name, bits):
+    if name not in bits:
+        return state[name]
+    source, shift, _ = bits[name]
+    value = state[source]
+    if value is None or len(value) == 1:
+        return value
+    if value.startswith("0b"):
+        return value[-1 - shift]
+    return str((int(value, 16) >> shift) & 1)
+
+
+def _acceptance(accept, waves, clock, edge, bits):
     if not clock or edge not in ("posedge", "negedge"):
         raise ValueError("Use accept with a selected clock and posedge or negedge.")
     if (
         not isinstance(accept, list)
         or not accept
-        or not all(isinstance(name, str) and name in waves for name in accept)
+        or not all(isinstance(name, str) for name in accept)
         or len(set(accept)) != len(accept)
         or clock in accept
     ):
         raise ValueError("Use distinct selected signals other than the clock for accept.")
     for name in accept:
+        projection = packed_bit(name, waves)
+        if projection:
+            source, _, width = projection
+            if source == clock or waves[source]["width"] != width:
+                raise ValueError(f"Check the packed declaration for {name}.")
+            bits[name] = projection
+            continue
+        if name not in waves:
+            raise ValueError("Use distinct selected signals other than the clock for accept.")
         if waves[name]["width"] != 1:
             raise ValueError(f"Use a one-bit accept condition. Check {name}.")
     return dict(
@@ -63,18 +103,19 @@ def _acceptance(accept, waves, clock, edge):
     )
 
 
-def _classify(row, accept):
+def _classify(row, accept, bits):
     # Only pre-tick levels determine the handshake, even if a condition drops at this tick.
     if "ambiguous_clock" in row:
         row["acceptance"] = "unknown"
         return
     before, at = row["before"], row["at"]
-    levels = [before[name] for name in accept]
+    levels = [_condition(before, name, bits) for name in accept]
     if any(bit not in ("0", "1") for bit in levels):
         row["acceptance"] = "unknown"
     else:
         row["acceptance"] = "not_accepted" if "0" in levels else "accepted"
-    asserted = [name for name in accept if before[name] == "0" and at[name] == "1"]
+    asserted = [name for name in accept
+                if _condition(before, name, bits) == "0" and _condition(at, name, bits) == "1"]
     if asserted:
         row["asserted_at"] = asserted
 
@@ -129,7 +170,10 @@ def render(scope, left, right, unit, waves, clock=None, edge="posedge", budget=1
             "recorded values at this tick. A transition at start needs an earlier window."
         )
     if accept is not None:
-        summary = result["acceptance"] = _acceptance(accept, waves, clock, edge)
+        bits = {}
+        summary = result["acceptance"] = _acceptance(accept, waves, clock, edge, bits)
+        if bits:
+            summary["packed_bits"] = {n: b[0] for n, b in bits.items()}
         result["semantics"] += (
             " Acceptance is inferred for returned rows only. All conditions must be 1 before "
             "the edge. Missing or X/Z conditions and ambiguous clocks give unknown. "
@@ -165,7 +209,7 @@ def render(scope, left, right, unit, waves, clock=None, edge="posedge", budget=1
             if repeated:
                 row["same_tick"] = repeated
             if accept is not None:
-                _classify(row, accept)
+                _classify(row, accept, bits)
         else:
             row = dict(tick=str(tick), changes=updates)
         remaining -= _size(row) + 1

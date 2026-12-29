@@ -233,15 +233,41 @@ struct Signal {
     }
 };
 
+// Some older SDKs omit module. Never retain the vendor callback's strings.
+template<typename T> auto module_name(const T &s, int) -> decltype(static_cast<const char *>(s.module)) {
+    return s.module;
+}
+template<typename T> const char *module_name(const T &, long) { return nullptr; }
+
 // Traverse all declarations to detect duplicate paths. Retain only the current
 // scope and at most sixteen request records or scope candidates.
 struct Tree {
     std::vector<Signal> signals;
-    View find_leaf, prefix, element_base;
+    View find_leaf, prefix, element_base, owner;
+    enum class Owner { yes, no, unknown };
+    std::vector<Owner> owners;
+    bool untyped = false;
     std::vector<std::string> candidates;
     std::string scope;
     size_t skipped = 0, nested = 0;
     bool truncated = false, failed = false;
+
+    bool candidate(const fsdbTreeCBDataVar &v) {
+        if (!below(scope, prefix)) return false;
+        if (owner.empty()) return matches(find_leaf, v);
+        if (owners.empty() || owners.back() == Owner::no || !v.name) return false;
+        if (!matches(find_leaf, v)) {
+            // Discover a base with concrete unpacked words. Do not conflate
+            // bit selects or a packed declaration with an unpacked index.
+            View leaf = declared_base(v.name);
+            auto n = find_leaf.size();
+            if (find_leaf.find('[') != View::npos || leaf.size() <= n ||
+                leaf.size() > max_leaf || leaf[n] != '[' || leaf.substr(0, n) != find_leaf ||
+                !part(leaf, false) || !matches(leaf, v)) return false;
+        }
+        if (owners.back() == Owner::unknown) untyped = true;
+        return true;
+    }
 
     void element(const fsdbTreeCBDataVar &v) {
         if (scope != prefix || !v.name) return;
@@ -266,6 +292,7 @@ struct Tree {
         case FSDB_TREE_CBT_BEGIN_TREE:
         case FSDB_TREE_CBT_END_TREE:
             scope.clear();
+            owners.clear();
             skipped = nested = 0;
             break;
         case FSDB_TREE_CBT_STRUCT_BEGIN:
@@ -288,10 +315,18 @@ struct Tree {
             }
             if (!scope.empty()) scope += '.';
             scope += name;
+            if (!owner.empty()) {
+                const char *m = module_name(*s, 0);
+                owners.push_back(!m || !*m ? Owner::unknown : owner == m ? Owner::yes : Owner::no);
+            }
             break;
         }
         case FSDB_TREE_CBT_UPSCOPE: {
             if (skipped) { --skipped; break; }
+            if (!owner.empty()) {
+                if (owners.empty()) throw Error{"tree"};
+                owners.pop_back();
+            }
             auto dot = scope.rfind('.');
             scope.resize(dot == std::string::npos ? 0 : dot);
             break;
@@ -305,7 +340,7 @@ struct Tree {
             } else if (find_leaf.empty()) {
                 for (auto &s : signals)
                     if (s.scope == scope && matches(s.leaf, v)) s.observe(v);
-            } else if (below(scope, prefix) && matches(find_leaf, v) &&
+            } else if (candidate(v) &&
                        std::find(candidates.begin(), candidates.end(), scope) == candidates.end()) {
                 if (candidates.size() == max_signals) truncated = true;
                 else candidates.push_back(scope);
@@ -447,12 +482,18 @@ void query(ffrObject &db, Tree &tree, FILE *out, const std::string &unit,
 #ifdef RTL_LENS_BOUNDED_PORTS
     Cursor pending[max_signals]{};
     if (!deferred.empty()) {
-        // A split port can map to two physical drivers. The total count of
-        // selected physical IDs may never exceed the normal 16-signal budget.
+        // Only the explicit dependency build accepts wider mappings. Keep
+        // the small-file guard, selected-ID limit and logical VC checks.
+#ifdef RTL_LENS_BOUNDED_DEPS
+        constexpr auto budget = max_signals;
+        constexpr auto overflow = "dependency_limit";
+#else
         const auto budget = std::min<size_t>(max_signals, ids.size() + deferred.size());
+        constexpr auto overflow = "load";
+#endif
         size_t selected = 0;
         for (fsdbVarIdcode id = 1; id <= max_id; ++id)
-            if (db.ffrIsInSignalList(id) && ++selected > budget) throw Error{"load"};
+            if (db.ffrIsInSignalList(id) && ++selected > budget) throw Error{overflow};
         if (!selected) throw Error{"load"};
         for (auto id : ids)
             if (std::find(deferred.begin(), deferred.end(), id) == deferred.end() &&
@@ -487,10 +528,25 @@ void run(int argc, char **argv, FILE *out) {
     if (argc < 3) throw Error{"unsupported"};
     bool info = View(argv[2]) == "info", scopes = View(argv[2]) == "scopes";
     bool elements = View(argv[2]) == "elements";
+    bool owners = View(argv[2]) == "owners";
     Tree tree;
     Time first = 0, last = 0, limit = 0;
     if (info) {
         if (argc != 3) throw Error{"unsupported"};
+    } else if (owners) {
+        if (argc != 5) throw Error{"unsupported"};
+        tree.owner = argv[3];
+        View key(argv[4]);
+        auto dot = key.rfind('.');
+        if (dot != View::npos) {
+            tree.prefix = key.substr(0, dot);
+            if (!scope_path(tree.prefix)) throw Error{"unsupported"};
+            key.remove_prefix(dot + 1);
+        }
+        tree.find_leaf = key;
+        if (!part(tree.owner, false) || tree.owner.size() > 255 ||
+            tree.owner.find('[') != View::npos || key.size() > max_leaf || !part(key, true))
+            throw Error{"unsupported"};
     } else if (scopes) {
         if (argc != 4 && argc != 5) throw Error{"unsupported"};
         tree.find_leaf = argv[3];
@@ -534,9 +590,9 @@ void run(int argc, char **argv, FILE *out) {
         std::fprintf(out, "DONE\t%d\n", int(tree.truncated));
         return;
     }
-    if (scopes) {
+    if (scopes || owners) {
         tree.scan(*db);
-        std::fputs("RTLENS_FSDB_SCOPES_1\n", out);
+        std::fputs(owners && !tree.untyped ? "RTLENS_FSDB_OWNERS_1\n" : "RTLENS_FSDB_SCOPES_1\n", out);
         for (auto &scope : tree.candidates) std::fprintf(out, "S\t%s\n", scope.c_str());
         std::fprintf(out, "DONE\t%d\n", int(tree.truncated));
         return;
