@@ -1,129 +1,146 @@
 # EdgeWeave · 沿迹
 
-**本地版 0.48.0**　使用随附的离线包和校验文件。下方 GitHub 链接指向上一版。新功能与接入步骤见[波形排障指南](LAB.md)。
+[English](README.en.md) · [快速上手](#quickstart) · [接入 Claude Code](#claude) · [大工程](#scale) · [FSDB 与 Verdi](#waveforms) · [MIT](LICENSE)
 
-[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [English](README.en.md) · [上一版 0.47.0](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) · [使用指南](GUIDE.md) · [测试与性能](VALIDATION.md) · [MIT](LICENSE)
+[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
 
-**从一条仿真报错追到 RTL 的写入条件，再看真正消费数据的时钟沿。** 沿迹是面向 IC 前端设计和验证的本地 MCP 服务器，配有命令行和可选的 Claude Code Skill。支持 Verilog、SystemVerilog、SVH、UVM 和 Ruby / Perl 生成脚本。
+**EdgeWeave 是面向 IC 前端设计与验证的本地 MCP 服务器。** 即使只知道报错现象，也可以先找相关源码，再沿实例追踪信号，最后用一小段波形核对哪一拍真正接收了数据。
 
-只读工程文件，在本机 SQLite 库里建立索引。查询返回相关实例、文件、行号和有限的源码片段。核心只需要 **Python 3.8+ 和 sqlite3**，通过 stdio 工作。读代码无需仿真器、GPU 或联网服务。
+沿迹把工程索引到本机 SQLite。你可以直接用命令行查询，也可以让 Claude Code 通过 MCP 获取文件、行号和有限的源码片段。可选的 Skill 提供排障步骤。支持 Verilog、SystemVerilog、SVH、UVM，以及 Ruby 和 Perl 生成脚本的静态检索。
 
-| 工程问题 | 建议入口 | 核对什么 |
+| 手头的线索 | 可以先问什么 | 查询入口 |
 |---|---|---|
-| 陌生 IP 的数据从哪里来 | `overview` → `hierarchy(grouped=true)` | 实例层级、数量和缺失定义 |
-| 改一个使能会影响谁 | `signal`，再加 `readers=true` | 驱动、读者、写条件，涉及时序再用 `cycle_trace` |
-| UVM 配置丢了，只有报错文本 | `debug_start` → `uvm` | 报告点、配置路径、工厂调用和连接 |
-| 生成的 RTL 应该改哪份模板 | `origin` → `scripts` | 文件清单、脚本中的读写线索 |
-| 反压结束后数据错序 | `wave_plan` → `wave_read` | 按实例取少量信号，区分预取、首报和实际消费 |
+| 一条仿真报错 | 哪个检查器报错？它比较的两个值来自哪里？ | `debug_start`、`snippet` |
+| 陌生 IP 的顶层 | 各种子模块有多少实例？哪些定义没找到？ | `overview`、`hierarchy` |
+| 一个准备修改的使能 | 谁驱动它？哪些寄存器会受影响？ | `signal`、`cycle_trace` |
+| 一条 UVM 消息 | 谁设置了配置？监视器把数据发给了谁？ | `uvm` |
+| 自动生成的 RTL | 哪份脚本可能产生了这份文件？ | `origin`、`scripts` |
+| 错包前后的 FSDB | 数据何时写入、何时可见、何时被接收？ | `wave_plan`、`wave_read` |
 
-## 下载与离线安装
+<a id="quickstart"></a>
+## 先跑通一个例子
 
-把随附的 `rtl-lens-0.48.0-offline.zip` 和同名的 `.sha256` 文件放到同一目录。压缩包包含示例、注册脚本、Skill 和自检。在 Linux 运行以下命令。
+本指南对应 **0.48.0**。[下载 main 源码 ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/archive/refs/heads/main.zip) 可使用自动选线、选窗和 Verdi 复查。[v0.47.0 Release](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) 提供上一版的离线包、wheel 和校验文件。
+
+源码查询只需 **Python 3.8+** 和 `sqlite3` 模块（SQLite 3.8.2+）。解压后进入含 `lens.py` 的目录，在 Bash 中运行以下命令。无需模型、仿真器或第三方 Python 包。
 
 ```bash
-sha256sum -c rtl-lens-0.48.0-offline.zip.sha256
-python3 -m zipfile -e rtl-lens-0.48.0-offline.zip .
-cd rtl-lens-0.48.0
 python3 -I -B -X utf8 lens.py --version
 python3 -I -B -X utf8 selftest.py
 ```
 
-已在仓库根目录时直接运行最后两行。自检会在临时目录启动两个真实 MCP 进程，核对反压信号、UVM 连接和脚本索引。看到两条 `PASS` 即可。自检不注册客户端，不调用模型。
+自检用临时数据库启动两个 MCP 进程，不注册客户端。成功时会看到两条 `PASS`。
 
-<details>
-<summary>将命令行安装到已有的 Python 虚拟环境</summary>
-
-将本版 wheel 与同名校验文件放在一起，激活目标环境后执行下列命令。
-
-```bash
-sha256sum -c rtl_lens-0.48.0-py3-none-any.whl.sha256
-python3 -m pip install --no-index --no-deps ./rtl_lens-0.48.0-py3-none-any.whl
-edgeweave --version
+```text
+PASS  in_ready -> mid_ready -> out_ready | mon.ap -> sb.observed | Ruby + Perl
+PASS  lean | same index and identical RTL, UVM and script results
 ```
 
-`edgeweave` 与 `rtl-lens` 是同一命令的两个入口。以下示例按 ZIP 或仓库布局编写。需要仓库级的 `example/`、完整测试和基准套件时，请使用 ZIP。
+### 只有 `UVM_FATAL [CFG]`，从哪查起？
 
-</details>
-
-## 自己验证一条跨模块路径
-
-在工具根目录建立临时索引。先用随包的两级流水线试一次，无需 Claude Code。
+为[随包示例](example/)建立临时索引。用报错文本查询，不必先知道配置字段名。
 
 ```bash
 WORK=$(mktemp -d)
-DB="$WORK/example.db"
+DB="$WORK/stream.db"
 python3 -I -B -X utf8 lens.py index --root example -f design.f --scripts scripts --mode full --db "$DB"
+python3 -I -B -X utf8 lens.py query --db "$DB" debug_start 'symptom=UVM_FATAL [CFG]' excerpts=true
+```
+
+| 返回位置 | 可以核对的内容 |
+|---|---|
+| [第 18 行](example/tb/stream_pkg.sv#L18) | `byte_monitor` 中的 `CFG` 报错点 |
+| [第 17 行](example/tb/stream_pkg.sv#L17) | 触发条件是读取 `channel_id` 失败 |
+| [第 53 行](example/tb/stream_pkg.sv#L53) | `stream_env` 将 `mon` 的 `channel_id` 设为 `3` |
+
+这是静态导航示例。代码中有 `set`，还需用实际测试的实例路径、类型和执行顺序确认这次 `get` 能否命中。
+
+<details>
+<summary>复用同一个索引，追踪反压路径和 UVM 连接</summary>
+
+```bash
 python3 -I -B -X utf8 lens.py query --db "$DB" signal module=stream_top signal=in_ready depth=7
 python3 -I -B -X utf8 lens.py query --db "$DB" uvm scope=stream_env kind=connect
 ```
 
-[顶层的两个实例](example/rtl/stream_top.sv#L15-L25)使用同一个 [byte_stage](example/rtl/byte_stage.sv#L15)，各自有独立的寄存器。把端口连接代入就能解释反压路径。
+[顶层](example/rtl/stream_top.sv#L15-L25)两次例化 [byte_stage](example/rtl/byte_stage.sv#L15)，每级各有一个占用位。代入端口连接后得到两级反压路径。
 
 ```text
 in_ready  = !u_first.full_q  || mid_ready
 mid_ready = !u_second.full_q || out_ready
 ```
 
-两级都满时，下游 `out_ready` 会影响上游 `in_ready`。任一级为空时，该级就能接收新数据。第二个查询应找到 [mon.ap → sb.observed](example/tb/stream_pkg.sv#L60)。
+两级都满时，`out_ready` 决定上游能否接收新数据。第二条查询会找到 [mon.ap → sb.observed](example/tb/stream_pkg.sv#L60)。
 
+</details>
+
+<a id="claude"></a>
 ## 接入 Claude Code
 
-在工具根目录记住路径，然后进入要注册的工程。下面使用示例工程。第一次可在注册命令末尾加 `--dry-run`，仅预览将执行的命令。
+回到工具根目录，先预览示例工程的本地注册配置。`--dry-run` 不调用 Claude。
 
 ```bash
-TOOL="$PWD"
-cd "$TOOL/example"
-mkdir -p "$HOME/.cache/rtl-lens"
-python3 -I -B -X utf8 "$TOOL/register_claude.py" \
-  --db "$HOME/.cache/rtl-lens/example.db" -f design.f --scripts scripts
+PROJECT="$PWD/example"
+CACHE="$HOME/.cache/rtl-lens"
+mkdir -p "$CACHE"
+python3 -I -B -X utf8 register_claude.py --root "$PROJECT" \
+  --db "$CACHE/stream-example.db" -f design.f --scripts scripts --dry-run
+```
+
+检查工程路径和数据库位置后，去掉 `--dry-run` 重跑注册命令，然后进入工程。
+
+```bash
+cd "$PROJECT"
 claude mcp get rtl-lens
 claude
 ```
 
-在新会话里用 `/mcp` 检查连接。注册本身不会建库。即使不知道信号名，也可以直接描述症状。
+注册不会建库。在新会话里用 `/mcp` 检查连接，然后可以直接提问。
 
-> 请用 rtl-lens 核对索引，空库就建库。仿真报 UVM_FATAL [CFG]，先定位检查点和配置写入处，给我文件、行号和还需要核实的运行时条件。
+> 请用 rtl-lens 检查索引，空库就先建库。两级流水线都满时，下游拉低 ready 会怎样影响上游？沿端口连接追到写入条件，标出实例名和源码行号。
 
-示例应能找到 [channel_id 读取失败的位置](example/tb/stream_pkg.sv#L17-L18)。定位真实工程时请使用项目的 filelist。相对路径默认按工程根目录解释，按各清单所在目录解析可加 `--paths list`。没有清单可指定 `--source rtl --source tb`。同时省略 `-f` 和 `--source` 会遍历整个工程根目录。不同工程和编译配置分开建库。
+**需要 Skill 时**，把完整的 [skills/rtl-lens/](skills/rtl-lens/) 复制到工程的 `.claude/skills/rtl-lens/`，保留子目录。若有本地定制，先备份。重新打开会话后用 `/rtl-lens` 调用。
 
-**可选 Skill**　把完整的 [skills/rtl-lens](skills/rtl-lens/) 复制到工程的 `.claude/skills/rtl-lens/`，保留子目录，已有定制请先备份。重开会话后用 `/rtl-lens`。Skill 提供排障步骤，MCP 负责查询，两者可分开使用。
+### 换成自己的工程
 
-## 百万例化工程如何起步
+- **工程与缓存**　将 `PROJECT` 改为工程根目录。每个工程、每套编译配置分别使用一个本地数据库。没有生成脚本目录就去掉 `--scripts scripts`。
+- **有文件清单**　用 `-f` 指向实际清单。清单内的相对路径默认以工程根目录为准，按清单所在目录解析可加 `--paths list`。
+- **没有清单**　用 `--source rtl --source tb` 选定源码目录。同时省略 `-f` 和 `--source` 会扫描整个工程根目录。
 
-| 索引深度 | 适合的操作 |
-|---|---|
-| `units` | 先查定义、头文件和原文，确定异常属于哪一小片 RTL |
-| `map` | 只把相关顶层升档，按模块分组查看例化，避免展开上百万条结果 |
-| `full` | 对目标模块和相关父子模块补全驱动、端口及 UVM 事实 |
+<a id="scale"></a>
+## 百万行 RTL 怎么起步？
 
-托管模式用 `index_refresh` 建库、`index_status` 看进度、`index_focus` 单文件升档。任务运行时同库查询返回任务状态。升档默认单文件上限为 256 MiB，可通过 `--focus-mib` 调整。用 `search_file` 合查最多 8 个字面量，用 `snippet` 一次读最多 8 处源码。
+先限定文件范围，再按问题选择索引深度。托管模式下用 `index_refresh` 建库，`index_status` 查看进度，`index_focus` 只提升需要的文件。
 
-**工具配置和索引深度分别控制。** 新注册使用 `lean`，托管基础 14 个工具，预建只读库基础 8 个。选择脚本、日志或波形会改变工具数。已有 `lens.py serve` 未指定配置时保留 `full`。切换时保留原工程和数据库参数，重连即可。[配置和升级](GUIDE.md#profiles) · [基准方法及适用范围](VALIDATION.md#lean-checks)
+| 深度 | 何时用 | 下一步 |
+|---|---|---|
+| `units` | 初次接手工程，先找模块、头文件和原文 | `find` 或 `search_file` |
+| `map` | 需要了解大量重复例化 | `hierarchy(grouped=true)` 按类型汇总 |
+| `full` | 需要追踪驱动、具名端口或 UVM 关系 | 对涉及的父子文件直接升档，再查 `signal` |
 
-## 0.48.0 如何少翻几次波形
+初次索引仍需读取所选文件。升档粒度为整个文件，默认单文件上限 256 MiB，可用 `--focus-mib` 调整。建库期间同库查询返回任务状态。注册默认使用 `lean` 工具集，工具集和索引深度可分别设置。[大文件指南](GUIDE.md#大文件如何控制开销) · [工具配置](GUIDE.md#profiles) · [基准与限制](VALIDATION.md#lean-checks)
 
-先把中文现象交给 `debug_start`，找到能区分两种解释的写者。在已接入 FSDB 的工程中用 `wave_read(module, signal, auto=true)` 一次查询选取目标、相关门控和短时间窗。已知报错时刻可加 `at="120ns"`。同名实例或多个报错时刻无法唯一确定时，再给出准确的 scope 或 at。看沿前值判定消费，检查读到的实际信号和时间跨度。
+<a id="waveforms"></a>
+## 用 FSDB 核对消费沿，在 Verdi 复查
 
-在波形主机上用 [verdi-review](dev/verdi_review.md) 打开相同信号、窗口和标记。只有显式使用命令行 `--launch` 才启动 Verdi。MCP 查询不会拉起仿真或 GUI。
+在 Linux x86-64 上用已有的 Verdi FsdbReader SDK 和 C++17 编译器[构建读取器](FSDB.md)。用 `--fsdb` 和 `--fsdb-reader` 绑定已关闭的波形文件与读取器后，先从 RTL 找到写入点，再让 `wave_read` 自动选择相关信号和短时间窗。
 
-## 可选验证功能
+下面的 MCP 请求对应[寄存器示例](dev/fsdb/capture.sv#L9-L13)。在 25 ps 上升沿前，`en=0`、`data=0x7e`，所以 `q` 应保持 `0x25`。
 
-**成对回归。** 在工具根目录运行。需要可信的 `iverilog` 和 `vvp`。只编译[随包的五槽环形队列](skills/rtl-lens/examples/ring/queue.sv)。同一组数据分别在暂停时和恢复后请求出队，比较变异版和健康版。报告、日志和波形只在本机生成。
-
-```bash
-WORK=$(mktemp -d)
-python3 -I -B -X utf8 lens.py pair demo --mcp --out "$WORK/fault"
-python3 -I -B -X utf8 lens.py pair ring --healthy --mcp --plan "$WORK/fault/plan" --out "$WORK/control"
+```json
+{"name":"wave_read","arguments":{"module":"capture","signal":"q","auto":true,"at":"25ps"}}
 ```
 
-打开两份 `report.html`。第一组应只有 `before-P` 触发预期的 `FAIL_HEAD`，健康组四格全部通过。`verified` 表示符合预先声明的判据。已有随包示例的记录可用 `pair check` 离线复核。[判据和执行沿](skills/rtl-lens/references/evidence.md)
+- 若只知道报错现象，可用 `--capture` 绑定同次仿真的日志，省略 `at`。工具只采用有明确单位的时间线索。出现多个候选实例或时间冲突时，补充 `scope` 或 `at`。
+- 默认最多读取 8 根信号，跨度不超过 1,000,000 tick。判断握手时，先看 `before` 中的 `valid` 和 `ready` 是否同时为高。返回行里的 `at` 是同一时刻的最终值。核对 `widths`、`through_tick` 和 `recovery`，避免把未读到的条件当作已满足。
+- [verdi-review](dev/verdi_review.md) 可以复用读取参数或已保存的结果，恢复信号、窗口和标记。只有命令行显式传入 `--launch` 才会启动 Verdi。
 
-**FSDB 小窗读取。** Linux x86-64 站点可用自己的 Verdi FsdbReader SDK 编译 C++17 助手。指定一份仿真已结束的物理 FSDB，先选实例、驱动和门控，再取故障附近的时间窗。默认严格选择，延后映射的输入端口另有受限构建。SDK、商业工具和实验波形均不随包分发。[FSDB 配置与资源上限](FSDB.md) · [用 VCS 和 Verdi 独立验收](dev/fsdb/README.md)
+[用 VCS 和 Verdi 验收本地环境](dev/fsdb/README.md) · [用 Icarus 比较故障与健康队列](GUIDE.md#pair) · [更多排障案例](DEBUGGING.md)
 
-## 适用边界
+## 证据边界与内网使用
 
-- 静态分析保留条件编译分支。宏、参数和 generate 未完整展开。位置连接、动态下标、运行时 override 与配置优先级需另行确认。
-- 查不到驱动时先看 `overview` 的告警及相关文件的深度。索引不完整、同名实例和日志截断都可能影响结论。给出证据所在的位置，注明未知。
-- 本地服务不会执行工程脚本或主动联网。只使用可信工程，保护索引、日志和波形。MCP 返回的源码和路径可能进入所选模型的上下文，内网使用时应核对客户端和模型的数据策略。
+静态索引会保留条件编译分支。宏、参数和 generate 未完整展开。位置端口、动态下标以及 UVM 运行时覆盖关系需要结合实际构建核实。查询为空时先检查 `overview` 的告警、文件范围和索引深度。
 
-[更多排障示例](DEBUGGING.md) · [完整测试](VALIDATION.md#release-048) · [版本变化](CHANGELOG.md) · [CI 记录](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
+MCP 通过 stdio 工作，只读工程源码，不执行工程脚本，也不主动联网。索引、日志和波形应按源码同级保护。**客户端可能把返回的路径和源码片段发给所选模型**，接入内网前请核实模型部署和数据策略。
+
+[离线部署与 wheel 安装](GUIDE.md#环境客户端和命令行) · [完整指南](GUIDE.md) · [测试与复现](VALIDATION.md#release-048) · [更新记录](CHANGELOG.md) · [CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
