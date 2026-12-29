@@ -7,6 +7,7 @@ These notes describe past versions. See the [current setup and quick start](READ
 - Include the transport candidate, packed handshake checks and the optional bounded-dependency reader.
 - Add opt-in source selection, owner lookup, failure-time parsing and clock-based windows to `wave_read`. Keep the manual workflow, limits and source checks.
 - Reuse bounded declaration results and return compact evidence with auto reads. Report ambiguity, omitted signals and partial observations.
+- Report large-file deferred mappings before loading data. Retry implicit selections once without blocked optional inputs and keep explicitly requested evidence intact.
 - Use `verdi-review` locally to export a session from saved observations or direct reads. Launch the GUI only with the explicit CLI flag.
 
 ## Version 0.47.0

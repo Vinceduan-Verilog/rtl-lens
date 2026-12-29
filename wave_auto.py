@@ -2,7 +2,7 @@
 
 import re
 
-from fsdb_reader import TIME, ReadFailure, parse_time, remaining, valid_scope
+from fsdb_reader import TIME, ReadFailure, blocked_names, parse_time, remaining, valid_scope
 import wave_pick
 import wave_window
 
@@ -87,6 +87,10 @@ def _period(wave, scope, clock, edge, window, info):
     try:
         _, _, _, values = wave.read(scope, [clock], start, end, 48)
     except ReadFailure as exc:
+        if exc.kind == "mapping_limit":
+            blocked_names([clock], exc.index)
+            window["notes"].append("The clock needs deferred mapping. No period estimate.")
+            return None
         if exc.kind != "dependency_limit":
             raise
         window["notes"].append("Clock probe exceeded the dependency limit. No period estimate.")

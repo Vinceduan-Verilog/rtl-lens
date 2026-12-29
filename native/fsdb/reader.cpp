@@ -36,7 +36,7 @@ constexpr unsigned max_signals = 16, max_width = 4096, max_changes = 256;
 constexpr size_t max_scope = 384, max_leaf = 128;
 constexpr unsigned output_bytes = 8u << 20;
 
-struct Error { const char *code; int index = -1; };
+struct Error { const char *code; int detail = -1; }; // Request index or mapping_limit mask.
 
 Time number(View s) {
     Time n = 0;
@@ -459,20 +459,37 @@ void query(ffrObject &db, Tree &tree, FILE *out, const std::string &unit,
 #ifdef RTL_LENS_BOUNDED_PORTS
     std::vector<fsdbVarIdcode> deferred;
     const auto max_id = db.ffrGetMaxVarIdcode();
+#ifdef RTL_LENS_BOUNDED_DEPS
+    static_assert(max_signals <= 16, "mapping_limit has one bit per request");
+    unsigned mapping_mask = 0;
+#endif
 #endif
     for (auto id : ids) {
         if (db.ffrAddToSignalList(id) != FSDB_RC_SUCCESS) throw Error{"load"};
         if (!db.ffrIsInSignalList(id)) {
 #ifdef RTL_LENS_BOUNDED_PORTS
-            if (!allow_alias || !max_id || max_id > 4096 || !id || id > max_id ||
-                db.ffrIsMiddleOrComputedVar(id))
+            if (!allow_alias || !max_id || !id || id > max_id) throw Error{"load"};
+            if (max_id > 4096) {
+#ifdef RTL_LENS_BOUNDED_DEPS
+                // Mark all request positions sharing this ID. Finish only the
+                // explicit adds so a real SDK failure still takes precedence.
+                for (size_t i = 0; i < tree.signals.size(); ++i)
+                    if (tree.signals[i].id == id) mapping_mask |= 1u << i;
+                continue;
+#else
                 throw Error{"load"};
+#endif
+            }
+            if (db.ffrIsMiddleOrComputedVar(id)) throw Error{"load"};
             deferred.push_back(id);
 #else
             throw Error{"load"};
 #endif
         }
     }
+#if defined(RTL_LENS_BOUNDED_PORTS) && defined(RTL_LENS_BOUNDED_DEPS)
+    if (mapping_mask) throw Error{"mapping_limit", static_cast<int>(mapping_mask)};
+#endif
     auto a = xtag(first), b = xtag(last);
     if (db.ffrIsViewWindowSet() || db.ffrSetViewWindow(&a, &b) != FSDB_RC_SUCCESS ||
         !db.ffrIsViewWindowSet()) throw Error{"window"};
@@ -640,7 +657,7 @@ int main(int argc, char **argv) {
         if (std::fflush(out) || std::ferror(out)) throw Error{"output"};
         return 0;
     } catch (Error ex) {
-        if (ex.index >= 0) std::fprintf(err, "%s\t%d\n", ex.code, ex.index);
+        if (ex.detail >= 0) std::fprintf(err, "%s\t%d\n", ex.code, ex.detail);
         else std::fprintf(err, "%s\n", ex.code);
     } catch (const std::bad_alloc &) {
         std::fputs("memory\n", err);

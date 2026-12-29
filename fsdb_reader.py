@@ -38,6 +38,10 @@ ERRORS = {
     "dump_off": "Recording was disabled or its coverage is unclear. Choose a fully recorded window.",
     "width": "Select a vector with 1..4096 digital bits.",
     "load": "Signal load failed. Reduce the window and select fewer nets.",
+    "mapping_limit": (
+        "Deferred mapping blocked before load (max ID >4096). A shorter window cannot help. "
+        "Inspect an independent register or record a focused dump."
+    ),
     "dependency_limit": "Physical dependencies exceed 16 IDs. Select fewer nets or inspect separate drivers. The requested signal is unverified.",
     "range": "Choose a window within the recorded time range.",
     "read": "Cannot recover the requested changes.",
@@ -54,6 +58,13 @@ class ReadFailure(ValueError):
         self.index = index
         reason = ERRORS.get(kind, "Reader failed. Check the SDK and resource limits locally.")
         super().__init__("FSDB " + kind + ". " + reason)
+
+
+def blocked_names(names, mask):
+    """A mapping mask identifies logical positions, never physical IDs."""
+    if (not 1 <= len(names) <= 16 or type(mask) is not int or not 0 < mask < 1 << len(names)):
+        raise ReadFailure("protocol")
+    return [n for i, n in enumerate(names) if mask & (1 << i)]
 
 
 # Only the synchronous work inside one wave_read shares the deadline. Do not
@@ -306,13 +317,23 @@ def _run(helper, argv, mib, seconds):
                     raise ReadFailure(failure) from None
             remaining()
             if code:
+                if code == -signal.SIGXFSZ:
+                    raise ReadFailure("output")
                 stderr.seek(0)
-                message = stderr.readline(128).strip()
+                report = stderr.readline(128)
+                message = report.strip()
+                if message.startswith(b"mapping_limit"):
+                    match = re.fullmatch(rb"mapping_limit\t([1-9][0-9]{0,4})\n", report)
+                    stdout.seek(0)
+                    if (not match or code != 1 or stderr.read(1) or stdout.read(1)
+                            or len(argv) < 5 or not argv[1].isdigit()):
+                        raise ReadFailure("protocol")
+                    mask = int(match[1])
+                    blocked_names(argv[4:], mask)
+                    raise ReadFailure("mapping_limit", mask)
                 m = re.fullmatch(rb"([a-z_]+)(?:\t([0-9]{1,2}))?", message)
                 if m and m[1].decode() in ERRORS:
                     raise ReadFailure(m[1].decode(), int(m[2]) if m[2] else None)
-                if code == -signal.SIGXFSZ:
-                    raise ReadFailure("output")
                 raise ReadFailure("reader_exit")
             stdout.seek(0)
             data = stdout.read(MAX_REPORT + 1)

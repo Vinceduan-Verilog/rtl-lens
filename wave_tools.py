@@ -5,7 +5,7 @@ import json
 from fsdb_reader import (
     TIME, Fsdb, ReadFailure, read_budget, read_deadline, remaining, valid_leaf, valid_scope,
 )
-from wave_recovery import DEFAULT_EDGE, ReadHint, edge_warning, planned_call, read_window
+from wave_recovery import DEFAULT_EDGE, MappingBlocked, ReadHint, edge_warning, planned_call, read_window
 from wave_view import render
 
 GUIDANCE = (
@@ -209,6 +209,18 @@ def guidance(name, args, out):
     return hint
 
 
+def _register_hint(plan, args, blocked):
+    """Name a related registered state without claiming it was read, or silently substituting it."""
+    blocked = {name.partition("[")[0] for name in blocked}
+    for row in plan["evidence"]:
+        name = row.get("name")
+        if (row.get("edge") and row.get("op") == "<=" and valid_leaf(name)
+                and name in plan["signals"] and name not in blocked
+                and name != args["signal"].partition("[")[0]):
+            return name
+    return None
+
+
 def _evidence(plan):
     """Small source annotations to avoid reopening wave_plan for each edge."""
     result = {}
@@ -293,9 +305,14 @@ def _planned(wave, name, args, source, capture=None):
         if args is None:
             return dict(auto, freshness=plan["freshness"])
         if picked:
-            read_plan = dict(plan, signals=picked["select"])
+            read_plan = dict(plan, signals=picked["select"], _implicit_clock=allow_raw)
     try:
         values, recovery = read_window(wave, read_plan, args)
+    except MappingBlocked as exc:
+        neighbor = _register_hint(plan, args, exc.blocked)
+        if neighbor:
+            exc.args = (f"{exc} The target was not read. Inspect registered {neighbor} separately.",)
+        raise
     except ReadFailure as exc:
         if (not allow_raw or exc.kind != "dependency_limit" or "clock" not in args
                 or any(ref["base"] == args["signal"] for ref in plan.get("indexed", ()))):
@@ -311,8 +328,21 @@ def _planned(wave, name, args, source, capture=None):
         auto["selection"] = "raw_target_only"
         auto.pop("accept_hint", None)
     (left, right, unit, waves) = values
+    if allow_raw and "clock" in args and args["clock"] not in waves:
+        if not any(args["clock"] in item.get("omitted", ()) for item in recovery):
+            raise ReadFailure("protocol")
+        args = {k: v for k, v in args.items() if k not in ("clock", "edge")}
+        auto["selection"] = "raw_without_clock"
+        auto["notes"].append("No clock sampled. Use raw transitions only. No transfer is established.")
+        auto.pop("accept_hint", None)
     if auto and "accept_hint" in auto and not set(auto["accept_hint"]).issubset(waves):
         auto.pop("accept_hint")
+    if auto and "alternates" in auto:
+        blocked = {name for step in recovery if step.get("reason") == "mapping_limit"
+                   for name in step["omitted"]}
+        auto["alternates"] = [group for group in auto["alternates"] if not blocked.intersection(group)]
+        if not auto["alternates"]:
+            del auto["alternates"]
     clock = args.get("clock")
     # A managed refresh or edit can happen while the SDK is active. Re-open the
     # short source snapshot, without keeping a SQL transaction across the read.

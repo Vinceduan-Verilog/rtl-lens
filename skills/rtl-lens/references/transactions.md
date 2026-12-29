@@ -12,5 +12,9 @@
 - 检查单位、前后态、partial 和 truncated。指定行中，missing_lines 表示未命中，unavailable_lines 表示当前范围无法核实，omitted_lines 表示已命中但返回空间不足。只补需要的省略行，有 next_call 时沿其参数续查。same_time_lines 只说明时刻相同。不能把 omitted 或未测周期当成正常，也不能补拍。
 - 已解码时按错误时刻用 `transaction_at`，或用 `transaction_trace` 核对身份。跨段追踪用 `transaction_chain(review=true)`，已按时刻、槽位或临时映射查过时，保留同一连接，带原 time 和已有 slot。按 next_call 原样续查。相近时刻或同值不能证明同一事务。状态码可用 `fault_trace`，未提供时用 `signal` 看写者。
 - 分开核对每个接口的 valid、ready、身份和数据。内部出队可能只把数据移入保持寄存器，总线消费另看握手。区分最早内部偏差、第一次外显与实际报错。跨域分清写入、同步、可见、阻塞、消费及 NBA 后态。有 `cdc_identity.routes` 时按实例和载荷逐条核实。复位、冲刷、ID 复用后重新确认归属。无连续同钟采样不能用行号差推周期。关联软件读回时另核基址、偏移、位宽、字段和比较期望。
-- 先选能区分解释的 RTL 写者。已知失败时刻用 `wave_read(module,signal,auto=true,at="12.5ns")`，也可提供 symptom 或由已绑定的带单位失败日志选窗。沿用已确认的 scope。一般无需先调 wave_info、wave_scopes、wave_plan。多实例或时刻冲突时再用候选列表和日志确认。时钟、周期、候选门控仅作提示，检查实际 widths、before、through_tick、recovery，未覆盖的沿不作结论。
-- 失败若比坏数据产生晚，按同一 ID、方向和通道回溯到上游写入。用显式 scope、start、end 定位短窗，必要时用 wave_plan 确认选线，检查握手再明确 clock、edge 和高有效的 accept。没有本地驱动时从连接找实际写者。读取失败不扩为全读。VCD 跳变不能证明沿前值。
+
+## 从症状到 FSDB
+
+1. 用 `debug_start` 的片段找能区分解释的写者。没有本地驱动时沿端口找上游。核准目标后复用 `waveform.auto_call`，或直接用 `wave_read(module,signal,auto=true,at="12.5ns")`。无确切时刻可传 symptom 或由已绑定的带单位失败日志选窗。已知 scope 就传，实例或时刻有歧义再查候选和日志，无需例行探测。
+2. 已知采样沿就同次传 clock、edge。判握手时加已核实的高有效 accept 条件。对照 `source.writer_excerpts`，用 `before` 核对使能、下标和输入，用 `at` 看同 tick 最终状态。检查 widths、through_tick、stops 和 recovery。候选时钟、门控及 VCD 跳变不能证明沿前接纳。
+3. 报错滞后时，按方向、通道、ID 和槽位追到该笔的写入沿，以 start、end 替代 at。已有原值就补缺失的写者或消费条件。选线、数组及读取失败见[传输排障](transport.md)。

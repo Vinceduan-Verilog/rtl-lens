@@ -1,6 +1,6 @@
 """Bounded selections and fail-closed recovery for a source-verified local plan."""
 
-from fsdb_reader import ReadFailure, parse_time, read_budget, remaining, valid_leaf
+from fsdb_reader import ReadFailure, blocked_names, parse_time, read_budget, remaining, valid_leaf
 from wave_view import packed_bit
 
 
@@ -243,6 +243,49 @@ def _focused(selected, target, must, plan):
     return [n for n in selected if n in needed]
 
 
+class MappingBlocked(ReadFailure):
+    """A protected name is not accessible. No transfer predicate has been relaxed."""
+
+    def __init__(self, mask, names, target, must):
+        super().__init__("mapping_limit", mask)
+        self.blocked = names
+        # The first error block is capped at 400 characters. Show the target
+        # before any optional neighbours, with an explicit count.
+        ordered = sorted(names, key=lambda n: (
+            not (n == target or n.startswith(target + "[")), n not in must,
+        ))
+        display = []
+        for name in ordered:
+            if len(", ".join(display + [name])) > 156:
+                break
+            display.append(name)
+        extra = f" (+{len(names) - len(display)} more)" if len(display) < len(names) else ""
+        self.args = (f"{self} Blocked {len(names)}: {', '.join(display)}{extra}.",)
+
+
+def _without_blocked(args, selected, must, exc, inferred_clock):
+    """The SDK rejected these positions before any load. Never drop requested evidence."""
+    names = blocked_names(selected, exc.index)
+    target = args["signal"]
+    required = set(must)
+    if inferred_clock:
+        required.discard(args["clock"])
+    if (required.intersection(names)
+            or any(n == target or n.startswith(target + "[") for n in names)):
+        raise MappingBlocked(exc.index, names, target, must)
+    kept = [s for s in selected if s not in names]
+    if not kept:
+        raise MappingBlocked(exc.index, names, target, must)
+    if "select" in args:
+        # If array recovery expanded a name, do not rewrite the user's word selection.
+        retry = [n for n in args["select"] if n not in names]
+        if not retry or retry == args["select"] or not required.issubset(retry):
+            raise MappingBlocked(exc.index, names, target, must)
+        raise ReadHint(str(MappingBlocked(exc.index, names, target, must)) + " Review this subset.",
+                       dict(args, select=retry))
+    return kept, names
+
+
 def _read_window(wave, plan, args):
     selected, must = _selection(wave, plan, args)
     _interval(wave, args)
@@ -268,12 +311,28 @@ def _read_window(wave, plan, args):
     # overflow. Generic load failures and resource errors stay terminal.
     narrowed = False
     missing = 0
-    for attempt in range(4):
+    filtered = False
+    for attempt in range(5):
         remaining()
         try:
             result = wave.read(scope, selected, args["start"], args["end"], args.get("changes", 32))
             return result, recovery
         except ReadFailure as exc:
+            if exc.kind == "mapping_limit":
+                if filtered or attempt == 4:
+                    raise MappingBlocked(exc.index, blocked_names(selected, exc.index),
+                                         args["signal"], must) from None
+                inferred = bool(plan.get("_implicit_clock") and args.get("clock")
+                                and not args.get("accept") and not explicit)
+                selected, omitted = _without_blocked(args, selected, must, exc, inferred)
+                if args.get("clock") in omitted:
+                    must = [n for n in must if n not in omitted]
+                recovery.append(dict(
+                    reason="mapping_limit", omitted=omitted,
+                    next="Pre-load mapping guard. Omitted nets are unknown. Do not shrink the interval.",
+                ))
+                filtered = True
+                continue
             if exc.kind == "dependency_limit" and explicit:
                 # Preserve the original requested array names, not any
                 # provisional sample chosen by an earlier discovery attempt.

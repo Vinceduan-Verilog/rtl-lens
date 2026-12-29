@@ -52,6 +52,8 @@ def run_suite(tmp, bounded=False, dependencies=False):
         )
         assert bool(run.returncode) == bool(error), (args, mode, run.returncode, run.stderr)
         assert run.stderr == ((error + "\n").encode() if error else b""), (args, mode, run.stderr)
+        if error.startswith("mapping_limit"):
+            assert run.returncode == 1 and run.stdout == b""
         assert b"private" not in run.stdout and b"demo.fsdb" not in run.stdout
         assert len(run.stdout) < 8 << 20
         assert error or run.stdout.endswith(b"\n")
@@ -278,17 +280,50 @@ def run_suite(tmp, bounded=False, dependencies=False):
         ]
         == "z"
     )
+
+    def check_large_rejection(names, ids, mask=0):
+        # Exact call order excludes extra probes, a window, a load and any retry.
+        error = f"mapping_limit\t{mask}" if mask else "load"
+        paths = ["tb.dut." + n for n in names]
+        out, trail = execute(0, 20, 2, *paths, mode="port_huge", error=error)
+        selection = [call for i in ids for call in (f"add {i}", f"member {i}")]
+        assert not out and trail == ["check", "open", "tree", "reset", *selection, "close"], trail
+
     # An empty regular file cannot opt into deferred port resolution.
     _, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_ok", error="load")
     assert "load" not in trail
+    check_large_rejection(["clk"], [1])
     fixture.write_bytes(b"x")
+    check_large_rejection(["clk"], [1], 1 if dependencies else 0)
+    check_large_rejection(["bad_port"], [4098])
+    assert query("data", mode="port_huge")[0]["data"]["initial"] == "01xz"
+    _, trail = execute(0, 20, 2, "tb.dut.data", mode="port_huge_load", error="load")
+    assert trail.count("load") == 1
+    _, trail = execute(
+        0, 20, 2, "tb.dut.clk", "tb.dut.computed", mode="port_huge", error="unsupported\t1"
+    )
+    assert trail == ["check", "open", "tree", "close"]
+    if dependencies:
+        check_large_rejection(["edge_port"], [4097], 1)
+        check_large_rejection(["data", "clk", "clk_alias", "rst_n", "empty"], [2, 1, 3, 11], 22)
+        wide_names = [f"wide{i}" for i in range(15)]
+        check_large_rejection([*wide_names, "clk"], [*range(100, 115), 1], 32768)
+        check_large_rejection(["clk"] * 16, [1], 65535)
+        check_large_rejection(["clk", "bad_port"], [1, 4098])
+        _, trail = execute(
+            0, 20, 2, "tb.dut.clk", "tb.dut.data", mode="port_huge_add", error="load"
+        )
+        assert trail == ["check", "open", "tree", "reset", "add 1", "add 2", "close"]
+    else:
+        check_large_rejection(["clk", "data"], [1])
     if not bounded:
         _, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_ok", error="load")
         assert "load" not in trail
     else:
-        for mode in ("port_huge", "port_no_limit", "port_computed"):
+        for mode in ("port_no_limit", "port_computed"):
             _, trail = execute(0, 20, 2, "tb.dut.clk", mode=mode, error="load")
             assert "load" not in trail
+            assert ("computed 1" in trail) == (mode == "port_computed")
         if dependencies:
             assert query("clk", mode="port_excess")[0]["clk"]["initial"] == "0"
             assert query("clk", mode="port_sixteen")[0]["clk"]["initial"] == "0"
@@ -311,8 +346,10 @@ def run_suite(tmp, bounded=False, dependencies=False):
         with fixture.open("r+b") as stream:
             stream.truncate(64 << 20)
         assert query("clk", mode="port_ok")[0]["clk"]["initial"] == "0"
+        check_large_rejection(["clk"], [1], 1 if dependencies else 0)
         with fixture.open("ab") as stream:
             stream.write(b"x")
+        check_large_rejection(["clk"], [1])
         _, trail = execute(0, 20, 2, "tb.dut.clk", mode="port_ok", error="load")
         assert "load" not in trail
         # Direct selection must still work above the opt-in size ceiling.

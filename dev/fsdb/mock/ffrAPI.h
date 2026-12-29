@@ -162,6 +162,7 @@ struct ffrObject {
         var(15,"computed",0,0,FSDB_VT_VCD_REG|128);
         var(16,"disagree[3:0]",3,0); var(16,"disagree[0:3]",0,3);
         var(17,"incorrect[3:0]",0,3);
+        if(sim("port_huge")) { var(4097,"edge_port"); var(4098,"bad_port"); }
         if(sim("many_words")) {
             for(unsigned i=0;i<20;i++) var(200+i,("fifo["+std::to_string(i)+"]").c_str());
         }
@@ -175,6 +176,7 @@ struct ffrObject {
     fsdbRC ffrResetSignalList() { ids.clear(); log_call("reset"); return FSDB_RC_SUCCESS; }
     fsdbRC ffrAddToSignalList(unsigned id) {
         log_call("add "+std::to_string(id));
+        if(sim("port_huge_add") && id==2) return FSDB_RC_FAILURE;
         if(std::find(ids.begin(),ids.end(),id)!=ids.end() || ids.size()==16 || sim("add")) return FSDB_RC_FAILURE;
         ids.push_back(id); return FSDB_RC_SUCCESS;
     }
@@ -186,12 +188,20 @@ struct ffrObject {
         return sim("reject")?FSDB_RC_FAILURE:FSDB_RC_SUCCESS;
     }
     unsigned ffrGetMaxVarIdcode() {
-        return sim("port_huge") ? 4097 : sim("port_no_limit") ? 0 : 4096;
+        if(sim("port_huge") || sim("port_huge_add") || sim("port_huge_load")) return 4097;
+        return sim("port_no_limit") ? 0 : 4096;
     }
-    bool_T ffrIsMiddleOrComputedVar(unsigned) { return sim("port_computed"); }
+    bool_T ffrIsMiddleOrComputedVar(unsigned id) {
+        log_call("computed "+std::to_string(id));
+        return sim("port_computed");
+    }
     bool_T ffrIsInSignalList(unsigned id) {
         auto m=std::getenv("SDK_STUB");
         if (m && std::strncmp(m,"port_",5)==0) {
+            if (sim("port_huge")) {
+                log_call("member "+std::to_string(id));
+                if (id==4097 || id==4098) return false;
+            }
             if (id==1 || id==11 || (loaded && id==2 && sim("port_lost"))) return false;
             if (loaded && sim("port_sixteen") && id>=21 && id<37) return true;
             if (loaded && sim("port_seventeen") && id>=21 && id<38) return true;
@@ -205,7 +215,7 @@ struct ffrObject {
         log_call("load");
         if(!window || ids.empty() || a>b || loaded) std::abort();
         loaded=true;
-        return sim("load")?FSDB_RC_FAILURE:FSDB_RC_SUCCESS;
+        return (sim("load") || sim("port_huge_load"))?FSDB_RC_FAILURE:FSDB_RC_SUCCESS;
     }
     ffrVCTrvsHdl ffrCreateVCTrvsHdl(unsigned id) {
         if(!loaded || std::find(ids.begin(),ids.end(),id)==ids.end()) std::abort();

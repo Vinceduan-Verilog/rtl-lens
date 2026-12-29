@@ -37,6 +37,6 @@ python3 -I -B -X utf8 "$TOOL/register_claude.py" --dry-run --name rtl-lens-lab \
 - 只给异常时用 `debug_start(symptom=原话,excerpts=true)`。默认 units 先按接口方向和症状给出升档候选。只提升目标文件后再查。检索优先级是线索，不提供已确认的因果关系。
 - 乱序、下游反压与同拍响应的排障步骤见[传输排障](skills/rtl-lens/references/transport.md)。向量位只有在明确选择对应的完整声明范围后才可用作握手条件。时序断言见[验证复核](skills/rtl-lens/references/verification.md)。
 - 默认严格版和原有 `--bounded-ports` 保持可用。新增 `--bounded-deps` 单独构建，在小型文件上核对更多物理依赖。延后映射只适用于非空普通文件不超过 64 MiB、最大 ID 不超过 4096 的情况。加载后核对同批物理 ID 数量不超过 16。这个检查不能提前限制 SDK 内存使用。详见 [FSDB.md](FSDB.md)。
-- 读取时检查 `through_tick`、`widths`、`recovery`。若省略上下游条件，只能说明已返回的信号。若单个组合信号仍超过依赖上限，保留观测缺口。
+- 读取时检查 `through_tick`、`widths`、`recovery`。若省略上下游条件，只能说明已返回的信号。若单个组合信号仍超过依赖上限，保留观测缺口。遇到 mapping_limit 时先查哪些独立寄存器仍可读。缩短窗口无法降低文件的最大 ID。
 - 核对实测请看[仿真日志与时基](skills/rtl-lens/references/transactions.md)。即使仿真器退出码为零，也应独立检查 Fatal、结束标记和实际事务数。
 - 站点工具及真实工程不随包提供。小样例能确认工具连接和判定，不足以估算超大 SoC 的负载。
