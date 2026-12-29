@@ -259,15 +259,31 @@ foreach ew_sig [wvGetDisplaySignals -win $w -all] {
         lappend ew_vectors [list $ew_base [expr {1 + abs($ew_hi - $ew_lo)}]]
     }
 }
-foreach {ew_sig ew_width} $ew_requested {
+foreach {ew_sig ew_width ew_probe_time} $ew_requested {
     if {[lsearch -exact $ew_seen $ew_sig] < 0 &&
         [lsearch -exact $ew_vectors [list $ew_sig $ew_width]] < 0} {
+        # A multidimensional packed bus may show only its outer range.
+        # Require its exact base to be visible, then verify the whole value
+        # with leading zeroes at one tick inside the original window.
+        set ew_packed 0
+        foreach ew_vector $ew_vectors {
+            set ew_path [lindex $ew_vector 0]
+            set ew_outer [lindex $ew_vector 1]
+            if {$ew_path ne $ew_sig || $ew_outer >= $ew_width || $ew_width % $ew_outer} {
+                continue
+            }
+            if {![catch {wvGetSigValueByTime -win $w $ew_sig -format Bin -lz -time $ew_probe_time} ew_bits]
+                && [string length $ew_bits] == $ew_width && [regexp {^[01xXzZ]+$} $ew_bits]} {
+                set ew_packed 1
+            }
+        }
+        if {$ew_packed} {continue}
         error "Signal missing from Verdi display: $ew_sig"
     }
 }"""
 
 
-def _tcl(fsdb, unit, names, start, through, markers, stamp=None):
+def _tcl(fsdb, unit, names, start, through, markers, stamp=None, windows=()):
     scale, suffix = SCALE.fullmatch(unit).groups()
     factor = int(scale)
     lines = [
@@ -303,13 +319,18 @@ def _tcl(fsdb, unit, names, start, through, markers, stamp=None):
         "{error {Verdi window time unit was not applied}}",
         "set ew_requested {",
     ]
+    probe_times = {}
+    for window in windows:
+        for leaf in window["widths"]:
+            probe_times.setdefault(window["scope"] + "." + leaf, int(window["start_tick"]))
     for name, width in names.items():
         # Checked scope/leaf grammar excludes braces and backslashes. Braces
         # keep generate indices, packed ranges and dollar signs literal in Tcl.
-        lines.append("    {/" + name.replace(".", "/") + "} " + str(width))
+        tick = probe_times.get(name, start) * factor
+        lines.append("    {/" + name.replace(".", "/") + "} " + str(width) + " " + str(tick))
     lines += [
         "}",
-        "foreach {ew_sig ew_width} $ew_requested {wvAddSignal -win $w $ew_sig}",
+        "foreach {ew_sig ew_width ew_probe_time} $ew_requested {wvAddSignal -win $w $ew_sig}",
         _CHECK_SIGNALS,
     ]
     for index, tick in enumerate(markers, 1):
@@ -455,7 +476,7 @@ def _prepare(args):
     report["command"] = shlex.join(["cd", str(out)]) + " && " + shlex.join(VIEWER)
     script = _tcl(fsdb, report["time_unit"], report["signals"], int(report["start_tick"]),
                   int(report["through_tick"]), [int(m["tick"]) for m in report["markers"]],
-                  stamp=fsdb.stat())
+                  stamp=fsdb.stat(), windows=report["windows"])
     _require(capture_id(fsdb) == identity, "FSDB changed while preparing review.")
     out.mkdir(mode=0o700)
     _write(out / "review.json", json.dumps(report, ensure_ascii=False, indent=2) + "\n")

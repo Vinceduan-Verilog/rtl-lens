@@ -434,6 +434,7 @@ class ReviewTcl(unittest.TestCase):
             self.assertIn(("wvSetCursor", ("-win", "W", "100")), calls)
             self.assertIn(("wvZoom", ("-win", "W", "10", "300")), calls)
         self.assertFalse(any(k == "probe" for k, _ in calls))
+        return calls
 
     def test_file_names_and_bus_selectors_are_literal_data(self):
         for name in ('/tmp/a "b [probe] $x } ; probe; {\\q.fsdb', "/tmp/仿真 [probe].fsdb"):
@@ -445,6 +446,30 @@ class ReviewTcl(unittest.TestCase):
         for display in ("", "/tb/g[0]/v$ld /tb/g[0]/word[31:0] /tb/g[0]/d[2][7:0]",
                         "/tb/g[0]/V$ld /tb/g[0]/word[7:0] /tb/g[0]/d[2][7:0]"):
             self.play("/tmp/a.fsdb", error="missing", wvGetDisplaySignals=display)
+
+    def test_merged_views_probe_the_signal_inside_its_own_observation(self):
+        names = {"tb.bus": 12, "tb.ready": 1}
+        windows = [dict(scope="tb", widths={"ready": 1}, start_tick="2"),
+                   dict(scope="tb", widths={"bus": 12}, start_tick="102")]
+        script = review._tcl("/tmp/a.fsdb", "10ps", names, 2, 120, [], windows=windows)
+        self.assertIn("{/tb/bus} 12 1020", script)
+        self.assertIn("{/tb/ready} 1 20", script)
+
+    def test_outer_dimension_needs_a_full_binary_value_and_the_same_path(self):
+        display = "/tb/g[0]/v$ld /tb/g[0]/word[1:0] /tb/g[0]/d[2][7:0]"
+        for bits in ("00000010", "xX0011zZ"):
+            calls = self.play("/tmp/a.fsdb", wvGetDisplaySignals=display,
+                              wvGetSigValueByTime=bits)
+            self.assertIn(("wvGetSigValueByTime", ("-win", "W", "/tb/g[0]/word",
+                                                    "-format", "Bin", "-lz", "-time", "10")), calls)
+        for bits in ("11", "000000000", "00xxxxx?", "1111 111", ""):
+            self.play("/tmp/a.fsdb", error="missing", wvGetDisplaySignals=display,
+                      wvGetSigValueByTime=bits)
+        for invalid in ("word[2:0]", "word[15:0]", "other[1:0]"):
+            self.play("/tmp/a.fsdb", error="missing",
+                      wvGetDisplaySignals=display.replace("word[1:0]", invalid),
+                      wvGetSigValueByTime="11111111")
+        self.play("/tmp/a.fsdb", error="missing", wvGetDisplaySignals=display)
 
     def test_viewer_rejects_marker_or_moves_cursor(self):
         self.play("/tmp/a.fsdb", error="marker EW01", wvSetMarker=0)
