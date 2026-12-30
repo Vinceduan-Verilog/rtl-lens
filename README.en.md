@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [Quick start](#quickstart) · [Claude Code](#claude) · [Large designs](#scale) · [FSDB and Verdi](#waveforms) · [MIT](LICENSE)
 
-[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
+[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [v0.48.0 release](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.48.0)
 
 **EdgeWeave is a local MCP server for RTL design and verification.** Start with a failure report, follow a signal across instances, then inspect a short waveform window to see when the receiver accepted the data.
 
@@ -20,9 +20,22 @@ A local SQLite index backs both the CLI and MCP. Claude Code can request file na
 <a id="quickstart"></a>
 ## Run the example
 
-This guide covers **0.48.0**. [Download the main branch ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/archive/refs/heads/main.zip) for automatic signal selection, time windows and Verdi review. The [v0.47.0 release](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) provides the previous offline ZIP, wheel and checksums.
+Start with the **0.48.0 offline ZIP** for the examples, Skill, Claude Code registration script and self-test. The [release manifest](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/release.json) lists the commit, sizes and SHA-256 digests for both packages.
 
-Source queries require **Python 3.8+** with the `sqlite3` module (SQLite 3.8.2+). Extract the ZIP and run the following commands in Bash from the directory containing `lens.py`. The self-test needs no model, simulator or third-party Python package.
+| Use case | Download | Checksum |
+|---|---|---|
+| Extract and run offline | [rtl-lens-0.48.0-offline.zip](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl-lens-0.48.0-offline.zip) | [ZIP SHA-256](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl-lens-0.48.0-offline.zip.sha256) |
+| Install the CLI in a Python environment | [rtl_lens-0.48.0-py3-none-any.whl](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl_lens-0.48.0-py3-none-any.whl) | [wheel SHA-256](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl_lens-0.48.0-py3-none-any.whl.sha256) |
+
+Put the ZIP and its `.sha256` file together in an empty directory and run these commands on Linux. If you already have a checkout, go directly to the directory containing `lens.py`.
+
+```bash
+sha256sum -c rtl-lens-0.48.0-offline.zip.sha256
+python3 -m zipfile -e rtl-lens-0.48.0-offline.zip .
+cd rtl-lens-0.48.0
+```
+
+Source queries require **Python 3.8+** with the `sqlite3` module (SQLite 3.8.2+). The self-test needs no model, simulator or third-party Python package.
 
 ```bash
 python3 -I -B -X utf8 lens.py --version
@@ -35,6 +48,19 @@ The self-test starts two MCP processes against a temporary database. It leaves c
 PASS  in_ready -> mid_ready -> out_ready | mon.ap -> sb.observed | Ruby + Perl
 PASS  lean | same index and identical RTL, UVM and script results
 ```
+
+<details>
+<summary>Install the CLI offline from the wheel</summary>
+
+Activate the target virtual environment and run these commands in the directory containing the wheel and checksum. Use the ZIP for the example files referenced below.
+
+```bash
+sha256sum -c rtl_lens-0.48.0-py3-none-any.whl.sha256
+python3 -m pip install --no-index --no-deps ./rtl_lens-0.48.0-py3-none-any.whl
+edgeweave --version
+```
+
+</details>
 
 ### Where do you start with just `UVM_FATAL [CFG]`?
 

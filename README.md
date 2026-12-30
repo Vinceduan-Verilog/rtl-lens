@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [快速上手](#quickstart) · [接入 Claude Code](#claude) · [大工程](#scale) · [FSDB 与 Verdi](#waveforms) · [MIT](LICENSE)
 
-[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml)
+[![CI](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vinceduan-Verilog/rtl-lens/actions/workflows/ci.yml) · [v0.48.0 正式版](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.48.0)
 
 **EdgeWeave 是面向 IC 前端设计与验证的本地 MCP 服务器。** 即使只知道报错现象，也可以先找相关源码，再沿实例追踪信号，最后用一小段波形核对哪一拍真正接收了数据。
 
@@ -20,9 +20,22 @@
 <a id="quickstart"></a>
 ## 先跑通一个例子
 
-本指南对应 **0.48.0**。[下载 main 源码 ZIP](https://github.com/Vinceduan-Verilog/rtl-lens/archive/refs/heads/main.zip) 可使用自动选线、选窗和 Verdi 复查。[v0.47.0 Release](https://github.com/Vinceduan-Verilog/rtl-lens/releases/tag/v0.47.0) 提供上一版的离线包、wheel 和校验文件。
+首次使用推荐 **0.48.0 离线 ZIP**，包含示例、Skill、Claude Code 注册脚本和自检。两个安装包的提交号、大小和 SHA-256 见[发布清单](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/release.json)。
 
-源码查询只需 **Python 3.8+** 和 `sqlite3` 模块（SQLite 3.8.2+）。解压后进入含 `lens.py` 的目录，在 Bash 中运行以下命令。无需模型、仿真器或第三方 Python 包。
+| 使用方式 | 下载 | 校验文件 |
+|---|---|---|
+| 解压运行，适合内网部署 | [rtl-lens-0.48.0-offline.zip](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl-lens-0.48.0-offline.zip) | [ZIP SHA-256](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl-lens-0.48.0-offline.zip.sha256) |
+| 在 Python 环境中安装命令行 | [rtl_lens-0.48.0-py3-none-any.whl](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl_lens-0.48.0-py3-none-any.whl) | [wheel SHA-256](https://github.com/Vinceduan-Verilog/rtl-lens/releases/download/v0.48.0/rtl_lens-0.48.0-py3-none-any.whl.sha256) |
+
+把 ZIP 和对应的 `.sha256` 文件放入同一个空目录，在 Linux 上执行以下命令。已有源码的用户可直接进入含 `lens.py` 的目录。
+
+```bash
+sha256sum -c rtl-lens-0.48.0-offline.zip.sha256
+python3 -m zipfile -e rtl-lens-0.48.0-offline.zip .
+cd rtl-lens-0.48.0
+```
+
+源码查询只需 **Python 3.8+** 和 `sqlite3` 模块（SQLite 3.8.2+）。运行以下自检无需模型、仿真器或第三方 Python 包。
 
 ```bash
 python3 -I -B -X utf8 lens.py --version
@@ -35,6 +48,19 @@ python3 -I -B -X utf8 selftest.py
 PASS  in_ready -> mid_ready -> out_ready | mon.ap -> sb.observed | Ruby + Perl
 PASS  lean | same index and identical RTL, UVM and script results
 ```
+
+<details>
+<summary>改用 wheel 离线安装命令行</summary>
+
+激活目标虚拟环境，在 wheel 和校验文件所在目录运行。下文使用仓库中的示例文件，运行示例请下载 ZIP。
+
+```bash
+sha256sum -c rtl_lens-0.48.0-py3-none-any.whl.sha256
+python3 -m pip install --no-index --no-deps ./rtl_lens-0.48.0-py3-none-any.whl
+edgeweave --version
+```
+
+</details>
 
 ### 只有 `UVM_FATAL [CFG]`，从哪查起？
 
